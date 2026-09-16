@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>栖息地 · 私密聊天</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-loading"><span class="loader"></span><span>载入私密空间...</span></div>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark"><span></span><span></span><span></span></div>
+          <div>
+            <strong>栖息地</strong>
+            <small>私人通讯空间</small>
+          </div>
+        </div>
+
+        <div class="profile-row">
+          <div class="avatar avatar-self">林</div>
+          <div class="profile-copy">
+            <strong>林知夏</strong>
+            <span><i class="status-dot"></i>仅自己可见</span>
+          </div>
+          <button class="icon-button" title="更多账户设置" aria-label="更多账户设置" data-action="profile-menu">
+            <span class="icon icon-more"></span>
+          </button>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="section-heading">
+            <span>通讯录</span>
+            <button class="icon-button small" title="添加好友" aria-label="添加好友" data-action="add-friend">
+              <span class="icon icon-plus"></span>
+            </button>
+          </div>
+          <div class="search-box">
+            <span class="icon icon-search"></span>
+            <input id="friend-search" type="search" placeholder="搜索好友或会话" autocomplete="off" />
+            <kbd>/</kbd>
+          </div>
+          <div class="filter-tabs" role="tablist" aria-label="好友筛选">
+            <button class="filter-tab is-active" data-filter="all">全部 <span>6</span></button>
+            <button class="filter-tab" data-filter="unread">未读 <span>2</span></button>
+          </div>
+        </div>
+
+        <div class="friend-list" id="friend-list"></div>
+
+        <div class="sidebar-footer">
+          <div class="privacy-mini">
+            <span class="mini-shield"><span class="icon icon-shield"></span></span>
+            <div>
+              <strong>隐私模式已开启</strong>
+              <span>不记录、不追踪、不出售</span>
+            </div>
+            <span class="icon icon-chevron-right"></span>
+          </div>
+          <div class="footer-links">
+            <span>版本 0.9.4</span>
+            <button data-action="security">安全中心</button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="chat-panel">
+        <header class="chat-header">
+          <div class="chat-person">
+            <div class="avatar avatar-mint" id="header-avatar">沈</div>
+            <div>
+              <div class="person-name-row">
+                <h1 id="header-name">沈砚</h1>
+                <span class="secure-badge"><span class="icon icon-lock"></span>私密会话</span>
+              </div>
+              <p id="header-status"><i class="status-dot"></i>在线 · 上次密钥轮换 2 分钟前</p>
+            </div>
+          </div>
+          <div class="header-actions">
+            <button class="icon-button" title="语音通话" aria-label="语音通话" data-action="call">
+              <span class="icon icon-phone"></span>
+            </button>
+            <button class="icon-button" title="视频通话" aria-label="视频通话" data-action="video">
+              <span class="icon icon-video"></span>
+            </button>
+            <button class="icon-button" title="会话信息" aria-label="会话信息" data-action="toggle-info">
+              <span class="icon icon-info"></span>
+            </button>
+          </div>
+        </header>
+
+        <div class="encryption-banner">
+          <div class="banner-icon"><span class="icon icon-shield-check"></span></div>
+          <div>
+            <strong>端到端加密已启用</strong>
+            <span>消息只在你和对方设备上解密，服务器无法读取明文</span>
+          </div>
+          <button class="text-button" data-action="security">查看详情 <span class="icon icon-arrow-up-right"></span></button>
+        </div>
+
+        <section class="message-stage" id="message-stage" aria-live="polite">
+          <div class="date-divider"><span>今天 · 2026年9月16日</span></div>
+          <div class="message-list" id="message-list"></div>
+          <div class="typing-indicator" id="typing-indicator">
+            <div class="avatar avatar-mint avatar-xs">沈</div>
+            <span>沈砚正在输入</span><i></i><i></i><i></i>
+          </div>
+        </section>
+
+        <footer class="composer-wrap">
+          <div class="composer-tools">
+            <button class="tool-button" title="上传附件" aria-label="上传附件" data-action="upload">
+              <span class="icon icon-paperclip"></span>
+            </button>
+            <button class="tool-button" title="添加图片或视频" aria-label="添加图片或视频" data-action="upload-media">
+              <span class="icon icon-image"></span>
+            </button>
+            <button class="tool-button" title="发送语音" aria-label="发送语音" data-action="voice">
+              <span class="icon icon-mic"></span>
+            </button>
+            <span class="tool-hint">拖入文件即可加密发送</span>
+          </div>
+          <div class="composer">
+            <textarea id="message-input" rows="1" placeholder="写下只属于你们的消息..." aria-label="消息输入框"></textarea>
+            <div class="composer-bottom">
+              <span class="draft-status"><span class="icon icon-lock"></span>草稿仅保存在本机</span>
+              <button class="send-button" id="send-button" title="发送消息">
+                <span>发送</span><span class="icon icon-send"></span>
+              </button>
+            </div>
+          </div>
+          <input id="file-input" type="file" hidden multiple />
+          <input id="media-input" type="file" hidden multiple accept="image/*,video/*" />
+        </footer>
+      </main>
+
+      <aside class="info-panel" id="info-panel">
+        <div class="info-header">
+          <div>
+            <span class="eyebrow">会话详情</span>
+            <h2>隐私与共享</h2>
+          </div>
+          <button class="icon-button close-info" title="关闭侧栏" aria-label="关闭侧栏" data-action="toggle-info">
+            <span class="icon icon-x"></span>
+          </button>
+        </div>
+
+        <div class="contact-card">
+          <div class="avatar avatar-mint avatar-lg">沈</div>
+          <strong id="info-name">沈砚</strong>
+          <span>@yan.studio</span>
+          <div class="contact-actions">
+            <button class="contact-action" data-action="call"><span class="icon icon-phone"></span><span>通话</span></button>
+            <button class="contact-action" data-action="video"><span class="icon icon-video"></span><span>视频</span></button>
+            <button class="contact-action" data-action="more-contact"><span class="icon icon-more"></span><span>更多</span></button>
+          </div>
+        </div>
+
+        <section class="info-section">
+          <div class="info-section-title"><span>安全状态</span><span class="verified-label"><span class="icon icon-check"></span>已验证</span></div>
+          <div class="security-card">
+            <div class="security-row">
+              <span class="security-icon green"><span class="icon icon-key-round"></span></span>
+              <div><strong>会话密钥</strong><span>AES-256-GCM · 本机保险库</span></div>
+              <span class="icon icon-chevron-right"></span>
+            </div>
+            <div class="security-row">
+              <span class="security-icon blue"><span class="icon icon-fingerprint"></span></span>
+              <div><strong>安全码</strong><span>双方设备已完成验证</span></div>
+              <span class="icon icon-chevron-right"></span>
+            </div>
+            <div class="security-row">
+              <span class="security-icon amber"><span class="icon icon-timer"></span></span>
+              <div><strong>消息保留</strong><span>30 天后自动清理</span></div>
+              <span class="toggle is-on" aria-label="消息保留开关"><span></span></span>
+            </div>
+          </div>
+        </section>
+
+        <section class="info-section">
+          <div class="info-section-title"><span>共享媒体</span><button class="text-button small" data-action="view-all-media">查看全部 <span class="icon icon-arrow-right"></span></button></div>
+          <div class="media-grid" id="media-grid"></div>
+        </section>
+
+        <section class="info-section">
+          <div class="info-section-title"><span>共享文件</span><span class="file-count" id="file-count">0 个</span></div>
+          <div class="shared-files" id="shared-files"></div>
+        </section>
+
+        <div class="info-bottom-note">
+          <span class="icon icon-eye-off"></span>
+          <p>此会话不生成可公开访问的链接。附件会在发送前于本机加密，并以密文保存。</p>
+        </div>
+      </aside>
+    </div>
+
+    <div class="toast" id="toast" role="status"></div>
+    <div class="context-menu" id="context-menu" hidden>
+      <button class="context-menu-item" data-cm-action="delete">
+        <span class="icon icon-x"></span><span>删除会话</span>
+      </button>
+    </div>
+    <div class="modal-backdrop" id="modal-backdrop" hidden>
+      <div class="security-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <button class="icon-button modal-close" title="关闭" aria-label="关闭" data-action="close-modal"><span class="icon icon-x"></span></button>
+        <div class="modal-mark"><span class="icon icon-shield-check"></span></div>
+        <span class="eyebrow">Security Center</span>
+        <h2 id="modal-title">你的聊天，应该只属于你</h2>
+        <p>当前原型在浏览器本机使用 Web Crypto API 生成不可导出的会话密钥，并用 AES-256-GCM 加密新发送的文本和附件。密钥与附件密文保存在本机 IndexedDB，不会上传服务器。真实上线还需要完善身份认证、端到端密钥交换、设备验证、密钥备份策略与服务端零明文架构。</p>
+        <div class="security-checklist">
+          <div><span class="icon icon-check-circle"></span><span>明文不落盘</span><strong>已开启</strong></div>
+          <div><span class="icon icon-check-circle"></span><span>会话密钥保存在本机</span><strong>已开启</strong></div>
+          <div><span class="icon icon-circle-dashed"></span><span>远程中继服务</span><strong>待接入</strong></div>
+        </div>
+        <button class="primary-button" data-action="close-modal">知道了</button>
+      </div>
+    </div>
+    <div id="err-log" style="position:fixed;bottom:0;left:0;right:0;background:red;color:white;padding:8px;font-size:11px;z-index:9999;white-space:pre-wrap;font-family:monospace;display:none;"></div>
+    <script>window.__ERR=[];window.onerror=(m,s,l)=>{window.__ERR.push(m+":"+l);document.getElementById("err-log").style.display="block";document.getElementById("err-log").textContent=window.__ERR.join("\n");};window.onunhandledrejection=(e)=>{window.__ERR.push("ERR:"+String(e.reason));document.getElementById("err-log").style.display="block";document.getElementById("err-log").textContent=window.__ERR.join("\n");};</script>
+    <script src="./relay-client.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>
