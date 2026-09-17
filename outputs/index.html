@@ -11,7 +11,7 @@
     <div class="app-loading"><span class="loader"></span><span>载入私密空间...</span></div>
     <div class="app-shell">
       <aside class="sidebar">
-        <div class="brand">
+        <div class="brand" data-action="open-about" title="关于栖息地">
           <div class="brand-mark"><span></span><span></span><span></span></div>
           <div>
             <strong>栖息地</strong>
@@ -20,10 +20,12 @@
         </div>
 
         <div class="profile-row">
-          <div class="avatar avatar-self">林</div>
+          <div class="avatar avatar-self" data-action="open-profile" title="打开个人主页">林</div>
           <div class="profile-copy">
             <strong>林知夏</strong>
-            <span><i class="status-dot"></i>仅自己可见</span>
+            <button class="status-switcher" id="self-status" title="切换在线状态" data-action="self-status" aria-haspopup="menu">
+              <i class="status-dot is-online" id="self-status-dot"></i><span id="self-status-text">在线</span><span class="icon icon-chevron-down"></span>
+            </button>
           </div>
           <button class="icon-button" title="更多账户设置" aria-label="更多账户设置" data-action="profile-menu">
             <span class="icon icon-more"></span>
@@ -38,24 +40,27 @@
             </button>
           </div>
           <div class="search-box">
-            <span class="icon icon-search"></span>
+            <div class="search-mode" role="tablist" aria-label="搜索范围">
+              <button data-search-mode="friends" class="is-active" role="tab">好友</button>
+              <button data-search-mode="messages" role="tab">记录</button>
+            </div>
             <input id="friend-search" type="search" placeholder="搜索好友或会话" autocomplete="off" />
             <kbd>/</kbd>
           </div>
           <div class="filter-tabs" role="tablist" aria-label="好友筛选">
-            <button class="filter-tab is-active" data-filter="all">全部 <span>6</span></button>
-            <button class="filter-tab" data-filter="unread">未读 <span>2</span></button>
+            <button class="filter-tab is-active" data-filter="all">全部 <span id="count-all">0</span></button>
+            <button class="filter-tab" data-filter="unread">未读 <span id="count-unread">0</span></button>
           </div>
         </div>
 
         <div class="friend-list" id="friend-list"></div>
 
         <div class="sidebar-footer">
-          <div class="privacy-mini">
+          <div class="privacy-mini" data-action="open-privacy" title="隐私模式设置">
             <span class="mini-shield"><span class="icon icon-shield"></span></span>
             <div>
-              <strong>隐私模式已开启</strong>
-              <span>不记录、不追踪、不出售</span>
+              <strong id="privacy-mini-title">隐私模式已开启</strong>
+              <span id="privacy-mini-sub">不记录、不追踪、不出售</span>
             </div>
             <span class="icon icon-chevron-right"></span>
           </div>
@@ -85,8 +90,8 @@
             <button class="icon-button" title="视频通话" aria-label="视频通话" data-action="video">
               <span class="icon icon-video"></span>
             </button>
-            <button class="icon-button" title="会话信息" aria-label="会话信息" data-action="toggle-info">
-              <span class="icon icon-info"></span>
+            <button class="icon-button" id="info-toggle" title="会话详情" aria-label="会话详情" data-action="toggle-info">
+              <span class="icon icon-more"></span>
             </button>
           </div>
         </header>
@@ -98,9 +103,13 @@
             <span>消息只在你和对方设备上解密，服务器无法读取明文</span>
           </div>
           <button class="text-button" data-action="security">查看详情 <span class="icon icon-arrow-up-right"></span></button>
+          <button class="icon-button banner-close" title="关闭提示" aria-label="关闭加密提示" data-action="close-banner">
+            <span class="icon icon-x"></span>
+          </button>
         </div>
 
         <section class="message-stage" id="message-stage" aria-live="polite">
+          <div class="search-toolbar" id="search-toolbar" hidden></div>
           <div class="date-divider"><span>今天 · 2026年9月16日</span></div>
           <div class="message-list" id="message-list"></div>
           <div class="typing-indicator" id="typing-indicator">
@@ -132,7 +141,7 @@
             </div>
           </div>
           <input id="file-input" type="file" hidden multiple />
-          <input id="media-input" type="file" hidden multiple accept="image/*,video/*" />
+          <input id="media-input" type="file" hidden multiple accept="image/*,video/*,audio/*" />
         </footer>
       </main>
 
@@ -147,16 +156,36 @@
           </button>
         </div>
 
+        <div class="info-empty" id="info-empty">
+          <div class="empty-chat-icon"><span class="icon icon-chat"></span></div>
+          <strong>还没有好友</strong>
+          <p>删除所有会话后这里会安静下来。添加好友后，隐私与共享信息会在这里显示。</p>
+          <button class="primary-button" data-action="add-friend">寻找好友</button>
+        </div>
+
         <div class="contact-card">
-          <div class="avatar avatar-mint avatar-lg">沈</div>
+          <div class="avatar avatar-mint avatar-lg" id="info-avatar">沈</div>
           <strong id="info-name">沈砚</strong>
-          <span>@yan.studio</span>
+          <span id="info-handle">@yan.studio</span>
           <div class="contact-actions">
             <button class="contact-action" data-action="call"><span class="icon icon-phone"></span><span>通话</span></button>
             <button class="contact-action" data-action="video"><span class="icon icon-video"></span><span>视频</span></button>
             <button class="contact-action" data-action="more-contact"><span class="icon icon-more"></span><span>更多</span></button>
           </div>
         </div>
+
+        <section class="info-section">
+          <div class="info-section-title"><span>会话操作</span></div>
+          <div class="ops-card">
+            <button class="ops-row" data-op="mute"><span class="ops-icon"><span class="icon icon-bell"></span></span><div><strong>消息免打扰</strong><span>静音该会话的新消息提醒</span></div><span class="toggle" data-op-toggle="mute"><span></span></span></button>
+            <button class="ops-row" data-op="pin"><span class="ops-icon"><span class="icon icon-pin"></span></span><div><strong>置顶会话</strong><span>在通讯录中优先显示</span></div><span class="toggle" data-op-toggle="pin"><span></span></span></button>
+            <button class="ops-row" data-op="search"><span class="ops-icon"><span class="icon icon-search"></span></span><div><strong>搜索聊天记录</strong><span>查找会话中的内容</span></div><span class="icon icon-chevron-right"></span></button>
+            <button class="ops-row" data-op="mark-unread"><span class="ops-icon"><span class="icon icon-check-double"></span></span><div><strong>标为未读</strong><span>稍后提醒自己回看</span></div><span class="icon icon-chevron-right"></span></button>
+            <button class="ops-row" data-op="clear"><span class="ops-icon"><span class="icon icon-trash"></span></span><div><strong>清空聊天记录</strong><span>删除本机保存的全部消息</span></div><span class="icon icon-chevron-right"></span></button>
+            <button class="ops-row" data-op="report"><span class="ops-icon"><span class="icon icon-shield-alert"></span></span><div><strong>投诉举报</strong><span>举报违规内容或行为</span></div><span class="icon icon-chevron-right"></span></button>
+            <button class="ops-row danger" data-op="delete"><span class="ops-icon danger"><span class="icon icon-trash"></span></span><div><strong>删除好友</strong><span>删除联系人及全部聊天记录</span></div><span class="icon icon-chevron-right"></span></button>
+          </div>
+        </section>
 
         <section class="info-section">
           <div class="info-section-title"><span>安全状态</span><span class="verified-label"><span class="icon icon-check"></span>已验证</span></div>
@@ -197,10 +226,57 @@
     </div>
 
     <div class="toast" id="toast" role="status"></div>
+    <div class="call-overlay" id="call-overlay" hidden>
+      <video id="call-remote-video" autoplay playsinline></video>
+      <div class="call-center">
+        <div class="call-audio-avatar hidden" id="call-audio-avatar">友</div>
+        <div class="call-info">
+          <strong id="call-peer-name">好友</strong>
+          <span id="call-status">正在呼叫…</span>
+        </div>
+      </div>
+      <video id="call-local-video" class="call-local-video hidden" autoplay playsinline muted></video>
+      <div class="call-actions">
+        <button id="call-mute-btn" type="button"><span class="icon icon-mic"></span><span>静音</span></button>
+        <button id="call-camera-btn" type="button"><span class="icon icon-video"></span><span>摄像头</span></button>
+        <button id="call-hangup-btn" class="danger" type="button"><span class="icon icon-phone hangup"></span><span>挂断</span></button>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="incoming-backdrop" hidden>
+      <div class="incoming-call" role="dialog" aria-modal="true">
+        <div class="incoming-avatar" id="incoming-avatar">友</div>
+        <h3 id="incoming-name">好友</h3>
+        <p id="incoming-type">邀请你进行语音通话</p>
+        <div class="incoming-actions">
+          <button id="incoming-decline" type="button">拒绝</button>
+          <button id="incoming-accept" type="button">接听</button>
+        </div>
+      </div>
+    </div>
     <div class="context-menu" id="context-menu" hidden>
-      <button class="context-menu-item" data-cm-action="delete">
+      <button class="context-menu-item" data-cm-action="clear">
+        <span class="icon icon-trash"></span><span>清空聊天记录</span>
+      </button>
+      <button class="context-menu-item danger" data-cm-action="delete">
         <span class="icon icon-x"></span><span>删除会话</span>
       </button>
+    </div>
+    <div class="context-menu" id="status-menu" role="menu" hidden>
+      <button class="context-menu-item" role="menuitem" data-status="online"><span class="status-dot is-online"></span><span>在线</span></button>
+      <button class="context-menu-item" role="menuitem" data-status="away"><span class="status-dot is-away"></span><span>离开</span></button>
+      <button class="context-menu-item" role="menuitem" data-status="invisible"><span class="status-dot is-invisible"></span><span>隐身</span></button>
+    </div>
+    <div class="context-menu chibi-menu" id="chibi-menu" role="menu" hidden>
+      <div class="chibi-menu-title">选择空状态形象</div>
+      <div class="chibi-options" data-chibi-picker></div>
+    </div>
+    <div class="context-menu" id="profile-menu" role="menu" hidden>
+      <button class="context-menu-item" role="menuitem" data-pm-action="profile"><span class="icon icon-fingerprint"></span><span>个人资料</span></button>
+      <button class="context-menu-item" role="menuitem" data-pm-action="notifications"><span class="icon icon-chat"></span><span>消息通知</span></button>
+      <button class="context-menu-item" role="menuitem" data-pm-action="privacy"><span class="icon icon-shield-check"></span><span>隐私与安全</span></button>
+      <button class="context-menu-item" role="menuitem" data-pm-action="darkmode"><span class="icon icon-moon"></span><span>深色模式</span></button>
+      <button class="context-menu-item" role="menuitem" data-pm-action="settings"><span class="icon icon-sliders"></span><span>偏好设置</span></button>
+      <button class="context-menu-item danger" role="menuitem" data-pm-action="logout"><span class="icon icon-logout"></span><span>退出登录</span></button>
     </div>
     <div class="modal-backdrop" id="modal-backdrop" hidden>
       <div class="security-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -215,6 +291,149 @@
           <div><span class="icon icon-circle-dashed"></span><span>远程中继服务</span><strong>待接入</strong></div>
         </div>
         <button class="primary-button" data-action="close-modal">知道了</button>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="profile-backdrop" hidden>
+      <div class="profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-display-name">
+        <button class="icon-button modal-close" title="关闭" aria-label="关闭个人主页" data-action="close-profile"><span class="icon icon-x"></span></button>
+        <div class="profile-head">
+          <div class="avatar avatar-self avatar-lg" id="profile-avatar">林</div>
+          <div class="profile-head-copy">
+            <h2 id="profile-display-name">林知夏</h2>
+            <span>@zhixia · 栖息地账号</span>
+          </div>
+          <span class="status-chip" id="profile-status-chip"><i class="status-dot is-online"></i>在线</span>
+        </div>
+        <nav class="profile-tabs" role="tablist" aria-label="个人主页模块">
+          <button class="profile-tab is-active" role="tab" data-ptab="profile">资料</button>
+          <button class="profile-tab" role="tab" data-ptab="notify">通知</button>
+          <button class="profile-tab" role="tab" data-ptab="privacy">隐私</button>
+          <button class="profile-tab" role="tab" data-ptab="prefs">偏好</button>
+        </nav>
+        <div class="profile-body">
+          <section class="ptab" data-ptab-panel="profile">
+            <div class="field"><span>头像</span>
+              <div class="avatar-editor">
+                <div class="avatar-edit-wrap">
+                  <div class="avatar avatar-self avatar-lg" id="profile-avatar-edit">林</div>
+                  <button class="avatar-edit" data-action="upload-avatar" title="上传头像" aria-label="上传头像"><span class="icon icon-camera"></span></button>
+                </div>
+                <div class="avatar-editor-actions">
+                  <button class="text-button" data-action="upload-avatar">上传头像</button>
+                  <button class="text-button danger-text" data-action="remove-avatar" id="remove-avatar-btn" hidden>移除自定义头像</button>
+                  <span class="setting-note">支持 JPG/PNG，本机裁剪保存</span>
+                </div>
+                <input id="avatar-input" type="file" accept="image/*" hidden />
+              </div>
+            </div>
+            <label class="field"><span>昵称</span><input id="profile-name-input" maxlength="20" placeholder="给自己起个名字"></label>
+            <label class="field"><span>个性签名</span><input id="profile-bio-input" maxlength="40" placeholder="写一句话介绍自己"></label>
+            <div class="field"><span>头像颜色（未上传头像时显示）</span>
+              <div class="avatar-swatches">
+                <button class="avatar-swatch" data-avatar-color="avatar-self" style="background:#f1d6ac" title="默认"></button>
+                <button class="avatar-swatch" data-avatar-color="avatar-mint" style="background:#bbdfcd" title="薄荷"></button>
+                <button class="avatar-swatch" data-avatar-color="avatar-blue" style="background:#bfd1eb" title="雾蓝"></button>
+                <button class="avatar-swatch" data-avatar-color="avatar-lilac" style="background:#dbd0e8" title="丁香"></button>
+                <button class="avatar-swatch" data-avatar-color="avatar-coral" style="background:#f0c7bb" title="珊瑚"></button>
+                <button class="avatar-swatch" data-avatar-color="avatar-yellow" style="background:#eedc9f" title="鹅黄"></button>
+              </div>
+            </div>
+            <button class="primary-button" data-action="save-profile">保存资料</button>
+          </section>
+          <section class="ptab" data-ptab-panel="notify" hidden>
+            <div class="ops-card">
+              <button class="ops-row" data-setting="notify"><span class="ops-icon"><span class="icon icon-bell"></span></span><div><strong>新消息通知</strong><span>收到消息时提醒我</span></div><span class="toggle"><span></span></span></button>
+              <button class="ops-row" data-setting="sound"><span class="ops-icon"><span class="icon icon-mic"></span></span><div><strong>提示音</strong><span>播放新消息提示音</span></div><span class="toggle"><span></span></span></button>
+            </div>
+            <p class="setting-note">通知偏好保存在本机，正式版将跟随账号漫游。</p>
+          </section>
+          <section class="ptab" data-ptab-panel="privacy" hidden>
+            <div class="ops-card">
+              <button class="ops-row" data-setting="readReceipt"><span class="ops-icon"><span class="icon icon-check-double"></span></span><div><strong>已读回执</strong><span>让对方看到我已读消息</span></div><span class="toggle"><span></span></span></button>
+              <button class="ops-row" data-setting="showOnline"><span class="ops-icon"><span class="icon icon-eye-off"></span></span><div><strong>在线状态可见</strong><span>好友可以看到我的在线状态</span></div><span class="toggle"><span></span></span></button>
+            </div>
+            <button class="primary-button" data-action="security">打开安全中心</button>
+          </section>
+          <section class="ptab" data-ptab-panel="prefs" hidden>
+            <div class="ops-card">
+              <button class="ops-row" data-setting="dark"><span class="ops-icon"><span class="icon icon-moon"></span></span><div><strong>深色模式</strong><span>降低夜间使用的亮度</span></div><span class="toggle"><span></span></span></button>
+              <button class="ops-row" data-setting="enterSend"><span class="ops-icon"><span class="icon icon-send"></span></span><div><strong>回车发送</strong><span>关闭后按 Ctrl+Enter 发送</span></div><span class="toggle"><span></span></span></button>
+            </div>
+            <div class="field"><span>字体大小</span>
+              <div class="seg" id="font-size-seg">
+                <button data-font-size="std">标准</button>
+                <button data-font-size="large">大</button>
+              </div>
+            </div>
+            <div class="field"><span>空状态形象</span>
+              <div class="chibi-options" data-chibi-picker></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="privacy-backdrop" hidden>
+      <div class="privacy-modal" role="dialog" aria-modal="true" aria-labelledby="privacy-modal-title">
+        <button class="icon-button modal-close" title="关闭" aria-label="关闭隐私设置" data-action="close-privacy"><span class="icon icon-x"></span></button>
+        <div class="modal-mark"><span class="icon icon-shield"></span></div>
+        <span class="eyebrow">Privacy</span>
+        <h2 id="privacy-modal-title">隐私模式</h2>
+        <p class="privacy-sub">消息只保存在你和对方的设备上，服务器无法读取明文，也不会用于任何追踪。</p>
+        <div class="ops-card">
+          <button class="ops-row" data-setting="privacyMode">
+            <span class="ops-icon"><span class="icon icon-shield-check"></span></span>
+            <div><strong>隐私模式</strong><span>不记录、不追踪、不出售</span></div>
+            <span class="toggle"><span></span></span>
+          </button>
+          <div class="ops-row">
+            <span class="ops-icon"><span class="icon icon-lock"></span></span>
+            <div><strong>端到端加密</strong><span>新消息以 AES-256-GCM 加密保存</span></div>
+            <span class="verified-label"><span class="icon icon-check"></span>已启用</span>
+          </div>
+          <div class="ops-row">
+            <span class="ops-icon"><span class="icon icon-chat"></span></span>
+            <div><strong>首次对话加密提示</strong><span id="privacy-banner-desc">将在下一次对话时显示</span></div>
+            <span class="verified-label" id="privacy-banner-state">待展示</span>
+          </div>
+          <button class="ops-row danger" data-action="wipe-local">
+            <span class="ops-icon danger"><span class="icon icon-trash"></span></span>
+            <div><strong>清除本机加密数据</strong><span>删除本机保险库与全部会话缓存</span></div>
+            <span class="icon icon-chevron-right"></span>
+          </button>
+        </div>
+        <p class="setting-note">关闭隐私模式后，首次对话加密提示将不再出现；重新开启后会在下一次对话时再次显示。清除数据需要重新登录。</p>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="about-backdrop" hidden>
+      <div class="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title">
+        <button class="icon-button modal-close" title="关闭" aria-label="关闭关于" data-action="close-about"><span class="icon icon-x"></span></button>
+        <div class="brand-mark about-mark"><span></span><span></span><span></span></div>
+        <h2 id="about-title">栖息地</h2>
+        <span class="about-slogan">私人通讯空间 · 用心保护每一次对话</span>
+        <p class="about-desc">栖息地是一款以隐私为先的本地优先通讯原型：消息在你的设备上完成加密，服务器只负责转发密文，聊天记录只保存在本机保险库中。</p>
+        <div class="about-meta">
+          <div><span>版本</span><strong>0.9.4</strong></div>
+          <div><span>加密</span><strong>AES-256-GCM</strong></div>
+          <div><span>存储</span><strong>本机保险库</strong></div>
+        </div>
+        <div class="ops-card">
+          <button class="ops-row" data-action="check-update"><span class="ops-icon"><span class="icon icon-check-circle"></span></span><div><strong>检查更新</strong><span>保持 HabitAt 始终最新</span></div><span class="icon icon-chevron-right"></span></button>
+          <button class="ops-row" data-action="about-privacy"><span class="ops-icon"><span class="icon icon-shield"></span></span><div><strong>隐私承诺</strong><span>不记录、不追踪、不出售</span></div><span class="icon icon-chevron-right"></span></button>
+        </div>
+        <span class="about-copy">© 2026 栖息地工作室 · Habitat Studio</span>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="preview-backdrop" hidden>
+      <div class="preview-modal" role="dialog" aria-modal="true" aria-labelledby="preview-name">
+        <div class="preview-head">
+          <strong id="preview-name">文件预览</strong>
+          <button class="icon-button" title="关闭" aria-label="关闭预览" data-action="close-preview"><span class="icon icon-x"></span></button>
+        </div>
+        <div class="preview-body" id="preview-body"></div>
+        <div class="preview-foot">
+          <span class="preview-note"><span class="icon icon-lock"></span>本机解密预览，不会上传服务器</span>
+          <button class="primary-button" id="preview-download">下载到本机</button>
+        </div>
       </div>
     </div>
     <div id="err-log" style="position:fixed;bottom:0;left:0;right:0;background:red;color:white;padding:8px;font-size:11px;z-index:9999;white-space:pre-wrap;font-family:monospace;display:none;"></div>

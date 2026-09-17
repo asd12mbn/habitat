@@ -82,7 +82,13 @@ class Store {
   /* ---------- 调试 ---------- */
 
   debug() {
-    return { users: this.users.size, sessions: this.sessions.size, online: this.online.size };
+    return {
+      users: this.users.size,
+      sessions: this.sessions.size,
+      online: this.online.size,
+      onlineUsers: [...this.online.keys()].map((id) => this.getUser(id)?.username),
+      offlineQueued: this.offlineQueuedDebug?.() || undefined,
+    };
   }
 }
 

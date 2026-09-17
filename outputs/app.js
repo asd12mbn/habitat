@@ -1,4 +1,71 @@
+const CHIBI_STYLES = [
+  { name: "豆豆", hair: "#3a4a42", shirt: "#bbdfcd", deep: "#a9cfbc", arm: "#93c4b0", accent: "#bbdfcd" },
+  { name: "小樱", hair: "#5a4238", shirt: "#f0c7bb", deep: "#e2b0a1", arm: "#d8a898", accent: "#f6b8a8" },
+  { name: "小蓝", hair: "#2e3d4d", shirt: "#bfd1eb", deep: "#a9bcd9", arm: "#98aed0", accent: "#bfd1eb" },
+  { name: "鹅黄", hair: "#4a4436", shirt: "#eedc9f", deep: "#dcc787", arm: "#ccb87d", accent: "#eedc9f" }
+];
+
+function chibiSVG(styleIndex, pose) {
+  const s = CHIBI_STYLES[Math.max(0, Math.min(CHIBI_STYLES.length - 1, styleIndex))] || CHIBI_STYLES[0];
+  const hair = `<path d="M65 76C63 40 84 30 105 30c21 0 42 10 40 46-5-14-13-20-20-22 2 5 1 9-1 12-5-11-16-15-25-14-10 1-18 7-22 16-3 3-9 6-12 8Z" fill="${s.hair}"/>
+  <path d="M99 26c2-7 9-10 15-8-5 2-7 6-7 10" stroke="${s.hair}" stroke-width="3.2" fill="none" stroke-linecap="round"/>`;
+  if (pose === "search") {
+    return `<svg viewBox="0 0 220 170" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <ellipse cx="105" cy="160" rx="48" ry="8" fill="#1d2622" opacity=".08"/>
+  <path d="M88 114q17-11 34 0v26q0 9-9 9h-16q-9 0-9-9Z" fill="${s.shirt}"/>
+  <path d="M90 120c-8 8-7 17 2 23" stroke="${s.arm}" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <path d="M120 120c8 8 7 17-2 23" stroke="${s.arm}" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <path d="M83 144q22-15 44 0v4q0 7-8 7H91q-8 0-8-7Z" fill="${s.deep}"/>
+  <circle cx="93" cy="142" r="5" fill="#ffe3c9"/>
+  <circle cx="117" cy="142" r="5" fill="#ffe3c9"/>
+  <circle cx="105" cy="74" r="41" fill="#ffe3c9"/>
+  ${hair}
+  <circle cx="91" cy="78" r="5" fill="#2f3b35"/>
+  <circle cx="119" cy="78" r="5" fill="#2f3b35"/>
+  <circle cx="92.8" cy="76.2" r="1.8" fill="#fff"/>
+  <circle cx="120.8" cy="76.2" r="1.8" fill="#fff"/>
+  <ellipse cx="79" cy="90" rx="7" ry="4" fill="#f6b8a8" opacity=".85"/>
+  <ellipse cx="131" cy="90" rx="7" ry="4" fill="#f6b8a8" opacity=".85"/>
+  <ellipse cx="105" cy="93" rx="3.6" ry="4.6" fill="#d98a76"/>
+  <g>
+    <rect x="152" y="12" width="48" height="38" rx="14" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.5"/>
+    <path d="M166 50l-8 13 17-9Z" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.5" stroke-linejoin="round"/>
+    <text x="176" y="39" text-anchor="middle" font-size="23" font-weight="700" fill="var(--green)">?</text>
+  </g>
+  <path d="M38 46l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z" fill="#eedc9f"/>
+  <circle cx="46" cy="124" r="3" fill="${s.accent}"/>
+  <path d="M190 94l2.4 5.6 5.6 2.4-5.6 2.4-2.4 5.6-2.4-5.6-5.6-2.4 5.6-2.4Z" fill="${s.accent}"/>
+</svg>`;
+  }
+  return `<svg viewBox="0 0 220 170" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <ellipse cx="103" cy="160" rx="44" ry="7" fill="#1d2622" opacity=".06"/>
+  <path d="M88 114q17-11 34 0v26q0 9-9 9h-16q-9 0-9-9Z" fill="${s.shirt}"/>
+  <path d="M90 118c-8 8-8 16-3 22" stroke="${s.arm}" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <path d="M121 116c9-2 14-9 15-18" stroke="${s.arm}" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <circle cx="87" cy="141" r="5" fill="#ffe3c9"/>
+  <circle cx="138" cy="96" r="6" fill="#ffe3c9"/>
+  <circle cx="105" cy="74" r="41" fill="#ffe3c9"/>
+  ${hair}
+  <path d="M82 80q6-7 12 0" stroke="#2f3b35" stroke-width="2.8" fill="none" stroke-linecap="round"/>
+  <path d="M116 80q6-7 12 0" stroke="#2f3b35" stroke-width="2.8" fill="none" stroke-linecap="round"/>
+  <ellipse cx="75" cy="92" rx="7" ry="4" fill="#f6b8a8" opacity=".85"/>
+  <ellipse cx="135" cy="92" rx="7" ry="4" fill="#f6b8a8" opacity=".85"/>
+  <path d="M95 92q10 10 20 0" stroke="#2f3b35" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+  <g>
+    <rect x="148" y="14" width="50" height="38" rx="14" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.5"/>
+    <path d="M162 52l-8 13 17-9Z" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.5" stroke-linejoin="round"/>
+    <circle cx="163" cy="33" r="3.2" fill="var(--green)"/>
+    <circle cx="173" cy="33" r="3.2" fill="var(--green)"/>
+    <circle cx="183" cy="33" r="3.2" fill="var(--green)"/>
+  </g>
+  <path d="M170 74l2.4 5.6 5.6 2.4-5.6 2.4-2.4 5.6-2.4-5.6-5.6-2.4 5.6-2.4Z" fill="#eedc9f"/>
+  <circle cx="58" cy="38" r="3" fill="${s.accent}"/>
+  <path d="M34 98l2.4 5.6 5.6 2.4-5.6 2.4-2.4 5.6-2.4-5.6-5.6-2.4 5.6-2.4Z" fill="${s.accent}"/>
+</svg>`;
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+
 
 const iconPaths = {
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
@@ -28,7 +95,17 @@ const iconPaths = {
   x: '<path d="m6 6 12 12M18 6 6 18"/>',
   'circle-dashed': '<path d="M10.1 3.2a9 9 0 0 1 3.8 0M16.8 5.2a9 9 0 0 1 2.7 2.7M20.8 10.1a9 9 0 0 1 0 3.8M18.8 16.8a9 9 0 0 1-2.7 2.7M13.9 20.8a9 9 0 0 1-3.8 0M7.2 18.8a9 9 0 0 1-2.7-2.7M3.2 13.9a9 9 0 0 1 0-3.8M5.2 7.2a9 9 0 0 1 2.7-2.7"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>',
-  film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5M16 4v5M8 15h.01M12 15h.01M16 15h.01"/>'
+  film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5M16 4v5M8 15h.01M12 15h.01M16 15h.01"/>',
+  chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l2.2-2.6A8.5 8.5 0 1 1 21 11.5Z"/>',
+  trash: '<path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M10 11v6M14 11v6"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 3h6l1 7 3 3H5l3-3 1-7Z"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>',
+  sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h13M21 18h-1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="19" cy="18" r="2"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  camera: '<path d="M14.5 4h-5L7.5 6.5H5a2 2 0 0 0-2 2V17a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a2 2 0 0 0-2-2h-2.5L14.5 4Z"/><circle cx="12" cy="12.5" r="3.5"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'
 };
 
 const demoMedia = [
@@ -52,15 +129,10 @@ const conversations = {
       { from: "them", text: "嗨，今天的风很舒服。你在工作室吗？", time: "18:21" },
       { from: "me", text: "在，窗户开着，刚好能听见楼下的电车声。", time: "18:23", status: "已送达" },
       { from: "them", text: "那就好。晚上去看看那家新开的书店？我想找一本旧摄影集。", time: "18:25" },
-      { from: "me", text: "好啊，七点在河岸边见。", time: "18:26", status: "已读" },
-      { from: "them", file: { name: "河岸书店_路线.pdf", size: "2.4 MB", type: "pdf" }, time: "18:27" }
+      { from: "me", text: "好啊，七点在河岸边见。", time: "18:26", status: "已读" }
     ],
-    media: [
-      { src: demoMedia[0], type: "image" },
-      { src: demoMedia[1], type: "image" },
-      { src: demoMedia[2], type: "image" }
-    ],
-    files: [{ name: "河岸书店_路线.pdf", size: "2.4 MB", type: "pdf" }]
+    media: [],
+    files: []
   },
   nora: { messages: [{ from: "them", text: "文件已收到，谢谢你！", time: "08:42" }], media: [], files: [] },
   moss: { messages: [{ from: "them", text: "那片海的风，今天应该很温柔。", time: "昨天" }], media: [], files: [] },
@@ -71,6 +143,8 @@ const conversations = {
 
 let activeId = "yan";
 let activeFilter = "all";
+let searchMode = "friends";
+let searchQuery = "";
 let relay = null;
 let contextFriendId = null;
 let sessionKey;
@@ -81,12 +155,22 @@ const DB_VERSION = 1;
 
 const $ = (selector) => document.querySelector(selector);
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char]));
+function messageMatches(message, needle) {
+  if (!needle) return true;
+  return (message.text || "").toLowerCase().includes(needle) || (message.file?.name || "").toLowerCase().includes(needle);
+}
+function highlightText(text, needle) {
+  const safe = escapeHtml(text ?? "");
+  if (!needle) return safe;
+  const pattern = escapeHtml(needle).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return safe.replace(new RegExp(pattern, "gi"), (matched) => `<mark>${matched}</mark>`);
+}
 const formatBytes = (bytes) => {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
-const fileKind = (file) => file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : "file";
-const fileIcon = (type) => type === "image" ? "image" : type === "video" ? "film" : "file";
+const fileKind = (file) => file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "file";
+const fileIcon = (type) => type === "image" ? "image" : type === "video" ? "film" : type === "audio" ? "music" : "file";
 const nowTime = () => new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
 
 function getToken() { return localStorage.getItem("habitat_token"); }
@@ -212,14 +296,29 @@ async function hydrateStoredMedia() {
   await Promise.all(jobs);
 }
 
+function updateFilterCounts() {
+  const unread = friends.filter((friend) => friend.unread > 0).length;
+  document.querySelectorAll(".filter-tab").forEach((tab) => {
+    const badge = tab.querySelector("span");
+    if (badge) badge.textContent = tab.dataset.filter === "all" ? friends.length : unread;
+  });
+}
+
 function renderFriends(query = "") {
   const needle = query.trim().toLowerCase();
+  const prefs = readFriendPrefs();
+  const searchingMessages = searchMode === "messages";
   const visible = friends.filter((friend) => {
-    const matches = !needle || `${friend.name} ${friend.handle} ${friend.preview}`.toLowerCase().includes(needle);
+    const matches = !needle || (searchingMessages
+      ? (conversations[friend.id]?.messages || []).some((message) => messageMatches(message, needle))
+      : `${friend.name} ${friend.handle} ${friend.preview}`.toLowerCase().includes(needle));
     const matchesFilter = activeFilter === "all" || friend.unread > 0;
     return matches && matchesFilter;
   });
-  $("#friend-list").innerHTML = visible.length ? visible.map((friend) => `
+  visible.sort((a, b) => (prefs[b.id]?.pin ? 1 : 0) - (prefs[a.id]?.pin ? 1 : 0));
+  $("#friend-list").innerHTML = visible.length ? visible.map((friend) => {
+    const matchCount = searchingMessages && needle ? (conversations[friend.id]?.messages || []).filter((message) => messageMatches(message, needle)).length : 0;
+    return `
     <button class="friend-item ${friend.id === activeId ? "is-active" : ""}" data-friend="${friend.id}">
       <div class="avatar ${friend.color} ${friend.online ? "avatar-status" : ""}">${escapeHtml(friend.avatar)}</div>
       <div class="friend-info">
@@ -227,8 +326,9 @@ function renderFriends(query = "") {
         <span class="friend-preview">${escapeHtml(friend.preview || friend.status || "")}</span>
       </div>
       ${friend.unread ? `<span class="unread-count">${friend.unread}</span>` : ""}
+      ${matchCount ? `<span class="match-count" title="${matchCount} 条匹配消息">${matchCount}</span>` : ""}
     </button>
-  `).join("") : `<div class="empty-media">没有匹配的好友</div>`;
+  `; }).join("") : `<div class="empty-media">${searchingMessages && needle ? "没有好友的聊天记录包含该关键词" : "没有匹配的好友"}</div>`;
   document.querySelectorAll("[data-friend]").forEach((item) => {
     item.addEventListener("click", () => selectFriend(item.dataset.friend));
     item.addEventListener("contextmenu", (event) => {
@@ -237,48 +337,123 @@ function renderFriends(query = "") {
       showContextMenu(event.clientX, event.clientY);
     });
   });
+  updateFilterCounts();
 }
 
 function renderMessages() {
   const conversation = conversations[activeId] || { messages: [] };
-  $("#message-list").innerHTML = conversation.messages.map((message) => {
+  const list = $("#message-list");
+  $("#search-toolbar").hidden = true;
+  const divider = document.querySelector(".date-divider");
+  if (divider) divider.style.display = conversation.messages.length ? "" : "none";
+  if (!conversation.messages.length) {
+    const activeFriend = friends.find((item) => item.id === activeId);
+    const chibiIndex = getChibiIndex();
+    list.innerHTML = !activeFriend ? `
+      <div class="empty-chat">
+        <div class="empty-chat-figure" data-action="chibi-picker" title="点击更换形象">${chibiSVG(chibiIndex, "search")}</div>
+        <strong>当前没有聊天记录，快去寻找好友吧</strong>
+        <p>点击左侧通讯录的加号添加好友，发送的第一条消息会在本机加密后送达。</p>
+        <button class="primary-button" data-action="add-friend">寻找好友</button>
+      </div>` : `
+      <div class="empty-chat is-cleared">
+        <div class="empty-chat-figure" data-action="chibi-picker" title="点击更换形象">${chibiSVG(chibiIndex, "cheer")}</div>
+        <strong>暂无聊天记录</strong>
+        <p>与 ${escapeHtml(activeFriend.name)} 的私密对话还在，删除的记录无法恢复，发送第一条消息重新开始吧。</p>
+        <button class="primary-button" data-action="focus-input">开始对话</button>
+      </div>`;
+    hydrateIcons(list);
+    return;
+  }
+  const activeFriend = friends.find((item) => item.id === activeId);
+  const needle = searchMode === "messages" ? searchQuery.trim().toLowerCase() : "";
+  const matched = conversation.messages
+    .map((message, index) => ({ message, index }))
+    .filter(({ message }) => messageMatches(message, needle));
+  updateSearchToolbar(needle, matched.length, conversation.messages.length, activeFriend?.name);
+  if (needle && !matched.length) {
+    list.innerHTML = `
+      <div class="empty-chat">
+        <div class="empty-chat-figure">${chibiSVG(getChibiIndex(), "search")}</div>
+        <strong>没有找到相关消息</strong>
+        <p>当前会话中没有包含「${escapeHtml(searchQuery.trim())}」的消息，换个关键词试试。</p>
+        <button class="primary-button" data-action="clear-search">清除筛选</button>
+      </div>`;
+    hydrateIcons(list);
+    return;
+  }
+  list.innerHTML = matched.map(({ message, index }) => {
     const isMe = message.from === "me";
     let body = "";
     if (message.file) {
-      body = `<div class="message-file"><span class="file-icon"><span class="icon icon-${fileIcon(message.file.type)}"></span></span><div><strong>${escapeHtml(message.file.name)}</strong><span>${escapeHtml(message.file.size)} · <span class="icon icon-lock"></span> 已加密</span></div></div>`;
+      const kind = message.file.type;
+      const canPreview = ["image", "audio", "video"].includes(kind);
+      const attrs = canPreview
+        ? `data-preview data-preview-file-id="${escapeHtml(message.file.id || "")}" data-preview-name="${escapeHtml(message.file.name)}" data-preview-kind="${kind}"${message.file.id ? "" : " data-preview-no-file"}`
+        : (message.file.id ? `data-file-id="${escapeHtml(message.file.id)}"` : "");
+      body = `<div class="message-file${attrs ? " clickable" : ""}" ${attrs}${attrs ? ` title="${canPreview ? "点击打开预览" : "点击下载到本机"}"` : ""}><span class="file-icon"><span class="icon icon-${fileIcon(kind)}"></span></span><div><strong>${highlightText(message.file.name, needle)}</strong><span>${escapeHtml(message.file.size)} · <span class="icon icon-lock"></span> 已加密</span></div></div>`;
     } else if (message.media) {
       const mediaMarkup = message.media.type === "video"
         ? `<video class="message-media" src="${escapeHtml(message.media.src || "")}" controls preload="metadata"></video>`
         : `<img class="message-media" src="${escapeHtml(message.media.src || demoMedia[0])}" alt="共享图片" />`;
-      body = `<div class="message-media-wrap">${mediaMarkup}<span class="media-lock"><span class="icon icon-lock"></span>本机加密</span></div>`;
+      body = `<div class="message-media-wrap${message.media.type === "image" ? " clickable" : ""}"${message.media.type === "image" ? ` data-preview data-preview-file-id="${escapeHtml(message.media.fileId || "")}" data-preview-src="${escapeHtml(message.media.src || "")}" data-preview-name="图片消息" data-preview-kind="image" title="点击查看大图"` : ""}>${mediaMarkup}<span class="media-lock"><span class="icon icon-lock"></span>本机加密</span></div>`;
     } else {
-      body = `<div class="message-text">${escapeHtml(message.text)}</div>`;
+      body = `<div class="message-text">${highlightText(message.text, needle)}</div>`;
     }
     return `<div class="message-row ${isMe ? "is-me" : ""}">
-      ${!isMe ? `<div class="avatar avatar-mint avatar-xs">沈</div>` : ""}
+      ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
       <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status">${escapeHtml(message.status || "已加密")} <span class="icon icon-check-double"></span></span>` : ""}</div></div>
+      <button class="message-delete" data-delete-message="${index}" title="删除这条消息" aria-label="删除这条消息"><span class="icon icon-x"></span></button>
     </div>`;
   }).join("");
-  hydrateIcons($("#message-list"));
+  hydrateIcons(list);
   scrollMessages();
+}
+
+function updateSearchToolbar(needle, count, total, friendName) {
+  const bar = $("#search-toolbar");
+  if (!bar) return;
+  if (searchMode === "messages" && needle) {
+    bar.hidden = false;
+    bar.innerHTML = `<span>在 <strong>${escapeHtml(friendName || "会话")}</strong> 的聊天记录中找到 <strong>${count}</strong> 条相关消息（共 ${total} 条）</span>
+      <button class="text-button" data-action="clear-search">清除筛选 <span class="icon icon-x"></span></button>`;
+    hydrateIcons(bar);
+  } else {
+    bar.hidden = true;
+  }
 }
 
 function renderInfo() {
   const friend = friends.find((item) => item.id === activeId);
-  if (!friend) return;
+  $("#info-panel").classList.toggle("is-empty", !friend);
+  if (!friend) {
+    $("#header-avatar").className = "avatar avatar-mint";
+    $("#header-avatar").textContent = "栖";
+    $("#header-name").textContent = "栖息地";
+    $("#header-status").innerHTML = `<i class="status-dot" style="background:#aeb8b2"></i>还没有好友，快去添加吧`;
+    return;
+  }
   const conversation = conversations[activeId] || { files: [], media: [] };
   $("#header-avatar").className = `avatar ${friend.color}`;
   $("#header-avatar").textContent = friend.avatar;
   $("#header-name").textContent = friend.name;
   $("#header-status").innerHTML = `<i class="status-dot" style="${friend.online ? "" : "background:#aeb8b2"}"></i>${escapeHtml(friend.status)}`;
+  $("#info-avatar").className = `avatar ${friend.color} avatar-lg`;
+  $("#info-avatar").textContent = friend.avatar;
   $("#info-name").textContent = friend.name;
+  $("#info-handle").textContent = friend.handle || "";
   $("#media-grid").innerHTML = conversation.media.length ? conversation.media.slice(0, 6).map((media) => `
-    <div class="media-thumb ${media.type === "video" ? "video-thumb" : ""}">${media.type === "video" ? `<video src="${escapeHtml(media.src || "")}" muted preload="metadata"></video>` : `<img src="${escapeHtml(media.src || demoMedia[0])}" alt="会话媒体" />`}</div>
-  `).join("") : `<span class="empty-media">还没有共享媒体</span>`;
-  $("#shared-files").innerHTML = conversation.files.length ? conversation.files.map((file) => `
-    <button class="shared-file" ${file.id ? `data-file-id="${escapeHtml(file.id)}"` : "disabled"} title="${file.id ? "下载到本机" : "示例文件不可下载"}"><span class="file-icon"><span class="icon icon-${fileIcon(file.type)}"></span></span><span><strong>${escapeHtml(file.name)}</strong><span>${escapeHtml(file.size)} · ${file.id ? "已加密保存" : "示例文件"}</span></span><span class="icon icon-arrow-up-right"></span></button>
-  `).join("") : `<span class="empty-media">还没有共享文件</span>`;
+    <div class="media-thumb ${media.type === "video" ? "video-thumb" : ""}" data-preview data-preview-file-id="${escapeHtml(media.fileId || "")}" data-preview-src="${escapeHtml(media.src || "")}" data-preview-name="${media.type === "video" ? "共享视频" : "共享图片"}" data-preview-kind="${media.type}" title="点击打开预览">${media.type === "video" ? `<video src="${escapeHtml(media.src || "")}" muted preload="metadata"></video>` : `<img src="${escapeHtml(media.src || demoMedia[0])}" alt="会话媒体" />`}</div>
+  `).join("") : `<span class="empty-media">暂无共享媒体</span>`;
+  $("#shared-files").innerHTML = conversation.files.length ? conversation.files.map((file) => {
+    const canPreview = ["image", "audio", "video"].includes(file.type) && file.id;
+    const attrs = `${file.id ? `data-file-id="${escapeHtml(file.id)}"` : "disabled"}${canPreview ? ` data-preview data-preview-file-id="${escapeHtml(file.id)}" data-preview-name="${escapeHtml(file.name)}" data-preview-kind="${file.type}"` : ""}`;
+    return `
+    <button class="shared-file" ${attrs} title="${file.id ? (canPreview ? "点击打开预览" : "下载到本机") : "示例文件不可下载"}"><span class="file-icon"><span class="icon icon-${fileIcon(file.type)}"></span></span><span><strong>${escapeHtml(file.name)}</strong><span>${escapeHtml(file.size)} · ${file.id ? "已加密保存" : "示例文件"}</span></span><span class="icon icon-arrow-up-right"></span></button>
+  `; }).join("") : `<span class="empty-media">暂无共享文件，拖入文件即可加密发送</span>`;
   $("#file-count").textContent = `${conversation.files.length} 个`;
+  document.querySelector('[data-op-toggle="mute"]')?.classList.toggle("is-on", friendPref(activeId, "mute"));
+  document.querySelector('[data-op-toggle="pin"]')?.classList.toggle("is-on", friendPref(activeId, "pin"));
   hydrateIcons($("#info-panel"));
 }
 
@@ -318,7 +493,7 @@ function showContextMenu(x, y) {
   const menu = $("#context-menu");
   menu.hidden = false;
   menu.style.left = `${Math.min(x, window.innerWidth - 152)}px`;
-  menu.style.top = `${Math.min(y, window.innerHeight - 60)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - 100)}px`;
 }
 
 function hideContextMenu() {
@@ -327,21 +502,232 @@ function hideContextMenu() {
   contextFriendId = null;
 }
 
+function hideFloatingMenus() {
+  ["status-menu", "profile-menu", "chibi-menu"].forEach((id) => { document.getElementById(id).hidden = true; });
+}
+
+function showMenu(id, anchor) {
+  const menu = document.getElementById(id);
+  const willOpen = menu.hidden;
+  hideFloatingMenus();
+  if (!willOpen) return;
+  menu.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  const top = Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 10);
+  const left = Math.max(10, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 10));
+  menu.style.top = `${Math.max(10, top)}px`;
+  menu.style.left = `${left}px`;
+}
+
+const SELF_STATUS = {
+  online: { label: "在线", cls: "is-online" },
+  away: { label: "离开", cls: "is-away" },
+  invisible: { label: "隐身", cls: "is-invisible" }
+};
+
+function readFriendPrefs() {
+  try { return JSON.parse(localStorage.getItem("habitat_friend_prefs") || "{}"); } catch { return {}; }
+}
+function friendPref(id, key) { return !!readFriendPrefs()[id]?.[key]; }
+function setFriendPref(id, key, value) {
+  const prefs = readFriendPrefs();
+  prefs[id] = prefs[id] || {};
+  prefs[id][key] = value;
+  localStorage.setItem("habitat_friend_prefs", JSON.stringify(prefs));
+  return value;
+}
+function closeInfoPanel() {
+  $("#info-panel").classList.remove("is-open");
+  $(".app-shell")?.classList.remove("is-info-open");
+  $("#info-toggle")?.classList.remove("is-active");
+}
+
+const SETTING_DEFAULTS = { notify: true, sound: false, readReceipt: true, showOnline: true, dark: false, enterSend: true, privacyMode: true };
+const SETTING_LABELS = { notify: "新消息通知", sound: "提示音", readReceipt: "已读回执", showOnline: "在线状态可见", dark: "深色模式", enterSend: "回车发送", privacyMode: "隐私模式" };
+
+function readAppPrefs() {
+  try { return JSON.parse(localStorage.getItem("habitat_prefs") || "{}"); } catch { return {}; }
+}
+function getPref(key) {
+  const value = readAppPrefs()[key];
+  return value === undefined ? (SETTING_DEFAULTS[key] ?? false) : value;
+}
+function setPref(key, value) {
+  const prefs = readAppPrefs();
+  prefs[key] = value;
+  localStorage.setItem("habitat_prefs", JSON.stringify(prefs));
+}
+function applyTheme() {
+  document.documentElement.classList.toggle("dark", getPref("dark"));
+  document.body.dataset.font = getPref("fontSize") === "large" ? "large" : "std";
+}
+function bannerDismissed() { return localStorage.getItem("habitat_banner_dismissed") === "1"; }
+function applyBannerVisibility() {
+  const banner = $(".encryption-banner");
+  if (!banner) return;
+  const show = getPref("privacyMode") && !bannerDismissed();
+  banner.classList.toggle("is-hidden", !show);
+  if (show) banner.classList.remove("is-dismissed");
+}
+function updatePrivacyTexts() {
+  const on = getPref("privacyMode");
+  const dismissed = bannerDismissed();
+  const desc = $("#privacy-banner-desc");
+  const state = $("#privacy-banner-state");
+  if (desc) desc.textContent = !on ? "隐私模式已关闭，提示不再显示" : (dismissed ? "已展示并关闭，重新开启隐私模式后恢复" : "将在下一次对话时显示");
+  if (state) state.textContent = !on ? "已隐藏" : (dismissed ? "已关闭" : "待展示");
+  const title = $("#privacy-mini-title");
+  const sub = $("#privacy-mini-sub");
+  if (title) title.textContent = on ? "隐私模式已开启" : "隐私模式已关闭";
+  if (sub) sub.textContent = on ? "不记录、不追踪、不出售" : "数据保护已降级";
+  const badge = $(".secure-badge");
+  if (badge) {
+    badge.classList.toggle("is-off", !on);
+    badge.title = on ? "隐私模式已开启，消息端到端加密" : "隐私模式已关闭";
+    badge.innerHTML = `<span class="icon icon-${on ? "lock" : "shield-alert"}"></span>${on ? "私密会话" : "普通会话"}`;
+    hydrateIcons(badge);
+  }
+}
+function getChibiIndex() {
+  const value = Number(getPref("chibi"));
+  return Number.isInteger(value) && value >= 0 && value < CHIBI_STYLES.length ? value : 0;
+}
+function initChibiPickers() {
+  document.querySelectorAll("[data-chibi-picker]").forEach((container) => {
+    container.innerHTML = CHIBI_STYLES.map((style, index) => `
+      <button class="chibi-option ${index === getChibiIndex() ? "is-active" : ""}" data-chibi="${index}" title="${style.name}">
+        <span class="chibi-mini">${chibiSVG(index, "cheer")}</span>
+        <span>${style.name}</span>
+      </button>`).join("");
+  });
+}
+function syncChibiPickers() {
+  document.querySelectorAll("[data-chibi]").forEach((btn) => btn.classList.toggle("is-active", Number(btn.dataset.chibi) === getChibiIndex()));
+}
+function syncSettingRows() {
+  document.querySelectorAll("[data-setting]").forEach((row) => {
+    row.querySelector(".toggle")?.classList.toggle("is-on", getPref(row.dataset.setting));
+  });
+}
+
+function readProfile() {
+  try { return JSON.parse(localStorage.getItem("habitat_profile") || "{}"); } catch { return {}; }
+}
+function readCustomAvatar() { return localStorage.getItem("habitat_avatar") || ""; }
+function setAvatarVisual(container, name) {
+  const custom = readCustomAvatar();
+  if (custom) container.innerHTML = `<img class="avatar-img" alt="头像" src="${custom}">`;
+  else container.textContent = name[0] || "林";
+}
+function setSelfAvatarColor(colorClass) {
+  const cls = `avatar avatar-lg ${colorClass || "avatar-self"}`.trim();
+  ["profile-avatar", "profile-avatar-edit"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.className = cls;
+  });
+}
+function renderSelfAvatarPreview(name) {
+  setAvatarVisual(document.getElementById("profile-avatar"), name);
+  setAvatarVisual(document.getElementById("profile-avatar-edit"), name);
+}
+function fileToAvatarDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 128;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#e8f0ec";
+        ctx.fillRect(0, 0, size, size);
+        const scale = Math.max(size / img.width, size / img.height);
+        const w = img.width * scale;
+        const h = img.height * scale;
+        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      img.onerror = () => reject(new Error("图片解析失败"));
+      img.src = reader.result;
+    };
+    reader.onerror = () => reject(new Error("文件读取失败"));
+    reader.readAsDataURL(file);
+  });
+}
+function applyProfileToUI() {
+  const profile = readProfile();
+  const name = profile.displayName || "林知夏";
+  const selfAvatar = document.querySelector(".avatar-self");
+  if (!selfAvatar) return;
+  const colorClass = profile.avatarColor && profile.avatarColor !== "avatar-self" ? profile.avatarColor : "";
+  selfAvatar.className = `avatar avatar-self ${colorClass}`.trim();
+  setAvatarVisual(selfAvatar, name);
+  document.querySelector(".profile-copy strong").textContent = name;
+}
+let profileDraftColor = null;
+function openProfileModal(tab = "profile") {
+  const profile = readProfile();
+  const name = profile.displayName || "林知夏";
+  profileDraftColor = profile.avatarColor || "avatar-self";
+  $("#profile-name-input").value = name;
+  $("#profile-bio-input").value = profile.bio || "";
+  $("#profile-display-name").textContent = name;
+  setSelfAvatarColor(profileDraftColor);
+  renderSelfAvatarPreview(name);
+  $("#remove-avatar-btn").hidden = !readCustomAvatar();
+  const statusConf = SELF_STATUS[localStorage.getItem("habitat_self_status") || "online"];
+  $("#profile-status-chip").innerHTML = `<i class="status-dot ${statusConf.cls}"></i>${statusConf.label}`;
+  syncSettingRows();
+  document.querySelectorAll(".avatar-swatch").forEach((s) => s.classList.toggle("is-active", s.dataset.avatarColor === profileDraftColor));
+  document.querySelectorAll("#font-size-seg button").forEach((b) => b.classList.toggle("is-active", (getPref("fontSize") === "large" ? "large" : "std") === b.dataset.fontSize));
+  switchProfileTab(tab);
+  $("#profile-backdrop").hidden = false;
+}
+function switchProfileTab(tab) {
+  document.querySelectorAll(".profile-tab").forEach((b) => b.classList.toggle("is-active", b.dataset.ptab === tab));
+  document.querySelectorAll("[data-ptab-panel]").forEach((p) => { p.hidden = p.dataset.ptabPanel !== tab; });
+}
+
+function applySelfStatus(key, notify = false) {
+  const conf = SELF_STATUS[key];
+  if (!conf) return;
+  $("#self-status-dot").className = `status-dot ${conf.cls}`;
+  $("#self-status-text").textContent = conf.label;
+  localStorage.setItem("habitat_self_status", key);
+  if (notify) showToast(`已切换为「${conf.label}」状态`);
+}
+
 function deleteFriend(id) {
   const idx = friends.findIndex((f) => f.id === id);
   if (idx === -1) return;
   const name = friends[idx].name;
   friends.splice(idx, 1);
   delete conversations[id];
+  const prefs = readFriendPrefs();
+  if (prefs[id]) {
+    delete prefs[id];
+    localStorage.setItem("habitat_friend_prefs", JSON.stringify(prefs));
+  }
   if (activeId === id) {
     activeId = friends[0]?.id || null;
-    if (activeId) {
-      renderMessages();
-      renderInfo();
-    }
+    renderMessages();
+    renderInfo();
   }
   renderFriends($("#friend-search").value);
   showToast(`已删除与 ${name} 的会话`);
+}
+
+function clearConversation(id) {
+  const conv = conversations[id];
+  const name = friends.find((f) => f.id === id)?.name || "该好友";
+  if (conv) {
+    conv.messages = [];
+    persistConversations();
+  }
+  if (id === activeId) renderMessages();
+  showToast(`已清空与 ${name} 的聊天记录`);
 }
 
 async function setupCrypto() {
@@ -378,32 +764,220 @@ async function sendMessage() {
   const text = input.value.trim();
   if (!text) return;
   const friend = friends.find((f) => f.id === activeId);
-  const encrypted = await encryptText(text);
   if (!conversations[activeId]) conversations[activeId] = { messages: [], media: [], files: [] };
-  conversations[activeId].messages.push({ from: "me", text, time: nowTime(), status: encrypted.cipherText ? "已加密" : "已发送", encrypted });
+  conversations[activeId].messages.push({ from: "me", text, time: nowTime(), status: "已加密" });
   input.value = "";
   input.style.height = "auto";
   renderMessages();
+  persistConversations();
   if (relay && relay.isConnected() && friend) {
-    relay.sendMessage(friend.serverId, encrypted);
+    const sent = await sendRemoteText(friend.serverId, text);
+    if (!sent) showToast("正在与对方交换加密密钥，消息稍后自动送达");
+  } else {
+    showToast("当前离线，消息仅保存在本机");
   }
-  showToast("消息已在本机加密并通过中继发送");
-  simulateReply();
 }
 
-function simulateReply() {
-  const indicator = $("#typing-indicator");
-  indicator.classList.add("is-visible");
-  setTimeout(() => {
-    indicator.classList.remove("is-visible");
-    const friend = friends.find((f) => f.id === activeId);
-    if (!friend) return;
-    conversations[activeId].messages.push({ from: "them", text: "收到，我稍后回复你。", time: nowTime(), status: "已送达" });
+/* ── 远程端到端加密（ECDH P-256 密钥交换 + AES-GCM） ── */
+const ecdhMyKeys = new Map();      // serverId -> { priv, pubRaw }
+const ecdhSecrets = new Map();     // serverId -> CryptoKey(会话密钥)
+const pendingOutbound = new Map(); // serverId -> 等待密钥交换的消息
+const keySentTo = new Set();       // 本次会话已发送过公钥的联系人
+const b64encode = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
+const b64decode = (value) => Uint8Array.from(atob(value), (ch) => ch.charCodeAt(0));
+
+async function ensureMyKeys(serverId) {
+  if (ecdhMyKeys.has(serverId)) return ecdhMyKeys.get(serverId);
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey"]);
+  const pubRaw = await crypto.subtle.exportKey("raw", pair.publicKey);
+  const keys = { priv: pair.privateKey, pubRaw: b64encode(pubRaw) };
+  ecdhMyKeys.set(serverId, keys);
+  return keys;
+}
+async function derivePeerSecret(serverId, peerPubRawB64) {
+  if (ecdhSecrets.has(serverId)) return ecdhSecrets.get(serverId);
+  const my = await ensureMyKeys(serverId);
+  const peerPub = await crypto.subtle.importKey("raw", b64decode(peerPubRawB64), { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const secret = await crypto.subtle.deriveKey({ name: "ECDH", public: peerPub }, my.priv, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  ecdhSecrets.set(serverId, secret);
+  return secret;
+}
+async function encryptFor(serverId, text) {
+  const secret = ecdhSecrets.get(serverId);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, new TextEncoder().encode(text));
+  return { iv: b64encode(iv), ct: b64encode(cipher), spk: ecdhMyKeys.get(serverId).pubRaw };
+}
+async function decryptFrom(serverId, payload) {
+  let secret = ecdhSecrets.get(serverId);
+  if (!secret && payload?.spk) secret = await derivePeerSecret(serverId, payload.spk);
+  if (!secret) throw new Error("no-key");
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: new Uint8Array(b64decode(payload.iv)) },
+    secret,
+    b64decode(payload.ct),
+  );
+  return new TextDecoder().decode(plain);
+}
+async function sendEncryptedTo(serverId, text) {
+  relay.sendMessage(serverId, await encryptFor(serverId, text));
+}
+/** 发送远程消息：无对方公钥时先发起密钥交换，消息进入待发队列 */
+async function sendRemoteText(serverId, text) {
+  if (!ecdhSecrets.has(serverId)) {
+    const queue = pendingOutbound.get(serverId) || [];
+    queue.push(text);
+    pendingOutbound.set(serverId, queue);
+    const my = await ensureMyKeys(serverId);
+    relay.sendSignal("key-exchange", serverId, { publicKey: my.pubRaw });
+    return false;
+  }
+  await sendEncryptedTo(serverId, text);
+  return true;
+}
+async function handleKeyExchange(fromId, payload) {
+  const hadKey = ecdhSecrets.has(fromId);
+  if (payload?.publicKey && !hadKey) {
+    await derivePeerSecret(fromId, payload.publicKey);
+    // 首次收到对方公钥时回执自己的公钥，确保双向都能解密
+    const my = await ensureMyKeys(fromId);
+    relay.sendSignal("key-exchange", fromId, { publicKey: my.pubRaw });
+  }
+  const queue = pendingOutbound.get(fromId);
+  if (!queue?.length) return;
+  pendingOutbound.delete(fromId);
+  for (const text of queue) {
+    await sendEncryptedTo(fromId, text);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+async function appendIncoming(key, text) {
+  if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };
+  const conversation = conversations[key];
+  conversation.messages.push({ from: "them", text, time: nowTime(), status: "已送达" });
+  const friend = friends.find((f) => f.id === key);
+  if (key === activeId) {
     renderMessages();
-    if (relay && relay.isConnected()) {
-      relay.sendMessage(friend.serverId, { cipherText: "收到，我稍后回复你。", iv: "" });
+  } else if (friend) {
+    friend.unread = (friend.unread || 0) + 1;
+    friend.preview = text;
+    friend.time = nowTime();
+  }
+  renderFriends(searchQuery);
+  persistConversations();
+}
+
+/* ── 音视频通话（WebRTC，信令经中继转发） ── */
+const ICE_SERVERS = { iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }] };
+let callSession = null;
+let incomingOffer = null;
+let typingSentAt = 0;
+
+function setCallStatus(text) {
+  const el = $("#call-status");
+  if (el) el.textContent = text;
+}
+function showCallOverlay(friend, video) {
+  $("#call-peer-name").textContent = friend.name;
+  $("#call-audio-avatar").textContent = friend.avatar || "友";
+  $("#call-audio-avatar").classList.toggle("hidden", video);
+  $("#call-local-video").classList.toggle("hidden", !video);
+  $("#call-camera-btn").classList.toggle("hidden", !video);
+  $("#call-mute-btn").classList.remove("is-active");
+  $("#call-overlay").hidden = false;
+}
+function teardownCall() {
+  if (callSession?.ringTimer) clearTimeout(callSession.ringTimer);
+  callSession?.localStream?.getTracks().forEach((t) => t.stop());
+  try { callSession?.pc?.close(); } catch {}
+  const remote = $("#call-remote-video");
+  if (remote) remote.srcObject = null;
+  const local = $("#call-local-video");
+  if (local) local.srcObject = null;
+  callSession = null;
+  incomingOffer = null;
+  $("#call-overlay").hidden = true;
+  $("#incoming-backdrop").hidden = true;
+}
+function endCall(notify = true) {
+  const serverId = callSession?.serverId;
+  const peerName = callSession?.peerName;
+  teardownCall();
+  if (notify && serverId && relay) relay.sendSignal("call-end", serverId, { reason: "hangup" });
+  if (peerName) showToast(`与 ${peerName} 的通话已结束`);
+}
+function createPC(serverId) {
+  const pc = new RTCPeerConnection(ICE_SERVERS);
+  pc.onicecandidate = (event) => {
+    if (event.candidate && relay) relay.sendSignal("call-ice", serverId, { candidate: event.candidate.toJSON() });
+  };
+  pc.ontrack = (event) => {
+    const remote = $("#call-remote-video");
+    if (remote) remote.srcObject = event.streams[0];
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "connected") setCallStatus("通话中");
+    if (["failed", "disconnected"].includes(pc.connectionState) && callSession) {
+      endCall(true);
+      showToast("通话连接已断开");
     }
-  }, 1700);
+  };
+  return pc;
+}
+async function startCall(friend, video) {
+  if (callSession) { showToast("当前正在通话中"); return; }
+  if (!relay || !relay.isConnected()) { showToast("通话需要先连接中继服务"); return; }
+  if (!friend) return;
+  let localStream;
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+  } catch {
+    showToast(video ? "无法访问摄像头/麦克风，请检查权限" : "无法访问麦克风，请检查权限");
+    return;
+  }
+  const pc = createPC(friend.serverId);
+  localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+  callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null };
+  showCallOverlay(friend, video);
+  setCallStatus("正在呼叫…");
+  callSession.ringTimer = setTimeout(() => {
+    if (callSession) { endCall(true); showToast("对方无响应，通话已取消"); }
+  }, 45000);
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  relay.sendSignal("call-offer", friend.serverId, { sdp: offer.sdp, video, fromName: currentUser?.displayName || "好友" });
+}
+async function acceptIncomingCall() {
+  if (!incomingOffer) return;
+  const { from, payload } = incomingOffer;
+  const friend = friends.find((f) => f.serverId === from);
+  let localStream;
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!payload.video });
+  } catch {
+    relay.sendSignal("call-end", from, { reason: "unavailable" });
+    incomingOffer = null;
+    $("#incoming-backdrop").hidden = true;
+    showToast("无法访问麦克风/摄像头，已取消接听");
+    return;
+  }
+  const pc = createPC(from);
+  localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+  callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null };
+  showCallOverlay(callSession, callSession.video);
+  setCallStatus("正在接通…");
+  await pc.setRemoteDescription({ type: "offer", sdp: payload.sdp });
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+  relay.sendSignal("call-answer", from, { sdp: answer.sdp });
+  incomingOffer = null;
+  $("#incoming-backdrop").hidden = true;
+}
+function declineIncomingCall() {
+  if (incomingOffer && relay) relay.sendSignal("call-end", incomingOffer.from, { reason: "declined" });
+  incomingOffer = null;
+  $("#incoming-backdrop").hidden = true;
+  showToast("已拒绝通话");
 }
 
 async function handleFiles(files) {
@@ -431,6 +1005,44 @@ async function handleFiles(files) {
   showToast(encryptedCount === files.length ? `${files.length} 个附件已加密并保存到本机` : `${files.length} 个附件已加入会话`);
 }
 
+let previewState = null;
+async function openPreview({ fileId, src, name, kind }) {
+  $("#preview-name").textContent = name || "文件预览";
+  const body = $("#preview-body");
+  body.innerHTML = `<div class="preview-loading"><span class="loader"></span><span>正在本机解密…</span></div>`;
+  $("#preview-download").hidden = !fileId;
+  $("#preview-backdrop").hidden = false;
+  let url = src || "";
+  let created = false;
+  if (!url && fileId) {
+    url = (await createObjectUrl(fileId)) || "";
+    created = true;
+  }
+  previewState = { fileId, url, created };
+  if (!url) {
+    body.innerHTML = `<div class="preview-empty">文件无法预览：本机密钥不可用或数据已清除</div>`;
+    return;
+  }
+  if (kind === "image") {
+    body.innerHTML = `<img class="preview-media" src="${url}" alt="${escapeHtml(name || "")}">`;
+  } else if (kind === "video") {
+    body.innerHTML = `<video class="preview-media" src="${url}" controls autoplay></video>`;
+  } else if (kind === "audio") {
+    body.innerHTML = `<div class="preview-audio"><span class="preview-audio-icon"><span class="icon icon-music"></span></span><strong class="preview-audio-name">${escapeHtml(name || "音频")}</strong><audio src="${url}" controls autoplay></audio></div>`;
+    hydrateIcons(body);
+  } else {
+    body.innerHTML = `<div class="preview-empty">该类型暂不支持在线预览，请下载后查看</div>`;
+  }
+}
+function closePreview() {
+  const body = $("#preview-body");
+  body.querySelectorAll("video, audio").forEach((el) => { try { el.pause(); } catch {} });
+  if (previewState?.created && previewState.url) URL.revokeObjectURL(previewState.url);
+  previewState = null;
+  body.innerHTML = "";
+  $("#preview-backdrop").hidden = true;
+}
+
 async function downloadStoredFile(fileId) {
   const record = await readVaultFile(fileId);
   if (!record || !sessionKey) return showToast("文件暂时不可用");
@@ -452,10 +1064,88 @@ function openSecurityModal() { $("#modal-backdrop").hidden = false; }
 function closeSecurityModal() { $("#modal-backdrop").hidden = true; }
 
 document.addEventListener("click", (event) => {
+  const statusOpt = event.target.closest("[data-status]");
+  if (statusOpt) {
+    applySelfStatus(statusOpt.dataset.status, true);
+    document.getElementById("status-menu").hidden = true;
+    return;
+  }
+  const pmOpt = event.target.closest("[data-pm-action]");
+  if (pmOpt) {
+    document.getElementById("profile-menu").hidden = true;
+    const act = pmOpt.dataset.pmAction;
+    if (act === "profile") openProfileModal("profile");
+    else if (act === "notifications") openProfileModal("notify");
+    else if (act === "privacy") openProfileModal("privacy");
+    else if (act === "settings") openProfileModal("prefs");
+    else if (act === "darkmode") {
+      const on = !getPref("dark");
+      setPref("dark", on);
+      applyTheme();
+      showToast(on ? "深色模式已开启" : "深色模式已关闭");
+    } else if (act === "logout") {
+      localStorage.removeItem("habitat_token");
+      location.reload();
+    }
+    return;
+  }
+  const chibiOpt = event.target.closest("[data-chibi]");
+  if (chibiOpt) {
+    setPref("chibi", Number(chibiOpt.dataset.chibi));
+    syncChibiPickers();
+    renderMessages();
+    document.getElementById("chibi-menu").hidden = true;
+    showToast(`空状态形象已更换为「${CHIBI_STYLES[Number(chibiOpt.dataset.chibi)].name}」`);
+    return;
+  }
+  const ptab = event.target.closest("[data-ptab]");
+  if (ptab) {
+    switchProfileTab(ptab.dataset.ptab);
+    return;
+  }
+  const settingRow = event.target.closest("[data-setting]");
+  if (settingRow) {
+    const key = settingRow.dataset.setting;
+    const on = !getPref(key);
+    setPref(key, on);
+    settingRow.querySelector(".toggle")?.classList.toggle("is-on", on);
+    if (key === "dark") applyTheme();
+    if (key === "privacyMode") {
+      if (on) {
+        localStorage.removeItem("habitat_banner_dismissed");
+        applyBannerVisibility();
+        showToast("隐私模式已开启，加密提示将在下次对话时显示");
+      } else {
+        applyBannerVisibility();
+        showToast("隐私模式已关闭");
+      }
+      updatePrivacyTexts();
+      return;
+    }
+    showToast(`${SETTING_LABELS[key] || key}已${on ? "开启" : "关闭"}`);
+    return;
+  }
+  const fontBtn = event.target.closest("[data-font-size]");
+  if (fontBtn) {
+    setPref("fontSize", fontBtn.dataset.fontSize);
+    applyTheme();
+    document.querySelectorAll("#font-size-seg button").forEach((b) => b.classList.toggle("is-active", b === fontBtn));
+    return;
+  }
+  const swatch = event.target.closest("[data-avatar-color]");
+  if (swatch) {
+    profileDraftColor = swatch.dataset.avatarColor;
+    document.querySelectorAll(".avatar-swatch").forEach((s) => s.classList.toggle("is-active", s === swatch));
+    setSelfAvatarColor(profileDraftColor);
+    return;
+  }
   const cmAction = event.target.closest("[data-cm-action]");
   if (cmAction) {
     if (cmAction.dataset.cmAction === "delete" && contextFriendId) {
       deleteFriend(contextFriendId);
+    }
+    if (cmAction.dataset.cmAction === "clear" && contextFriendId) {
+      clearConversation(contextFriendId);
     }
     hideContextMenu();
     return;
@@ -463,10 +1153,61 @@ document.addEventListener("click", (event) => {
   if (!$("#context-menu").hidden && !event.target.closest("#context-menu")) {
     hideContextMenu();
   }
+  [["status-menu", "self-status"], ["profile-menu", "profile-menu"], ["chibi-menu", "chibi-picker"]].forEach(([id, anchorAction]) => {
+    const menu = document.getElementById(id);
+    if (!menu.hidden && !event.target.closest(`#${id}`) && !event.target.closest(`[data-action="${anchorAction}"]`)) {
+      menu.hidden = true;
+    }
+  });
+  const deleteTarget = event.target.closest("[data-delete-message]");
+  if (deleteTarget) {
+    const conv = conversations[activeId];
+    const index = Number(deleteTarget.dataset.deleteMessage);
+    if (conv && conv.messages[index]) {
+      conv.messages.splice(index, 1);
+      renderMessages();
+      persistConversations();
+      showToast(conv.messages.length ? "已删除该条消息" : "当前没有聊天记录，快去寻找好友吧");
+    }
+    return;
+  }
+  const previewEl = event.target.closest("[data-preview]");
+  if (previewEl) {
+    const d = previewEl.dataset;
+    openPreview({ fileId: d.previewFileId || "", src: d.previewSrc || "", name: d.previewName || "文件", kind: d.previewKind || "file" });
+    return;
+  }
   const fileTarget = event.target.closest("[data-file-id]");
   if (fileTarget) {
     downloadStoredFile(fileTarget.dataset.fileId);
     return;
+  }
+  const opTarget = event.target.closest("[data-op]");
+  if (opTarget && activeId) {
+    const op = opTarget.dataset.op;
+    if (op === "mute" || op === "pin") {
+      const on = !friendPref(activeId, op);
+      setFriendPref(activeId, op, on);
+      opTarget.querySelector(`[data-op-toggle="${op}"]`)?.classList.toggle("is-on", on);
+      showToast(on ? (op === "mute" ? "已开启消息免打扰" : "已置顶该会话") : (op === "mute" ? "已关闭消息免打扰" : "已取消置顶"));
+      if (op === "pin") renderFriends($("#friend-search").value);
+      return;
+    }
+    if (op === "search") { showToast("聊天记录搜索将在正式版开放"); return; }
+    if (op === "mark-unread") {
+      const friend = friends.find((f) => f.id === activeId);
+      if (friend) { friend.unread = Math.max(1, friend.unread); renderFriends($("#friend-search").value); }
+      closeInfoPanel();
+      showToast("已标为未读，稍后提醒你回看");
+      return;
+    }
+    if (op === "clear") { clearConversation(activeId); return; }
+    if (op === "report") { showToast("举报通道将在正式版开放，紧急情况请保留聊天证据"); return; }
+    if (op === "delete") {
+      closeInfoPanel();
+      deleteFriend(activeId);
+      return;
+    }
   }
   const actionTarget = event.target.closest("[data-action]");
   if (!actionTarget) return;
@@ -475,39 +1216,182 @@ document.addEventListener("click", (event) => {
   if (action === "upload-media") $("#media-input").click();
   if (action === "security") openSecurityModal();
   if (action === "close-modal") closeSecurityModal();
-  if (action === "toggle-info") $("#info-panel").classList.toggle("is-open");
+  if (action === "open-profile") openProfileModal("profile");
+  if (action === "close-profile") $("#profile-backdrop").hidden = true;
+  if (action === "upload-avatar") $("#avatar-input").click();
+  if (action === "remove-avatar") {
+    localStorage.removeItem("habitat_avatar");
+    applyProfileToUI();
+    setSelfAvatarColor(profileDraftColor);
+    renderSelfAvatarPreview($("#profile-name-input").value.trim() || "林知夏");
+    $("#remove-avatar-btn").hidden = true;
+    showToast("已移除自定义头像");
+  }
+  if (action === "focus-input") $("#message-input").focus();
+  if (action === "clear-search") {
+    searchQuery = "";
+    $("#friend-search").value = "";
+    renderFriends("");
+    renderMessages();
+  }
+  if (action === "chibi-picker") showMenu("chibi-menu", actionTarget);
+  if (action === "open-about") { $("#about-backdrop").hidden = false; }
+  if (action === "close-about") $("#about-backdrop").hidden = true;
+  if (action === "check-update") showToast("当前已是最新版本 0.9.4");
+  if (action === "about-privacy") {
+    $("#about-backdrop").hidden = true;
+    syncSettingRows();
+    updatePrivacyTexts();
+    $("#privacy-backdrop").hidden = false;
+  }
+  if (action === "save-profile") {
+    const name = $("#profile-name-input").value.trim() || "林知夏";
+    const profile = { displayName: name, bio: $("#profile-bio-input").value.trim(), avatarColor: profileDraftColor || "avatar-self" };
+    localStorage.setItem("habitat_profile", JSON.stringify(profile));
+    applyProfileToUI();
+    $("#profile-display-name").textContent = name;
+    renderSelfAvatarPreview(name);
+    showToast("个人资料已保存到本机");
+  }
+  if (action === "toggle-info") {
+    const open = $("#info-panel").classList.toggle("is-open");
+    $(".app-shell")?.classList.toggle("is-info-open", open);
+    $("#info-toggle")?.classList.toggle("is-active", open);
+  }
+  if (action === "close-banner") {
+    localStorage.setItem("habitat_banner_dismissed", "1");
+    $(".encryption-banner")?.classList.add("is-dismissed");
+    updatePrivacyTexts();
+    showToast("已收起，本机将不再显示该提示");
+  }
+  if (action === "open-privacy") {
+    syncSettingRows();
+    updatePrivacyTexts();
+    $("#privacy-backdrop").hidden = false;
+  }
+  if (action === "close-privacy") $("#privacy-backdrop").hidden = true;
+  if (action === "wipe-local") {
+    localStorage.removeItem("habitat_token");
+    ["habitat_prefs", "habitat_profile", "habitat_self_status", "habitat_friend_prefs", "habitat_banner_dismissed"].forEach((key) => localStorage.removeItem(key));
+    const wipe = indexedDB.deleteDatabase("habitat-private-vault");
+    const finish = () => location.reload();
+    wipe.onsuccess = wipe.onerror = wipe.onblocked = finish;
+    setTimeout(finish, 1200);
+  }
   if (action === "add-friend") showToast("添加好友功能将在远程身份验证模块接入后开放");
-  if (action === "profile-menu" || action === "more-contact") showToast("这里可以放置设备管理、昵称和会话权限");
-  if (action === "call") showToast("语音通话入口已准备好，等待安全中继服务接入");
-  if (action === "video") showToast("视频通话入口已准备好，媒体流将采用端到端加密");
+  if (action === "self-status") showMenu("status-menu", actionTarget);
+  if (action === "profile-menu") showMenu("profile-menu", actionTarget);
+  if (action === "more-contact") showToast("这里可以放置设备管理、昵称和会话权限");
+  if (action === "call") {
+    const friend = friends.find((f) => f.id === activeId);
+    startCall(friend, false);
+  }
+  if (action === "video") {
+    const friend = friends.find((f) => f.id === activeId);
+    startCall(friend, true);
+  }
   if (action === "voice") showToast("按住说话功能将在麦克风权限接入后开放");
   if (action === "view-all-media") showToast("当前会话共有 3 个共享媒体");
 });
 
 $("#send-button").addEventListener("click", sendMessage);
+$("#call-hangup-btn").addEventListener("click", () => endCall(true));
+$("#call-mute-btn").addEventListener("click", () => {
+  if (!callSession) return;
+  callSession.muted = !callSession.muted;
+  callSession.localStream.getAudioTracks().forEach((track) => { track.enabled = !callSession.muted; });
+  $("#call-mute-btn").classList.toggle("is-active", callSession.muted);
+});
+$("#call-camera-btn").addEventListener("click", () => {
+  if (!callSession) return;
+  callSession.camOn = !callSession.camOn;
+  callSession.localStream.getVideoTracks().forEach((track) => { track.enabled = callSession.camOn; });
+  $("#call-camera-btn").classList.toggle("is-off-cam", !callSession.camOn);
+});
+$("#incoming-accept").addEventListener("click", () => acceptIncomingCall().catch(() => { showToast("接听失败"); declineIncomingCall(); }));
+$("#incoming-decline").addEventListener("click", () => declineIncomingCall());
 $("#message-input").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendMessage(); }
+  const enterSend = getPref("enterSend");
+  if (event.key === "Enter" && !event.shiftKey && (enterSend || event.ctrlKey)) { event.preventDefault(); sendMessage(); }
 });
 $("#message-input").addEventListener("input", (event) => {
   event.target.style.height = "auto";
   event.target.style.height = `${Math.min(event.target.scrollHeight, 110)}px`;
+  const friend = friends.find((f) => f.id === activeId);
+  if (relay?.isConnected() && friend) {
+    const now = Date.now();
+    if (now - typingSentAt > 1500) {
+      typingSentAt = now;
+      relay.sendSignal("typing", friend.serverId, {});
+    }
+  }
 });
-$("#friend-search").addEventListener("input", (event) => renderFriends(event.target.value));
+$("#friend-search").addEventListener("input", (event) => {
+  searchQuery = event.target.value;
+  renderFriends(searchQuery);
+  renderMessages();
+});
+document.querySelectorAll("[data-search-mode]").forEach((button) => button.addEventListener("click", () => {
+  searchMode = button.dataset.searchMode;
+  document.querySelectorAll("[data-search-mode]").forEach((item) => item.classList.toggle("is-active", item === button));
+  $("#friend-search").placeholder = searchMode === "messages" ? "搜索当前聊天记录" : "搜索好友或会话";
+  renderFriends(searchQuery);
+  renderMessages();
+}));
 document.querySelectorAll(".filter-tab").forEach((tab) => tab.addEventListener("click", () => {
   activeFilter = tab.dataset.filter;
   document.querySelectorAll(".filter-tab").forEach((item) => item.classList.toggle("is-active", item === tab));
   renderFriends($("#friend-search").value);
 }));
+$("#avatar-input").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  if (!file.type.startsWith("image/")) { showToast("请选择图片文件"); return; }
+  if (file.size > 5 * 1024 * 1024) { showToast("图片不能超过 5MB"); return; }
+  try {
+    const dataUrl = await fileToAvatarDataUrl(file);
+    localStorage.setItem("habitat_avatar", dataUrl);
+    applyProfileToUI();
+    renderSelfAvatarPreview($("#profile-name-input").value.trim() || "林知夏");
+    $("#remove-avatar-btn").hidden = false;
+    showToast("头像已更新，保存在本机");
+  } catch {
+    showToast("头像读取失败，请换一张试试");
+  }
+});
 $("#file-input").addEventListener("change", (event) => handleFiles(event.target.files));
 $("#media-input").addEventListener("change", (event) => handleFiles(event.target.files));
 $("#modal-backdrop").addEventListener("click", (event) => { if (event.target.id === "modal-backdrop") closeSecurityModal(); });
+$("#profile-backdrop").addEventListener("click", (event) => { if (event.target.id === "profile-backdrop") event.currentTarget.hidden = true; });
+$("#privacy-backdrop").addEventListener("click", (event) => { if (event.target.id === "privacy-backdrop") event.currentTarget.hidden = true; });
+$("#about-backdrop").addEventListener("click", (event) => { if (event.target.id === "about-backdrop") event.currentTarget.hidden = true; });
+$("#preview-backdrop").addEventListener("click", (event) => { if (event.target.id === "preview-backdrop") closePreview(); });
+$("#preview-download").addEventListener("click", () => { if (previewState?.fileId) downloadStoredFile(previewState.fileId); });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !$("#context-menu").hidden) { hideContextMenu(); return; }
+  if (event.key === "Escape") {
+    hideContextMenu();
+    hideFloatingMenus();
+    const profileBackdrop = document.getElementById("profile-backdrop");
+    if (profileBackdrop && !profileBackdrop.hidden) profileBackdrop.hidden = true;
+    const privacyBackdrop = document.getElementById("privacy-backdrop");
+    if (privacyBackdrop && !privacyBackdrop.hidden) privacyBackdrop.hidden = true;
+    const aboutBackdrop = document.getElementById("about-backdrop");
+    if (aboutBackdrop && !aboutBackdrop.hidden) aboutBackdrop.hidden = true;
+    if (!document.getElementById("preview-backdrop").hidden) closePreview();
+    return;
+  }
   if (event.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") { event.preventDefault(); $("#friend-search").focus(); }
 });
 
 let currentUser = null;
 let _typingTimer = null;
+applySelfStatus(localStorage.getItem("habitat_self_status") || "online");
+applyTheme();
+applyProfileToUI();
+applyBannerVisibility();
+updatePrivacyTexts();
+initChibiPickers();
 const avatarColors = ["avatar-mint", "avatar-blue", "avatar-lilac", "avatar-coral", "avatar-yellow"];
 const avatarColor = (id) => {
   let h = 0;
@@ -539,6 +1423,12 @@ async function initializeApp() {
       }
     } catch {}
   }
+  if (!currentUser) {
+    try {
+      const login = await api("/api/auth/login", { username: "zhixia", password: "1234" });
+      if (login.token) { currentUser = login.user; setToken(login.token); }
+    } catch {}
+  }
   if (!currentUser) { showToast("登录失败，请检查服务是否启动"); }
 
   /* ── 拉取好友列表 ── */
@@ -563,22 +1453,42 @@ async function initializeApp() {
         data.onlineUsers.forEach((uid) => {
           const f = friends.find((x) => x.serverId === uid);
           if (f) f.online = true;
+          // 主动向在线好友广播本机 ECDH 公钥，便于对方回信
+          ensureMyKeys(uid).then((my) => {
+            if (!keySentTo.has(uid)) {
+              keySentTo.add(uid);
+              relay.sendSignal("key-exchange", uid, { publicKey: my.pubRaw });
+            }
+          }).catch(() => {});
         });
-        renderFriends($("#friend-search").value);
+        renderFriends(searchQuery);
       });
-      relay.onMessage((msg) => {
+      relay.onMessage(async (msg) => {
         const friend = friends.find((f) => f.serverId === msg.from);
         const key = friend ? friend.id : msg.from;
-        const conversation = conversations[key];
-        if (conversation) {
-          conversation.messages.push({ from: "them", text: msg.payload?.cipherText || "[密文]", time: nowTime(), status: "已送达" });
-          renderMessages();
+        if (!conversations[key]) return;
+        let text;
+        try {
+          text = await decryptFrom(msg.from, msg.payload || {});
+        } catch {
+          text = msg.payload?.ct ? "[收到一条加密消息，当前设备无法解密]" : "[密文]";
         }
+        await appendIncoming(key, text);
+      });
+      relay.onKeyExchange((envelope) => {
+        window.__kxLog = window.__kxLog || [];
+        window.__kxLog.push({ from: (envelope.from || "").slice(0, 8), hasPub: !!envelope.payload?.publicKey, at: new Date().toISOString().slice(11, 19) });
+        handleKeyExchange(envelope.from, envelope.payload || {}).catch((error) => {
+          console.error("[key-exchange] 处理失败", error);
+          window.__ERR?.push("KX:" + (error?.message || error));
+          const log = document.getElementById("err-log");
+          if (log) { log.style.display = "block"; log.textContent = window.__ERR.join("\n"); }
+        });
       });
       relay.onPresence((userId, online) => {
         const f = friends.find((x) => x.serverId === userId);
         if (f) { f.online = online; f.status = online ? "在线" : "离线"; }
-        renderFriends($("#friend-search").value);
+        renderFriends(searchQuery);
       });
       relay.onTyping((fromId) => {
         if (fromId === activeId) {
@@ -587,7 +1497,48 @@ async function initializeApp() {
           _typingTimer = setTimeout(() => $("#typing-indicator").classList.remove("is-visible"), 2000);
         }
       });
+      relay.onCallOffer((envelope) => {
+        if (callSession) {
+          relay.sendSignal("call-end", envelope.from, { reason: "busy" });
+          return;
+        }
+        const friend = friends.find((f) => f.serverId === envelope.from);
+        incomingOffer = { from: envelope.from, payload: envelope.payload || {} };
+        $("#incoming-avatar").textContent = friend?.avatar || "友";
+        $("#incoming-name").textContent = friend?.name || "好友";
+        $("#incoming-type").textContent = incomingOffer.payload.video ? "邀请你进行视频通话" : "邀请你进行语音通话";
+        $("#incoming-backdrop").hidden = false;
+      });
+      relay.onCallAnswer(async (envelope) => {
+        if (!callSession || callSession.serverId !== envelope.from) return;
+        setCallStatus("正在接通…");
+        try { await callSession.pc.setRemoteDescription({ type: "answer", sdp: envelope.payload?.sdp }); } catch {}
+      });
+      relay.onCallIce(async (envelope) => {
+        if (!callSession || callSession.serverId !== envelope.from) return;
+        try { await callSession.pc.addIceCandidate(envelope.payload?.candidate); } catch {}
+      });
+      relay.onCallEnd((envelope) => {
+        if (incomingOffer && incomingOffer.from === envelope.from) {
+          incomingOffer = null;
+          $("#incoming-backdrop").hidden = true;
+          showToast("对方已取消通话");
+          return;
+        }
+        if (callSession && callSession.serverId === envelope.from) {
+          teardownCall();
+          showToast(`与 ${envelope.payload?.reason === "declined" ? "对方拒绝了通话" : "对方已挂断"}`);
+        }
+      });
       try { await relay.connect(getToken()); } catch (e) { showToast("中继连接失败，消息将仅保存在本机"); }
+      window.__relayUser = currentUser?.username;
+      window.__relayConnected = () => relay?.isConnected();
+      window.__e2eDebug = () => ({
+        secrets: [...ecdhSecrets.keys()],
+        myKeys: [...ecdhMyKeys.keys()],
+        pending: [...pendingOutbound.entries()].map(([k, v]) => [k, v.length]),
+        sentTo: [...keySentTo],
+      });
     } catch {}
   }
 

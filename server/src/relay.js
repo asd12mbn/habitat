@@ -7,9 +7,27 @@ function createRelayServer(httpServer) {
   const wss = new WebSocketServer({ server: httpServer, path: CONFIG.WS_PATH });
 
   const clients = new Map(); // ws -> { userId, lastMessageTime }
+  const OFFLINE_QUEUE_LIMIT = 50;                 // 每用户最多暂存条数
+  const OFFLINE_QUEUE_TTL_MS = 24 * 60 * 60 * 1000; // 离线信封保留 24 小时
+  const offlineQueue = new Map(); // userId -> [{ envelope, ts }]，仅暂存密文信封，服务端不可读
 
   function safeSend(ws, data) {
     if (ws.readyState === 1) ws.send(JSON.stringify(data));
+  }
+
+  function queueOffline(userId, envelope) {
+    const list = (offlineQueue.get(userId) || []).filter((item) => Date.now() - item.ts < OFFLINE_QUEUE_TTL_MS);
+    list.push({ envelope, ts: Date.now() });
+    while (list.length > OFFLINE_QUEUE_LIMIT) list.shift();
+    offlineQueue.set(userId, list);
+  }
+
+  function flushOffline(userId, ws) {
+    const list = offlineQueue.get(userId);
+    if (!list || !list.length) return;
+    offlineQueue.delete(userId);
+    for (const item of list) safeSend(ws, item.envelope);
+    safeSend(ws, { type: "error", code: "OFFLINE_DELIVERED", message: `已投递 ${list.length} 条离线消息` });
   }
 
   wss.on("connection", (ws, req) => {
@@ -33,6 +51,7 @@ function createRelayServer(httpServer) {
       user: store.getUser(userId),
       onlineUsers: store.getOnlineUserIds().filter((id) => id !== userId),
     });
+    flushOffline(userId, ws);
 
     ws.on("message", (raw) => {
       try {
@@ -62,13 +81,6 @@ function createRelayServer(httpServer) {
     const client = clients.get(ws);
     if (!client) return;
 
-    const now = Date.now();
-    if (now - client.lastMessageTime < CONFIG.RATE_LIMIT_MS) {
-      safeSend(ws, { type: "error", code: "RATE_LIMITED", message: "发送太频繁" });
-      return;
-    }
-    client.lastMessageTime = now;
-
     let envelope;
     try {
       envelope = JSON.parse(raw.toString());
@@ -77,14 +89,33 @@ function createRelayServer(httpServer) {
       return;
     }
 
+    // ping 与信令不参与限流，避免影响 ICE 候选交换
+    if (envelope.type === "ping") {
+      safeSend(ws, { type: "pong", ts: Date.now() });
+      return;
+    }
+    if (envelope.type === "call-ice") {
+      if (!envelope.to || !envelope.payload) return;
+      relayMessage(userId, envelope.to, { type: "call-ice", from: userId, payload: envelope.payload });
+      return;
+    }
+    // 密钥交换属于基础设施流量，不参与限流，否则握手会被广播突发挤掉
+    if (envelope.type === "key-exchange") {
+      if (!envelope.to || !envelope.payload) return;
+      relayMessage(userId, envelope.to, { type: "key-exchange", from: userId, payload: envelope.payload });
+      return;
+    }
+
+    const now = Date.now();
+    if (now - client.lastMessageTime < CONFIG.RATE_LIMIT_MS) {
+      safeSend(ws, { type: "error", code: "RATE_LIMITED", message: "发送太频繁" });
+      return;
+    }
+    client.lastMessageTime = now;
+
     if (!envelope.type) return;
 
     switch (envelope.type) {
-
-      case "ping": {
-        safeSend(ws, { type: "pong", ts: Date.now() });
-        break;
-      }
 
       case "message": {
         if (!envelope.to || !envelope.payload) {
@@ -111,9 +142,11 @@ function createRelayServer(httpServer) {
         break;
       }
 
-      case "key-exchange": {
+      case "call-offer":
+      case "call-answer":
+      case "call-end": {
         if (!envelope.to || !envelope.payload) return;
-        relayMessage(userId, envelope.to, { type: "key-exchange", from: userId, payload: envelope.payload });
+        relayMessage(userId, envelope.to, { type: envelope.type, from: userId, payload: envelope.payload });
         break;
       }
 
@@ -127,9 +160,15 @@ function createRelayServer(httpServer) {
   function relayMessage(fromUserId, toUserId, message) {
     const target = store.online.get(toUserId);
     if (target && target.ws && target.ws.readyState === 1) {
+      if (process.env.RELAY_DEBUG) console.log(`[relay] ${message.type} ${fromUserId.slice(0, 8)} -> ${toUserId.slice(0, 8)} [online]`);
       target.ws.send(JSON.stringify(message));
+      return;
     }
-    // ⚠️ 离线消息不存储——与「隐私模式·不记录」理念一致
+    if (process.env.RELAY_DEBUG) console.log(`[relay] ${message.type} ${fromUserId.slice(0, 8)} -> ${toUserId.slice(0, 8)} [offline-queued]`);
+    // 对方离线：仅暂存端到端加密的密文信封（message/key-exchange），服务端无法读取内容
+    if (message.type === "message" || message.type === "key-exchange") {
+      queueOffline(toUserId, message);
+    }
   }
 
   function broadcastPresence(userId, online) {
@@ -154,6 +193,7 @@ function createRelayServer(httpServer) {
     }
   }, CONFIG.CLEANUP_INTERVAL_MS);
 
+  store.offlineQueuedDebug = () => Object.fromEntries([...offlineQueue.entries()].map(([id, list]) => [store.getUser(id)?.username || id, list.length]));
   console.log(`[relay] WebSocket 就绪: ws://0.0.0.0:${CONFIG.HTTP_PORT}${CONFIG.WS_PATH}`);
   return wss;
 }

@@ -49,6 +49,10 @@ class RelayClient {
   onPresence(fn) { return this.on("presence", fn); }
   onTyping(fn) { return this.on("typing", fn); }
   onKeyExchange(fn) { return this.on("keyExchange", fn); }
+  onCallOffer(fn) { return this.on("callOffer", fn); }
+  onCallAnswer(fn) { return this.on("callAnswer", fn); }
+  onCallIce(fn) { return this.on("callIce", fn); }
+  onCallEnd(fn) { return this.on("callEnd", fn); }
   onError(fn) { return this.on("error", fn); }
   onHello(fn) { return this.on("hello", fn); }
   onClose(fn) { return this.on("close", fn); }
@@ -115,6 +119,11 @@ class RelayClient {
     return this._send({ type: "message", to, payload });
   }
 
+  /** 通用信令发送：call-offer / call-answer / call-ice / call-end / key-exchange 等 */
+  sendSignal(type, to, payload) {
+    return this._send({ type, to, payload });
+  }
+
   sendTyping(to) {
     return this._send({ type: "typing", to });
   }
@@ -150,6 +159,18 @@ class RelayClient {
         break;
       case "ack":
         // 消息已被中继——可用于 UI 已送达状态
+        break;
+      case "call-offer":
+        this._emit("callOffer", envelope);
+        break;
+      case "call-answer":
+        this._emit("callAnswer", envelope);
+        break;
+      case "call-ice":
+        this._emit("callIce", envelope);
+        break;
+      case "call-end":
+        this._emit("callEnd", envelope);
         break;
       case "error":
         this._emit("error", envelope);
