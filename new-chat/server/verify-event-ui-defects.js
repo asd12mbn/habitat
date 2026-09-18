@@ -101,6 +101,28 @@ const DEFECTS = [
     `      if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }\n      /* DEFECT: 不重绘 */`,
     "对方上线后会话头显示「在线」",
   ],
+  [
+    "D13 通话：接通了但不撤 45 秒计时器（满 45 秒自挂断）",
+    `      if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }`,
+    `      if (false) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }`,
+    "接通后 45 秒计时器被撤掉",
+  ],
+  [
+    /* 这条验的是「空转守卫」本身：如果压根没设计时器，
+       后面「接通后被撤掉」那条会因为本来就没有而通过 —— 假绿。 */
+    "D14 通话：呼叫阶段压根不设 45 秒计时器",
+    `  callSession.ringTimer = setTimeout(() => {
+    if (callSession) { endCall(true); showToast("对方无响应，通话已取消"); }
+  }, CALL_RING_TIMEOUT_MS);`,
+    `  callSession.ringTimer = null; /* DEFECT */`,
+    "呼叫阶段挂着一个 45 秒的「无人接听」计时器",
+  ],
+  [
+    "D15 通话：接通了但状态文案不更新",
+    `      setCallStatus("通话中"); lastCallError = "";`,
+    `      lastCallError = "";`,
+    "通话状态显示「通话中」",
+  ],
 ];
 
 let caught = 0;

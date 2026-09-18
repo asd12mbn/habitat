@@ -90,6 +90,44 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
           writable: true, configurable: true,
         });
       }
+
+      /* ── 计时器台账 ──
+         「接通后那个 45 秒计时器还在不在」不必真等 45 秒：
+         记下每个 setTimeout 的 delay，clearTimeout 时注销，事后查台账即可。 */
+      const nativeSet = window.setTimeout.bind(window);
+      const nativeClear = window.clearTimeout.bind(window);
+      window.__timers = new Map();
+      window.setTimeout = (fn, delay, ...rest) => {
+        const id = nativeSet(() => {
+          window.__timers.delete(id);
+          if (typeof fn === "function") fn();
+        }, delay, ...rest);
+        window.__timers.set(id, delay);
+        return id;
+      };
+      window.clearTimeout = (id) => { window.__timers.delete(id); return nativeClear(id); };
+
+      /* ── WebRTC 桩件 ──
+         jsdom 没有 RTCPeerConnection / getUserMedia。这里只关心
+         「接通后计时器有没有被撤掉」这条链路，媒体流不参与断言，
+         给最小实现即可。 */
+      window.RTCPeerConnection = class {
+        constructor() { this.connectionState = "new"; }
+        addTrack() {}
+        async createOffer() { return { sdp: "stub-sdp" }; }
+        async createAnswer() { return { sdp: "stub-sdp" }; }
+        async setLocalDescription() {}
+        async setRemoteDescription() {}
+        async addIceCandidate() {}
+        close() { this.connectionState = "closed"; }
+        addEventListener() {} removeEventListener() {}
+      };
+      if (!window.navigator.mediaDevices) {
+        Object.defineProperty(window.navigator, "mediaDevices", {
+          value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+          configurable: true, writable: true,
+        });
+      }
     },
   });
   const { window } = dom;
@@ -154,6 +192,8 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     setState: (list, id) => { friends = list; activeId = id; renderFriends(); renderInfo(); },
     setConversation: (key, msgs) => { conversations[key] = { id: key, messages: msgs }; },
     render: () => renderMessages(),
+    startCall: (video) => startCall(friends.find((f) => f.id === activeId), video),
+    session: () => callSession,
   };
 }); // DOMContentLoaded`;
   const anchor = "}); // DOMContentLoaded";
@@ -326,9 +366,33 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     relay._emit("callEnd", { from: "srv-bob", payload: {} });
     check("对方取消后来电界面收起", !!backdrop && backdrop.hidden === true,
       backdrop && backdrop.hidden === true ? "" : "对方取消了但界面还挂着");
+
+    /* 「打着打着突然断了」的正面防线。
+       verify-file-transfer.js 里那 6 条是正则扫源码 —— 只能证明 connected
+       分支的**文本里**出现过 `clearTimeout(ringTimer)`，证明不了运行时那个
+       45 秒计时器真的没了（比如分支没走到、或 ringTimer 被提前改过）。
+       这里在 jsdom 里真建一次通话、真触发一次 connected，然后查计时器台账。 */
+    console.log("\n10. 通话接通后不会自己挂断");
+    await window.__probe.startCall(false);
+    const sess = window.__probe.session();
+    check("拨号后建起通话会话", !!sess,
+      sess ? "" : "callSession 仍为 null（WebRTC 桩件没撑住？）");
+    const ringPending = () => [...window.__timers.values()].filter((d) => d === 45000).length;
+    const ringBefore = ringPending();
+    check("呼叫阶段挂着一个 45 秒的「无人接听」计时器", ringBefore > 0,
+      ringBefore > 0 ? "" : "没有 45 秒计时器 —— 后面那条断言就成了空转");
+    if (sess?.pc) {
+      sess.pc.connectionState = "connected";
+      sess.pc.onconnectionstatechange();
+    }
+    const ringAfter = ringPending();
+    check("接通后 45 秒计时器被撤掉（不会打到一半把自己掐断）", ringAfter === 0,
+      ringAfter === 0 ? "" : `还剩 ${ringAfter} 个 45 秒计时器在跑`);
+    const callStatus = window.document.querySelector("#call-status")?.textContent || "";
+    check("通话状态显示「通话中」", callStatus.includes("通话中"), `实际「${callStatus}」`);
   }
 
-  console.log("\n10. 运行时错误");
+  console.log("\n11. 运行时错误");
   const realErrors = jsErrors.filter((e) => !/Not implemented|Could not parse CSS|Not implemented: HTMLFormElement/i.test(e));
   check("无脚本运行时错误", realErrors.length === 0, realErrors.slice(0, 2).join(" | ") || "无");
 
