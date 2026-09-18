@@ -391,7 +391,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（768 项 / 22 个套件）
+# 另开一个终端：一次跑完所有套件（771 项 / 22 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -413,7 +413,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | `npm run test:eventui:defects` | 上一条的**反向自检**：把源码改成缺陷版（54 个），逐个确认对应断言真会变红（**不碰**仓库里的 `app.js`，只跑得慢，不进 `test:all`） | 54 |
 | `npm run test:eventui:coverage` | **找缺口的工具**（非门禁）：列出 19 个 relay 订阅里哪些还没有运行时覆盖 | — |
 | `npm run test:layout`   | 三态响应式布局（6 个视口下的栅格与抽屉定位）                   | 33 |
-| `npm run test:mobile`   | 手机端交互落点与触控尺寸（真实点击底部导航）+ 返回列表是否解除「正在查看」 | 33 |
+| `npm run test:mobile`   | 手机端交互落点与触控尺寸（真实点击底部导航）+ 返回列表是否解除「正在查看」+ 锁背景滚动不误伤面板 | 36 |
 | `npm run test:login`    | 登录流程、过场动画、连接指示灯                           | 26 |
 | `npm run test:secure`   | 安全上下文与 HTTPS + HTTP 自动跳转                  | 37 |
 | `npm run test:e2e`      | 端到端解密 + 一次性票据（可跑真实中继）                     | 23 |

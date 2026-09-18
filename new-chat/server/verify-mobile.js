@@ -321,6 +321,22 @@ const MOBILE_W = 390;
   check("新消息的「是否正在查看」判定依赖 activeId",
     /const activelyViewing\s*=\s*key === activeId/.test(appSrc), "");
 
+  /* —— 锁背景滚动时不能误伤可滚动容器 ——
+     抽屉打开会把 body 设成 overflow:hidden，而全局 touchmove 处理器
+     原本是**无条件** preventDefault 的 —— 于是抽屉**内部**的滚动也被禁了。
+     会话详情面板的内容比屏幕高（390×844 下实测 1204 > 844），
+     症状就是用户报的「点开『...』后无法滑动面板」。
+
+     断言要点：处理器里必须存在「触摸点是否落在可滚动容器内」的判断，
+     不能是一句裸的 preventDefault。 */
+  const touchmoveBody = (appSrc.match(/document\.addEventListener\("touchmove"[\s\S]*?\}, \{ passive: false \}\);/) || [])[0] || "";
+  check("能定位到全局 touchmove 处理器", touchmoveBody.length > 0, "");
+  check("锁背景滚动时不会误伤可滚动容器（否则详情面板滚不动）",
+    /overflowY/.test(touchmoveBody) && /scrollHeight\s*>\s*[A-Za-z]+\.clientHeight/.test(touchmoveBody),
+    /overflowY/.test(touchmoveBody) ? "" : "处理器里没有「可滚动容器」判断，是一刀切拦截");
+  check("背景滚动仍然会被拦住（原本的意图不能丢）",
+    /e\.preventDefault\(\)/.test(touchmoveBody), "");
+
   console.log(`\n═══ 验证完成：通过 ${pass} 项，失败 ${fail} 项 ═══\n`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => {

@@ -579,9 +579,23 @@ document.addEventListener("touchend", (e) => {
   }
 }, { passive: true });
 
-/* 防止 iOS 橡皮筋效应 */
+/* 防止 iOS 橡皮筋效应。
+   ⚠️ 这里**不能**一刀切 preventDefault。
+   抽屉打开时 body 被设成 overflow:hidden（见 toggle-info），而 touchmove 是在
+   document 上拦的 —— 一旦无条件拦掉，抽屉**内部**的滚动也一起被禁了：
+   会话详情面板的内容比屏幕高（实测 390×844 下 scrollHeight 1204 > clientHeight 844），
+   却因为这个拦截滚不动，症状就是「点开『...』后无法滑动面板」。
+
+   所以先看触摸点是不是落在某个「可纵向滚动的容器」里：是就放行，让它自己滚；
+   只有落在背景上时才拦，这才是「锁住背景」的本意。 */
 document.addEventListener("touchmove", (e) => {
-  if (document.body.style.overflow === "hidden") e.preventDefault();
+  if (document.body.style.overflow !== "hidden") return;
+  for (let node = e.target; node && node !== document.body; node = node.parentElement) {
+    if (node.nodeType !== 1) continue;
+    const overflowY = getComputedStyle(node).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) return;
+  }
+  e.preventDefault();
 }, { passive: false });
 
 let friends = [];
