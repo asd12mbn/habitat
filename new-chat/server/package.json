@@ -40,7 +40,8 @@
     "test:status": "node verify-status-sync.js",
     "test:prefs": "node verify-prefs-features.js",
     "test:silent": "node verify-silent-failures.js",
-    "test:indicators": "node verify-indicators.js"
+    "test:eventui": "node verify-event-ui.js",
+    "test:eventui:defects": "node verify-event-ui-defects.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

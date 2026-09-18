@@ -1,0 +1,144 @@
+/**
+ * 给 verify-event-ui.js 注入缺陷，验证断言真的会失败。
+ *
+ * 静态断言和运行时断言都可能「写得漂亮但抓不住东西」——
+ * 只有把它还原成缺陷版、看着它变红，才算证明这条断言有效。
+ *
+ * 用法：node verify-event-ui-defects.js
+ *
+ * ⚠️ 本脚本会临时改写 public/app.js。结束时无论如何都会还原（try/finally），
+ *    另在 os.tmpdir() 留一份备份兜底。别在跑测试的同时编辑 app.js。
+ */
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { execSync } = require("child_process");
+
+const ROOT = __dirname;
+const APP = path.join(ROOT, "public", "app.js");
+const BACKUP = path.join(os.tmpdir(), "habitat-app.js.eventui-bak");
+const RUN = "node verify-event-ui.js";
+
+const original = fs.readFileSync(APP, "utf8");
+fs.writeFileSync(BACKUP, original);
+
+// [名称, 目标串, 替换串, 期望失败的断言文字]
+const DEFECTS = [
+  [
+    "D1 正在输入：还原成「拿 serverId 直接比 activeId」",
+    `      const typingFriend = friends.find((f) => f.serverId === fromId);\n      const typingKey = typingFriend ? typingFriend.id : fromId;\n      if (typingKey === activeId) {`,
+    `      if (fromId === activeId) {`,
+    "当前会话的人打字时显示",
+  ],
+  [
+    "D2 重连指示灯：收到事件但不切 is-connecting",
+    `    dot.className = "link-indicator is-connecting";`,
+    `    /* DEFECT: 不切类 */`,
+    "收到重连事件后指示灯切到 is-connecting",
+  ],
+  [
+    "D3 正在输入：不再自动收起",
+    `        _typingTimer = setTimeout(() => $("#typing-indicator").classList.remove("is-visible"), 2000);`,
+    `        _typingTimer = setTimeout(() => {}, 2000);`,
+    "2 秒后自动收起",
+  ],
+  [
+    "D4 已读回执：还原成「不映射 serverId」",
+    `      const friend = friends.find((x) => x.serverId === envelope.from);\n      const key = friend ? friend.id : envelope.from;`,
+    `      const key = envelope.from;`,
+    "对方回执后状态变成「已读」",
+  ],
+  [
+    /* 目标串必须带上下文：onRead 与 onRecall 里都有
+       `if (key === activeId) renderMessages();`，只写这一行会误伤到 onRecall，
+       于是「已读」那条安然通过、反倒是撤回挂了 —— 报错指错地方。 */
+    "D5 已读回执：改了数据但不重绘",
+    `      if (!changed) return;\n      if (key === activeId) renderMessages();`,
+    `      if (!changed) return;\n      if (false) renderMessages();`,
+    "对方回执后状态变成「已读」",
+  ],
+  [
+    /* 期望文案要照缺陷的真实后果写：recalled=false 时 text 仍被删掉，
+       所以「原文消失」依然成立，真正会挂的是「换成撤回占位」。 */
+    "D6 撤回：不把消息标记为已撤回",
+    `      message.recalled = true;`,
+    `      message.recalled = false;`,
+    "撤回后换成撤回占位",
+  ],
+  [
+    "D7 来电：拨号了但不弹接听界面",
+    `      $("#incoming-backdrop").hidden = false;`,
+    `      /* DEFECT: 不显示 */`,
+    "对方拨号后弹出接听界面",
+  ],
+  [
+    "D8 来电：挂断不校验是谁挂的",
+    `      if (incomingOffer && incomingOffer.from === envelope.from) {`,
+    `      if (incomingOffer) {`,
+    "无关人员的挂断不会收起来电界面",
+  ],
+  [
+    "D9 送达回执：收到 ack 但不推进状态",
+    `        hit.status = "已送达";`,
+    `        /* DEFECT: 不推进 */`,
+    "送达回执让状态变成「已送达」",
+  ],
+  [
+    "D10 送达回执：不校验 status === delivered",
+    `      if (envelope.status !== "delivered" || !envelope.id) return;`,
+    `      if (!envelope.id) return;`,
+    "非 delivered 的回执不会推进状态",
+  ],
+  [
+    "D11 上下线：收到 presence 但不改好友状态",
+    `      if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }`,
+    `      if (false) { f.online = online; f.status = online ? (status || "online") : "offline"; }`,
+    "对方上线后会话头显示「在线」",
+  ],
+  [
+    "D12 上下线：改了数据但不重绘",
+    `      if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }\n      renderFriends(searchQuery);\n      renderInfo();`,
+    `      if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }\n      /* DEFECT: 不重绘 */`,
+    "对方上线后会话头显示「在线」",
+  ],
+];
+
+let caught = 0;
+let missed = 0;
+
+try {
+  for (const [name, target, replacement, expect] of DEFECTS) {
+    if (!original.includes(target)) {
+      missed += 1;
+      console.log(`\n● ${name}\n   ! 没匹配到目标代码，注入失败（断言措辞或源码变了？）`);
+      continue;
+    }
+    fs.writeFileSync(APP, original.replace(target, replacement));
+    let out = "";
+    try {
+      out = execSync(RUN, { cwd: ROOT, encoding: "utf8" });
+    } catch (e) {
+      out = String(e.stdout || "");
+    }
+    const failedLines = out.split("\n").filter((l) => l.includes("✗")).map((l) => l.trim());
+    /* 命中判据必须是「✗ 行里出现期望文案」。
+       写成 out.includes(expect) 会连通过的 ✓ 行也算命中 ——
+       于是缺陷没被抓到也报「被抓到」，自检自己给出虚假安全感。 */
+    const hit = failedLines.some((l) => l.includes(expect));
+    if (hit) caught += 1; else missed += 1;
+    console.log(`\n● ${name}`);
+    console.log(`   ${hit ? "✓ 被抓到" : "✗ 没抓到（断言形同虚设）"}`);
+    failedLines.slice(0, 4).forEach((l) => console.log(`     ${l}`));
+  }
+} finally {
+  /* 还原必须放在 finally：中途任何一步抛异常，app.js 都得是好的，
+     否则仓库里会留下一份带缺陷的源码。 */
+  fs.writeFileSync(APP, original);
+}
+
+const restored = fs.readFileSync(APP, "utf8") === original;
+console.log(`\n──────────────────────────────`);
+console.log(`抓到 ${caught} / ${DEFECTS.length} 个缺陷`);
+console.log(`源码已还原: ${restored ? "是" : "★ 否 —— 务必手动恢复！备份在 " + BACKUP}`);
+if (restored) fs.unlinkSync(BACKUP);
+process.exit(missed === 0 && restored ? 0 : 1);

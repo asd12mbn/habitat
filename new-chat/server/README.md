@@ -375,7 +375,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（684 项 / 21 个套件）
+# 另开一个终端：一次跑完所有套件（693 项 / 21 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -385,19 +385,20 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | ----------------------- | ----------------------------------------- | -- |
 | `npm run test:actions`  | 消息操作（引用 / 撤回 / 转发 / 保存图片的接线与行为）           | 79 |
 | `npm test`              | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全） | 48 |
-| `npm run test:infra`    | 测试基础设施自检（端口口径 / 清理逻辑 / 限流器）               | 57 |
+| `npm run test:infra`    | 测试基础设施自检（端口口径 / 清理逻辑 / 限流器 / 脚本接线）       | 60 |
 | `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 35 |
 | `npm run test:file`     | 附件传输与通话计时器                                | 29 |
 | `npm run test:crypto`   | 端到端加密实证（线路上无明文 / 第三方解不开）        | 17 |
 | `npm run test:status`   | 在线状态实时同步 + HSTS 直达 + 重连指示灯（含真实两端往返） | 69 |
 | `npm run test:prefs`    | 提示音 / 桌面通知 / 已读回执（死开关专项）             | 68 |
 | `npm run test:silent`   | 「不报错但功能失效」回归（重复 id / 同名处理器 / 假在线 / 死属性 / 死样式 / 静默吞异常 / id 口径） | 44 |
-| `npm run test:eventui`    | 事件→界面运行时（重连切琥珀色 / 「对方正在输入」真会显示 / 已读回执真的变「已读」 / 对端撤回真的换占位） | 18 |
+| `npm run test:eventui`    | 事件→界面运行时（重连切琥珀色 / 「对方正在输入」真会显示 / 送达·已读回执真的推进状态 / 对端撤回真的换占位 / 好友上下线真的改会话头 / 对方拨号真的弹出来电界面） | 32 |
+| `npm run test:eventui:defects` | 上一条的**反向自检**：把源码改回缺陷版（12 个），逐个确认对应断言真会变红（会临时改写 `app.js`，不进 `test:all`） | 12 |
 | `npm run test:layout`   | 三态响应式布局（6 个视口下的栅格与抽屉定位）                   | 33 |
 | `npm run test:mobile`   | 手机端交互落点与触控尺寸（真实点击底部导航）                    | 30 |
 | `npm run test:login`    | 登录流程、过场动画、连接指示灯                           | 26 |
 | `npm run test:secure`   | 安全上下文与 HTTPS + HTTP 自动跳转                  | 37 |
-| `npm run test:e2e`      | 端到端解密 + 一次性票据（可跑真实中继）                     | 25 |
+| `npm run test:e2e`      | 端到端解密 + 一次性票据（可跑真实中继）                     | 23 |
 | `npm run test:chat`     | 收 / 发消息链路（含真实 DOM 交互）                     | 19 |
 | `npm run test:info`     | 详情面板开关行为                                  | 12 |
 | `npm run test:frontend` | 前端运行时（jsdom 真跑，捕获 TDZ 等错误）                | 11 |
@@ -673,9 +674,14 @@ HTML 不缓存（保证改完立刻生效）；CSS / JS 用 ETag 协商缓存（
 代码里订阅也有、映射也写了，可界面纹丝不动。原因是中间还隔着一层：
 `app.js` 收到事件后到底有没有去改 DOM，没人验。
 
-所以 `test:silent` 之外另有 `npm run test:indicators`：在 jsdom 里跑真实 `app.js`，
+所以 `test:silent` 之外另有 `npm run test:eventui`：在 jsdom 里跑真实 `app.js`，
 拿到它内部那个 relay 实例真 emit 一次，然后数 DOM。
 **事件发出去 ≠ 界面有反应**，这两层得分开守。
+
+这 32 项断言本身也不是写了就算 —— `npm run test:eventui:defects` 会把源码改回缺陷版
+（不切类 / 拿 serverId 直接比 activeId / 改了数据不重绘 / 收到 ack 不推进状态 /
+presence 不改好友状态…… 共 12 个），逐个确认对应的断言**真的会变红**，
+否则一条永远成立的断言等于没写。它没进 `test:all`：会临时改写 `app.js`。
 
 几个约定：
 

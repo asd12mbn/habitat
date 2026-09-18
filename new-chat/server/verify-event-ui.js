@@ -147,7 +147,11 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
   const PROBE = `
   window.__probe = {
     relay: () => relay,
-    setState: (list, id) => { friends = list; activeId = id; },
+    /* setState 必须顺带重绘：/api/users 这个 mock 返回的是 online:true，
+       app 一初始化就把头部渲染成「在线」了。只换数据不重绘的话，
+       后面读到的全是**过期界面**，断言看起来通过其实是在看上一帧。
+       （第 8 节的基线断言就是这么被坑了一次。） */
+    setState: (list, id) => { friends = list; activeId = id; renderFriends(); renderInfo(); },
     setConversation: (key, msgs) => { conversations[key] = { id: key, messages: msgs }; },
     render: () => renderMessages(),
   };
@@ -182,8 +186,11 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
        另一个 carol 用来验证「不是当前会话就不该亮」。 */
     window.__probe.setState(
       [
-        { id: "bob", serverId: "srv-bob", username: "bob", name: "鲍勃", displayName: "鲍勃", avatar: "鲍", online: true },
-        { id: "carol", serverId: "srv-carol", username: "carol", name: "卡罗尔", displayName: "卡罗尔", avatar: "卡", online: true },
+        /* online 一律 false：第 8 节要靠 presence 事件把它翻上来，
+           初始若就是 true，「对方上线后显示在线」这条断言等于没测 ——
+           缺陷注入后它可能照样通过。基线必须站在待测行为的**反面**。 */
+        { id: "bob", serverId: "srv-bob", username: "bob", name: "鲍勃", displayName: "鲍勃", avatar: "鲍", online: false },
+        { id: "carol", serverId: "srv-carol", username: "carol", name: "卡罗尔", displayName: "卡罗尔", avatar: "卡", online: false },
       ],
       "bob",
     );
@@ -214,15 +221,25 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     const afterWait = !!typing && typing.classList.contains("is-visible");
     check("2 秒后自动收起（不会一直挂着）", !afterWait, afterWait ? "超时后仍然显示" : "");
 
-    console.log("\n6. 已读回执（消息状态要真的从「已送达」变成「已读」）");
+    /* 整条状态链都走一遍：已发送 → 已送达 → 已读。
+       早先只测了「已送达 → 已读」，基线是手工设的 ——
+       等于默认了「ack 会把它推成已送达」这半条链，而它从来没被验过。 */
+    console.log("\n6. 消息状态链：已发送 → 已送达 → 已读");
     const listText = () => window.document.querySelector("#message-list")?.textContent || "";
     window.__probe.setConversation("bob", [
-      { id: "m1", from: "me", text: "你好", time: "10:00", status: "已送达" },
+      { id: "m1", from: "me", text: "你好", time: "10:00", status: "已发送" },
     ]);
     window.__probe.render();
-    check("基线：这条消息当前是「已送达」", listText().includes("已送达"),
+    check("基线：刚发出去是「已发送」", listText().includes("已发送"),
+      listText().includes("已发送") ? "" : `实际「${listText().slice(0, 40)}」`);
+    /* 负例：只认 status === "delivered"，别的回执不该推进状态 */
+    relay._emit("ack", { status: "queued", id: "m1" });
+    check("非 delivered 的回执不会推进状态", listText().includes("已发送"),
+      listText().includes("已发送") ? "" : "被不相关的回执推进了");
+    relay._emit("ack", { status: "delivered", id: "m1" });
+    check("送达回执让状态变成「已送达」", listText().includes("已送达"),
       listText().includes("已送达") ? "" : `实际「${listText().slice(0, 40)}」`);
-    /* 负例先行：不认识的发送方发来回执，不该动我这条消息 */
+    /* 负例先行：不认识的发送方发来已读回执，不该动我这条消息 */
     relay._emit("read", { from: "srv-ghost", payload: { ids: ["m1"] } });
     check("陌生发送方的回执不会误改状态", listText().includes("已送达"),
       listText().includes("已送达") ? "" : "被不相关的回执改掉了");
@@ -245,6 +262,44 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     check("撤回后换成撤回占位",
       afterRecall.includes("撤回了一条消息") || !!window.document.querySelector("#message-list .is-recalled"),
       afterRecall.includes("撤回了一条消息") ? "" : `实际「${afterRecall.slice(0, 40)}」`);
+
+    /* 好友上下线：这是用户最早报的那个问题
+       （「自己本端切换状态不能实时在对方更新」）的另一半 ——
+       之前只验了服务端广播与本地「我」的状态，
+       没验过「收到对方 presence 后好友列表真的变了」。 */
+    console.log("\n8. 好友上下线");
+    /* 上下线在界面上有两个落点：会话头的 #header-status（文案 + 状态点颜色），
+       以及好友列表头像旁的小状态点。
+
+       ⚠️ 别拿好友项那行文字判上下线 —— 它是 `friend.preview || statusView().label`，
+       **消息预览优先于状态**。上面第 7 节刚把预览写成「对方撤回了一条消息」，
+       于是那行永远显示预览，断言必然假失败。第一版就栽在这。 */
+    const headerText = () =>
+      (window.document.querySelector("#header-status")?.textContent || "").trim();
+    const bobDot = () =>
+      window.document.querySelector('#friend-list [data-friend="bob"] .avatar')?.className || "";
+
+    /* 先钉住基线：没收到 presence 之前是「离线」。
+       少了这条，后面「上线后显示在线」可能是碰巧蒙对的。 */
+    const baseOffline = headerText().includes("离线") || headerText() === "";
+    check("基线：未收到上下线事件前不显示「在线」", baseOffline, `实际「${headerText()}」`);
+
+    relay._emit("presence", "srv-bob", true, "online");
+    const onlineOk = headerText().includes("在线");
+    check("对方上线后会话头显示「在线」", onlineOk, onlineOk ? "" : `实际「${headerText()}」`);
+    const dotOn = /\bavatar-status\b/.test(bobDot());
+    check("好友列表头像亮起状态点", dotOn, dotOn ? "" : `实际「${bobDot()}」`);
+
+    /* 负例：不认识的人上下线，不该影响我这个好友 */
+    relay._emit("presence", "srv-ghost", false);
+    const ghostOk = headerText().includes("在线");
+    check("无关人员的上下线不会影响已知好友", ghostOk, ghostOk ? "" : "被不相干的人改掉了");
+
+    relay._emit("presence", "srv-bob", false);
+    const offlineOk = headerText().includes("离线");
+    check("对方下线后会话头显示「离线」", offlineOk, offlineOk ? "" : `实际「${headerText()}」`);
+    const dotOff = !/\bavatar-status\b/.test(bobDot());
+    check("好友列表头像的状态点熄灭", dotOff, dotOff ? "" : `实际「${bobDot()}」`);
 
     /* 来电界面此前**一个测试都没碰过** —— 对方拨号、这边必须弹出接听界面。
        这条链路断了的表现就是「对方说打给你了，你这边毫无反应」。 */
