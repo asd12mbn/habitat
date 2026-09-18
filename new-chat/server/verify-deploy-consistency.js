@@ -235,6 +235,42 @@ check("运维脚本通过 config-query.js 读配置", viaHelper.length === CONFI
 /* config-query.js 自己也要真的在包里 —— 少了它上面那些脚本全会退化成默认值 */
 check("config-query.js 在部署包里", exists(path.join(DEPLOY, "scripts", "config-query.js")), "");
 
+/* ── restore-db.sh 的安全保护 ──
+   它是**出事时才会用到**的脚本，而恰恰最不能坏 —— 一份没验证过的恢复流程
+   等于没有恢复流程。两个关键保护：
+
+     1. 停不掉服务就拒绝换库。Linux 允许 rename 一个被打开的文件，所以
+        「在服务运行时换库」会**看起来成功**：mv 成功、cp 成功、健康检查也过，
+        但运行中的进程仍持有旧 inode，继续往已被移走的文件里写 ——
+        你带着「已恢复」的错觉离开，直到下次重启才发现数据不对。
+     2. 恢复后核对「服务报的账号数 == 恢复后的库」。光「服务起来了」不算数。
+
+   这两条都是把它真跑起来才发现的（静态检查当时全绿），所以在这里钉住，
+   免得日后被当成啰嗦代码顺手删掉。 */
+const restoreSrc = exists(path.join(DEPLOY, "scripts", "restore-db.sh"))
+  ? read(path.join(DEPLOY, "scripts", "restore-db.sh")) : "";
+check("restore-db.sh：停不掉服务时拒绝换库（否则恢复会假成功）",
+  /没能停掉服务/.test(restoreSrc) && /service_up/.test(restoreSrc),
+  restoreSrc ? "" : "文件不存在");
+check("restore-db.sh：恢复后核对是否真的生效（服务报的账号数 vs 库）",
+  /WANT_USERS/.test(restoreSrc) && /LIVE_USERS/.test(restoreSrc), "");
+check("restore-db.sh：换库前留下可回退的副本",
+  /before-restore-/.test(restoreSrc), "");
+
+/* 自测脚本必须覆盖恢复流程 —— 否则这条最要紧的路又变成没人跑过的代码 */
+const vpSrc = exists(path.join(DEPLOY, "scripts", "verify-package.sh"))
+  ? read(path.join(DEPLOY, "scripts", "verify-package.sh")) : "";
+check("verify-package.sh 覆盖了恢复流程",
+  /restore-db\.sh/.test(vpSrc) && /拒绝换库/.test(vpSrc),
+  vpSrc ? "" : "文件不存在");
+
+/* ⚠️ verify-package.sh 里的临时目录必须用 cygpath -m（正斜杠）。
+   用 -w 会给 C:\... 反斜杠：node 认得，但 **bash 不认** ——
+   rm / mkdir 会把它当怪文件名然后静默失败，上一次的数据库残留下来，
+   表现成「建账号失败」「users 应为 1 实际 2」这类看着像功能坏了的现象。 */
+check("verify-package.sh 用 cygpath -m（-w 的反斜杠 bash 不认）",
+  /cygpath -m/.test(vpSrc) && !/cygpath -w/.test(vpSrc), "");
+
 /* ─────────────────────────────────────────────────────────
    4. nginx 模板必须带 WebSocket 升级头
    ───────────────────────────────────────────────────────── */

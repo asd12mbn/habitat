@@ -28,21 +28,34 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_DIST="$(cd "$SCRIPT_DIR/.." && pwd)/dist/habitat-deploy"
 DIST="${DIST:-$DEFAULT_DIST}"
-WORK="${WORK:-${TMPDIR:-/tmp}/habitat-package-test}"
 PORT="${PORT:-3201}"
-APP="$WORK/app"
 
 # 在 Git Bash 里 pwd 给出的是 /c/Users/... 这种 MSYS 路径 —— bash 认得，
 # 但 node 是原生 Windows 程序，会把它当成相对路径解析成 C:\当前目录\c\Users\...
 # 凡是**要递给 node 的路径**都得先转成 Windows 风格。
 # 在 Linux 上 cygpath 不存在，native() 原样返回，不影响服务器端使用。
+#
+# 用 -m（混合模式，给的是 C:/Users/... 正斜杠）而不是 -w：
+#   -w 输出的是 C:\Users\... 反斜杠，node 认得，但 **bash 不认** ——
+#   rm / mkdir 会把它当成一个带反斜杠的怪文件名然后静默失败。
+#   第一版就是用了 -w，结果 rm -rf 没删掉，上一次的数据库残留下来，
+#   表现成「建账号失败」「users 应为 1 实际 2」这类看着像功能坏了的现象。
+#   -m 两边都认，是这里唯一安全的选择。
 native() {
     if command -v cygpath >/dev/null 2>&1; then
-        cygpath -w "$1" 2>/dev/null || printf '%s' "$1"
+        cygpath -m "$1" 2>/dev/null || printf '%s' "$1"
     else
         printf '%s' "$1"
     fi
 }
+
+# ⚠️ WORK 必须**一开始就**统一成原生风格，而不是用的时候再转。
+#    因为它会派生出一堆路径（APP、DB_PATH、BACKUP_DIR…），其中好几个直接
+#    递给 node（写 .env 的 DB_PATH、backup-db.sh 的 BACKUP_DIR）。
+#    只在个别调用点转的话，漏掉任何一处都会表现成「备份没产出」「库读不出来」
+#    这种看起来像功能坏了、实际只是路径没认出来的失败。
+WORK="$(native "${WORK:-${TMPDIR:-/tmp}/habitat-package-test}")"
+APP="$WORK/app"
 
 PASS=0; FAIL=0
 ok()   { echo "  ✓ $*"; PASS=$((PASS+1)); }
@@ -56,8 +69,17 @@ echo "  部署包自测（端口 $PORT）"
 echo "  包目录：$DIST"
 echo "════════════════════════════════════════════"
 
-rm -rf "$WORK" 2>/dev/null
-mkdir -p "$APP"
+# 上一次的残留必须**确实**清干净：旧数据库留着会让后面所有断言错位，
+# 而症状是「建账号失败」「users 应为 1 实际 2」这种看着像功能坏了的现象 ——
+# 排查会往代码上找，实际只是临时目录没删掉。所以删不干净就直接退出。
+if [[ -d "$WORK" ]]; then
+    rm -rf "$WORK" || { echo "清不掉上次的临时目录：$WORK"; exit 2; }
+fi
+if [[ -d "$WORK" ]]; then
+    echo "临时目录仍然存在（没删干净）：$WORK"
+    exit 2
+fi
+mkdir -p "$APP" || { echo "建不出临时目录：$APP"; exit 2; }
 
 # ── 1. 按 deploy.sh 的映射装配 ──────────────────────────────
 step "1. 装配（复刻 deploy.sh 的映射）"
@@ -211,8 +233,83 @@ else
     echo "$BK_OUT" | sed 's/^/      /'
 fi
 
-# ── 7. 收尾 ────────────────────────────────────────────────
-step "7. 收尾"
+# ── 7. 恢复流程 ────────────────────────────────────────────
+# restore-db.sh 是**出事时才会用到**的脚本 —— 而恰恰是它最不能坏。
+# 一份没验证过的备份/恢复，等于没有备份/恢复。
+step "7. 恢复流程（restore-db.sh）"
+
+count_users() {
+    node -e '
+      const D = require("better-sqlite3");
+      try {
+        const db = new D(process.argv[1], { readonly: true });
+        process.stdout.write(String(db.prepare("SELECT COUNT(*) c FROM users").get().c));
+      } catch (e) { process.stdout.write("ERR"); }
+    ' "$1" 2>/dev/null || echo "ERR"
+}
+
+# 备份里是 1 个账号（section 6 做的）。再加一个，让「恢复有没有生效」看得出来。
+( cd "$APP" && node database/init.js --user bob --pass 'bobpass12345' >/dev/null 2>&1 )
+BEFORE="$(count_users "$APP/data/habitat.db")"
+[[ "$BEFORE" == "2" ]] && ok "库里有 2 个账号（备份里 1 个，可对照）" || bad "准备失败，库里是 $BEFORE 个"
+
+# 7a. 服务还在跑 → 必须拒绝。
+#     这是最关键的一条：Linux 允许 rename 一个被打开的文件，所以「在服务运行时换库」
+#     会**看起来成功**，但运行中的进程仍持有旧 inode，继续往已被移走的文件里写。
+#     而健康检查照样通过（服务确实在跑）→ 脚本报「成功」，线上用的还是旧库。
+RESTORE_WHILE_UP="$(echo yes | ( cd "$APP" && APP_DIR="$APP" bash scripts/restore-db.sh "$BK_FILE" 2>&1 ))"
+if echo "$RESTORE_WHILE_UP" | grep -q '没能停掉服务'; then
+    ok "服务在跑时拒绝换库（避免「看起来成功、实际没生效」）"
+else
+    bad "服务在跑时**没有拒绝** —— 这会导致恢复假成功"
+    echo "$RESTORE_WHILE_UP" | tail -8 | sed 's/^/      /'
+fi
+STILL="$(count_users "$APP/data/habitat.db")"
+[[ "$STILL" == "2" ]] && ok "被拒绝时数据库原封不动（仍是 2 个账号）" || bad "数据库被动了：$STILL 个"
+
+# 7b. 停服务 → 应当正常恢复
+kill "$SRV_PID" 2>/dev/null || true
+sleep 2
+taskkill /PID "$SRV_PID" /F >/dev/null 2>&1 || true
+sleep 1
+if curl -fsS --noproxy '*' --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
+    bad "服务没停干净，无法验证恢复"
+else
+    RESTORE_OUT="$(echo yes | ( cd "$APP" && APP_DIR="$APP" bash scripts/restore-db.sh "$BK_FILE" 2>&1 ))"
+    AFTER="$(count_users "$APP/data/habitat.db")"
+    [[ "$AFTER" == "1" ]] && ok "停服务后恢复成功（回到 1 个账号）" || bad "恢复后是 $AFTER 个账号（应为 1）"
+
+    # 本地没有 systemd/pm2，脚本应当明说「请手动启动」，而不是假装成功
+    echo "$RESTORE_OUT" | grep -q '请手动启动' \
+        && ok "没有服务管理器时明确提示「请手动启动」（不假装成功）" \
+        || true
+
+    ls "$APP/data"/habitat.db.before-restore-* >/dev/null 2>&1 \
+        && ok "换库前的旧库已另存（可回退）" \
+        || bad "没有留下 before-restore 副本"
+
+    # 7c. 拉起服务，核对它报的账号数与恢复后的库一致 ——
+    #     「服务起来了」不等于「用的是新库」，这一步才真正证明恢复生效。
+    ( cd "$APP" && exec node server.js > "$WORK/server2.log" 2>&1 ) &
+    SRV_PID=$!
+    for _ in $(seq 1 20); do
+        curl -fsS --noproxy '*' --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break
+        sleep 1
+    done
+    if curl -fsS --noproxy '*' --max-time 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
+        LIVE="$(curl -fsS --noproxy '*' --max-time 5 "http://127.0.0.1:$PORT/api/health" 2>/dev/null || echo "")"
+        LIVE_USERS="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).users))}catch{process.stdout.write("?")}' "$LIVE" 2>/dev/null || echo "?")"
+        [[ "$LIVE_USERS" == "1" ]] \
+            && ok "服务报的账号数(1) 与恢复后的库一致 —— 恢复真的生效" \
+            || bad "服务报 $LIVE_USERS 个账号，与库里的 1 不一致"
+    else
+        bad "恢复后服务起不来"
+        tail -10 "$WORK/server2.log" | sed 's/^/      /'
+    fi
+fi
+
+# ── 8. 收尾 ────────────────────────────────────────────────
+step "8. 收尾"
 
 kill "$SRV_PID" 2>/dev/null || true
 sleep 2
