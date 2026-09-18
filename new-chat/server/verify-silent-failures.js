@@ -135,6 +135,65 @@ console.log("\n5. 状态类同进同退（连点偶数次回到关闭）");
     /const willOpen\s*=\s*[^;]*classList\.contains\(/.test(win), "");
 }
 
+/* ── 7. 死 data-* 属性 ── */
+console.log("\n7. data-* 属性（声明了没人读 / 读了没人声明 / 写了没人认）");
+{
+  const dash = (s) => s.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+  /* 声明方 = HTML 里的写法 + JS 模板字符串里拼出来的属性。
+     后者最容易漏：`data-preview-no-file` 只在模板里出现过一次，
+     既没有等号、也不是选择器 —— 前三版扫描器全都看不见它。
+     所以这里先把「选择器 / Attribute 调用 / dataset.x」从源码里挖掉，
+     剩下的 data-* 一律算声明。 */
+  const jsDeclSrc = stripJs(jsRaw)
+    .replace(/\[\s*["']?data-[a-z][a-z0-9-]*/g, "")
+    .replace(/(?:get|set|has|remove)Attribute\(\s*["']data-[a-z][a-z0-9-]*["']/g, "")
+    .replace(/dataset\.[a-zA-Z][a-zA-Z0-9]*/g, "");
+  const declared = new Set();
+  for (const m of html.matchAll(/\bdata-([a-z][a-z0-9-]*)/g)) declared.add(m[1]);
+  for (const m of jsDeclSrc.matchAll(/\bdata-([a-z][a-z0-9-]*)/g)) declared.add(m[1]);
+
+  /* 读取方。两个坑：
+     · dataset 有别名写法（const d = el.dataset; d.previewFileId），
+       只认 dataset.xxx 字面量会把整组预览属性判成死代码；
+     · dataset.x = v 是**写**不是读，得排掉，否则写而不读也被算成有人读。 */
+  const reads = new Set();
+  const addRead = (name) => { if (name) reads.add(dash(name)); };
+  /* \b 不能省：没有它，dataset.filter === "all" 里的 \s*(?!\s*=) 会回溯，
+     把捕获组吃掉一个字符变成 filte —— 报出一堆截断的假死分支。 */
+  for (const m of js.matchAll(/dataset\.([a-zA-Z][a-zA-Z0-9]*)\b\s*(?!\s*=)/g)) addRead(m[1]);
+  for (const m of js.matchAll(/\[data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
+  for (const m of js.matchAll(/getAttribute\(\s*["']data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
+  for (const m of js.matchAll(/hasAttribute\(\s*["']data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
+  const aliases = new Set();
+  for (const m of js.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*\.dataset\s*;/g)) aliases.add(m[1]);
+  for (const a of aliases) {
+    for (const m of js.matchAll(new RegExp(`\\b${a}\\.([a-zA-Z][a-zA-Z0-9]*)\\b\\s*(?!\\s*=)`, "g"))) addRead(m[1]);
+  }
+  for (const m of js.matchAll(/const\s*\{([^}]+)\}\s*=\s*[^;\n]*\.dataset/g)) {
+    for (const part of m[1].split(",")) addRead(part.trim().replace(/[[\]"']/g, "").split(":").pop());
+  }
+
+  /* 写了但既没被 JS 读、CSS 也不认 = 白写（font 走的就是 CSS 这条） */
+  const writes = new Set();
+  for (const m of js.matchAll(/dataset\.([a-zA-Z][a-zA-Z0-9]*)\s*=/g)) writes.add(dash(m[1]));
+  for (const m of js.matchAll(/setAttribute\(\s*["']data-([a-z][a-z0-9-]*)/g)) writes.add(m[1]);
+
+  const deadControls = [...declared].filter((a) => !reads.has(a)).sort();
+  check("没有「声明了但没人读」的 data-*（点了没反应）", deadControls.length === 0,
+    deadControls.map((a) => `data-${a}`).join(", "));
+  check("扫描器确实看见了模板里拼出来的属性（规则不是空跑）", declared.has("preview-no-file"), "");
+
+  const deadBranches = [...reads].filter((a) => !declared.has(a)).sort();
+  check("没有「读了但从没声明」的 data-*（分支永远进不去）", deadBranches.length === 0,
+    deadBranches.map((a) => `data-${a}`).join(", "));
+
+  const orphanWrites = [...writes].filter((a) => !reads.has(a)
+    && !new RegExp(`\\[data-${a}[=\\]]`).test(css)).sort();
+  check("没有「写了但 JS 不读、CSS 也不认」的 data-*", orphanWrites.length === 0,
+    orphanWrites.map((a) => `data-${a}`).join(", "));
+}
+
 /* ── 运行时：jsdom 里真的数一遍重复 id ── */
 async function runtimeDomTest() {
   console.log("\n6. 运行时 DOM（jsdom 真实渲染后数一遍）");
@@ -228,6 +287,27 @@ async function runtimeDomTest() {
       check("三个状态类始终同进同退",
         s1.open === s1.info && (s1.active === null || s1.active === s1.open),
         JSON.stringify(s1));
+    }
+
+    /* data-preview 这整组属性是静态扫描最容易看走眼的地方：
+       读取方写成了 const d = el.dataset 之后 d.previewFileId，
+       正则得追别名才认得出来。这里真点一下，用行为兜底 ——
+       断言预览收到的是**元素上的值**，而不是兜底文案。 */
+    const holder = window.document.createElement("div");
+    holder.innerHTML = '<div id="__pv" data-preview data-preview-file-id="F-1"'
+      + ' data-preview-name="季度报表.pdf" data-preview-kind="image" data-preview-src="blob:stub"></div>';
+    window.document.body.appendChild(holder);
+    const pv = window.document.getElementById("__pv");
+    const backdrop = window.document.querySelector("#preview-backdrop");
+    check("预览层节点存在", !!backdrop, "");
+    if (pv && backdrop) {
+      pv.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 250));
+      check("点带 data-preview 的元素会打开预览层", backdrop.hidden === false,
+        `hidden=${backdrop.hidden}`);
+      const nameEl = window.document.querySelector("#preview-name");
+      check("预览标题取自 data-preview-name（不是兜底的『文件预览』）",
+        (nameEl?.textContent || "") === "季度报表.pdf", `"${nameEl?.textContent || ""}"`);
     }
   } catch (error) {
     failed += 1;

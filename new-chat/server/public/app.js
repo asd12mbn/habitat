@@ -2613,6 +2613,15 @@ document.addEventListener("click", (event) => {
   }
   const previewEl = event.target.closest("[data-preview]");
   if (previewEl) {
+    /* data-preview-no-file：消息里的文件记录还在，但本机保险库里已经没有这份数据了
+       （清过站点数据、或对方发的文件你这边从没落过地）。
+       这个标记以前只是被拼进 HTML，没有任何地方读它 —— 于是点下去照样进 openPreview，
+       最后弹「文件无法预览：本机密钥不可用或数据已清除」。
+       密钥其实是好的，锅不该它背。先在这里拦掉，说一句真话。 */
+    if (previewEl.hasAttribute("data-preview-no-file")) {
+      showToast("这份文件不在本机，无法预览");
+      return;
+    }
     const d = previewEl.dataset;
     openPreview({ fileId: d.previewFileId || "", src: d.previewSrc || "", name: d.previewName || "文件", kind: d.previewKind || "file" });
     return;
