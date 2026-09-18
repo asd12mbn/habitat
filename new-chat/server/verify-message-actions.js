@@ -261,8 +261,12 @@ function extractFunction(source, name) {
   check("relay-client 暴露 onRecall()", relaySource.includes("onRecall(fn)"));
   check("relay-client 分发 recall 事件", relaySource.includes('case "recall"'));
   check("app.js 订阅了 onRecall", appSource.includes("relay.onRecall("));
-  /* 撤回必须按消息 id 定位，而不是按索引 —— 索引会随删除而漂移 */
-  check("接收侧按 message.id 匹配", /conv\.messages\.find\(\(m\) => m\.id === id\)/.test(appSource));
+  /* 撤回必须按消息 id 定位，而不是按索引 —— 索引会随删除而漂移。
+     且必须同时匹配 remoteId：撤回信令带的是**发送端**的 id，
+     接收端记录里它存在 remoteId 上 —— 只按 m.id 找永远落空，
+     表现为「撤回只在发送方一侧生效」（2026-09 修过的真 bug）。 */
+  check("接收侧按 message.id 或 remoteId 匹配",
+    /conv\.messages\.find\(\(m\) => m\.id === id \|\| m\.remoteId === id\)/.test(appSource));
 
   console.log("\n9. 撤回 / 引用对已撤回消息的处理");
   check("撤回后清掉文本", /message\.recalled = true;\s*\n\s*delete message\.text;/.test(appSource));

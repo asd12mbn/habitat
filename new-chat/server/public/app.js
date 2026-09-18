@@ -253,6 +253,12 @@ async function handleLogin(username, password) {
   try {
     const res = await api("/api/auth/login", { username, password });
     if (res.token) {
+      /* currentUser 必须在这里赋值。initAfterAuth 的第一行就是
+         `if (!currentUser || !getToken()) return;` —— 以前只有自动登录路径
+         （initializeApp 的 /api/me）会赋值，手动登录漏了，于是登录后
+         initAfterAuth 直接 return：好友不拉、中继不连、指示灯永远停在
+         HTML 初始的「连接中…」，必须手动刷新（走自动登录路径）才活过来。 */
+      currentUser = res.user;
       setToken(res.token);
       applyServerConfig(res);
       return res.user;
@@ -275,6 +281,7 @@ async function handleRegister(username, displayName, password) {
     /* 服务端注册后直接签发令牌，省掉再登录一次的往返。
        兼容更老的服务端：若没返回令牌，则回退到手动登录。 */
     if (!reg.token) return handleLogin(username, password);
+    currentUser = reg.user;   // 同 handleLogin：手动路径也要赋值，否则 initAfterAuth 直接 return
     setToken(reg.token);
     return reg.user;
   } catch (e) {
@@ -283,9 +290,53 @@ async function handleRegister(username, displayName, password) {
   return null;
 }
 
+/**
+ * 退出登录：吊销服务端会话 + 断开中继 + **原地**回到登录页。
+ *
+ * 以前只清 token 然后 location.reload()。两个问题：
+ *   1. 手机 PWA / WebView（尤其 iOS 加到主屏幕后）里，reload 经常静默不生效，
+ *      用户点完「退出登录」还停在主界面，只能手动刷新；
+ *   2. token 只从本机删掉，服务端那条 30 天的会话记录并没有吊销，
+ *      换台设备登录时旧 token 依然有效。
+ * 改成显式收尾：一次性把网络、内存态、界面全部归位，不再依赖整页刷新。
+ */
+async function doLogout() {
+  const token = getToken();
+  setToken(null);
+  if (token) { try { await api("/api/auth/logout", {}, token); } catch { /* 网络不通也照样退，本地已清除 */ } }
+  try { relay?.disconnect(); } catch { /* 已断开时忽略 */ }
+  relay = null;
+  currentUser = null;
+  activeId = null;
+  friends = [];
+  /* 会话记录**不清**：本机保险库本就是设备级的（刷新后也会原样还原），
+     原地登出若清掉内存里的记录，重登后会看到一段「凭空消失」的历史，
+     和刷新后的行为对不上。真要抹掉一切请用「清除本机数据」（连保险库一起删）。
+     会话密钥与待发队列则必须清空：同设备换账号登录时不能沿用上一任的密钥素材。
+     身份密钥（ecdhIdentity）保留 —— 它同样是设备级的，留着才能解掉
+     本机之前收到的离线消息（见 ensureMyKeys 的持久化说明）。 */
+  ecdhSecrets.clear();
+  ecdhPeerPub.clear();
+  pendingOutbound.clear();
+  keySentTo.clear();
+  replySentTo.clear();
+  closeDrawers();
+  ["profile-menu", "status-menu", "chibi-menu"].forEach((id) => {
+    const menu = document.getElementById(id);
+    if (menu) menu.hidden = true;
+  });
+  /* 主界面整个收起来，登录页顶上 —— 和刷新后未登录的首屏一致 */
+  appShell.hidden = true;
+  appShell.classList.remove("is-ready", "is-entering", "is-chat-open", "is-info-open");
+  appEntering = false;
+  authPages.hidden = false;
+  authPages.classList.remove("auth-leaving");
+  showAuthPage("login");
+  showToast("已退出登录");
+}
+
 /* 认证表单绑定 */
-document.addEventListener("submit", async (e) => {
-  const form = e.target.closest(".auth-form");
+document.addEventListener("submit", async (e) => {  const form = e.target.closest(".auth-form");
   if (!form) return;
   e.preventDefault();
   if (form.id === "auth-form-login") {
@@ -991,7 +1042,8 @@ function renderInfo() {
     $("#header-status").innerHTML = `<i class="status-dot" style="background:#aeb8b2"></i>还没有好友，快去添加吧`;
     return;
   }
-  const conversation = conversations[activeId] || { files: [], media: [] };
+  /* 双重兜底：会话不存在、或存在但缺 media/files 字段（老格式数据）都不崩 */
+  const conversation = { media: [], files: [], ...(conversations[activeId] || {}) };
   $("#header-avatar").className = `avatar ${friend.color}`;
   $("#header-avatar").textContent = friend.avatar;
   $("#header-name").textContent = friend.name;
@@ -1354,6 +1406,16 @@ function updateMyPresence() {
     return;
   }
 
+  /* 换票据 / WS 握手期间给个中间态。以前只有「已连接 / 未连接 / 连接失败」三态，
+     首次连接全程显示「未连接」，用户会以为按钮没生效就去刷新 —— 而刷新恰好
+     把刚要建立的连接打断，这本身就是「连接慢」观感的一部分。 */
+  if (relay?.isConnecting?.()) {
+    dot.className = "link-indicator is-connecting";
+    dot.title = "正在连接中继服务";
+    text.textContent = "连接中…";
+    return;
+  }
+
   const err = relay?.lastError;
   dot.className = "link-indicator is-offline";
   if (err && err.code === "CONNECT_FAILED") {
@@ -1434,8 +1496,8 @@ async function sendMessage() {
   const friend = friends.find((f) => f.id === activeId);
   if (!friend) { showToast("找不到该联系人，请刷新后重试"); return; }
   if (!conversations[activeId]) conversations[activeId] = { messages: [], media: [], files: [] };
-  /* 引用信息随消息一起入库。注意引用是**本地快照**，不进加密载荷 ——
-     对端渲染的是它自己那条原消息，把摘要再传一遍反而会让两边显示不一致。 */
+  /* 引用信息随消息一起入库；发远端时会随正文一起加密送达对端
+     （旧版只存本地，对端永远看不到引用块 —— 已经修掉）。 */
   const outgoing = { id: newMessageId(), from: "me", text, time: nowTime(), status: "已发送" };
   if (pendingQuote) outgoing.quote = { ...pendingQuote };
   conversations[activeId].messages.push(outgoing);
@@ -1459,7 +1521,10 @@ async function sendMessage() {
        否则表现为「消息显示已加密、但对方永远收不到」，
        而控制台之外没有任何提示 —— 这正是最难排查的一类故障。 */
     try {
-      const sent = await sendRemoteText(friend.serverId, text, outgoing.id);
+      /* 引用摘要必须随载荷一起发过去。以前它只存进本地会话，
+         加密的只有正文 —— 对端解出来没有引用块，「引用功能对方看不到」。
+         现在打包成 { t: 正文, q: 引用 } 一起加密（见 sendEncryptedTo）。 */
+      const sent = await sendRemoteText(friend.serverId, text, outgoing.id, outgoing.quote);
       if (!sent) showToast("正在与对方交换加密密钥，消息稍后自动送达");
     } catch (error) {
       console.warn("[send] 发送失败", error);
@@ -1561,9 +1626,14 @@ function cryptoUnavailableMessage() {
  *   正确做法：一台设备一对身份密钥，所有联系人都用它。
  *   共享密钥的差异性由**对方的**公钥提供，不需要我方也各不相同。
  *
- * 该密钥缓存在内存里（每次打开页面重新生成）。
- * 这是刻意的：它不做持久化，所以刷新页面等于换了一把新锁，
- * 由密钥交换协议负责把新公钥同步给对方（见 handleKeyExchange）。
+ * 这把身份密钥现在**持久化**在本机保险库里（IndexedDB，随应用数据加密存放）。
+ * 以前它只在内存里，每次打开页面都重新生成 —— 对自己人（在线会话）没问题，
+ * 密钥交换协议会把新公钥同步过去；但对**离线消息**是灾难：
+ * 对方在你下线时发来的消息，是用「你上一把公钥」加密后暂存在服务端的，
+ * 你重新登录时手里已经换了一把新锁，这条消息**永远解不开** ——
+ * 用户看到的就是登录后收到一堆「加密消息。当前设备无法解密」。
+ * 持久化之后，同一台设备的身份不变，离线暂存的密文回来就能解开。
+ * 「清除本机数据」会连保险库一起删掉，届时身份随之作废（对端会自动重新协商）。
  */
 let ecdhIdentity = null;           // { priv, pubRaw } —— 本机唯一身份密钥
 let ecdhIdentityPromise = null;    // 防止并发调用时生成出两把
@@ -1573,9 +1643,23 @@ async function ensureMyKeys() {
   if (ecdhIdentityPromise) return ecdhIdentityPromise;
   if (!hasWebCrypto()) throw new Error(cryptoUnavailableMessage());
   ecdhIdentityPromise = (async () => {
+    /* 先看保险库里有没有上一轮的身份 —— 有就沿用，这才是离线消息能解开的前提 */
+    try {
+      const stored = await readVaultMeta("ecdh-identity");
+      if (stored && stored.priv instanceof CryptoKey && typeof stored.pubRaw === "string" && stored.pubRaw) {
+        ecdhIdentity = { priv: stored.priv, pubRaw: stored.pubRaw };
+        return ecdhIdentity;
+      }
+    } catch { /* 保险库不可用时退回「本次会话现生成」的旧行为 */ }
+
+    /* CryptoKey 可以经结构化克隆直接入库（extractable 与否不影响存取），
+       会话密钥 session-key 就是这么存的 —— 这里沿用同一路径。 */
     const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey"]);
-    const pubRaw = await crypto.subtle.exportKey("raw", pair.publicKey);
-    ecdhIdentity = { priv: pair.privateKey, pubRaw: b64encode(pubRaw) };
+    const pubRaw = b64encode(await crypto.subtle.exportKey("raw", pair.publicKey));
+    ecdhIdentity = { priv: pair.privateKey, pubRaw };
+    try {
+      await writeVaultMeta("ecdh-identity", ecdhIdentity);
+    } catch { /* 存不进去就退回旧行为：刷新换锁，靠密钥交换自愈 */ }
     return ecdhIdentity;
   })();
   try {
@@ -1671,17 +1755,28 @@ function requestPeerKey(serverId) {
     })
     .catch(() => {});
 }
-async function sendEncryptedTo(serverId, text, id) {
-  relay.sendMessage(serverId, await encryptFor(serverId, text), id);
+/**
+ * 发送加密正文。带 quote 时打包成 JSON 信封再加密：
+ *   { __habitat: "msg", t: 正文, q: 引用摘要 }
+ * `__habitat` 标记是给解包用的 —— 用户真的发一条形如 JSON 的文本时，
+ * 没有这个标记就走原文显示，不会被误拆（见 onMessage 的解包处）。
+ * 不带 quote 时保持纯文本，载荷最小化。
+ */
+async function sendEncryptedTo(serverId, text, id, quote) {
+  const plain = quote
+    ? JSON.stringify({ __habitat: "msg", t: text, q: quote })
+    : text;
+  relay.sendMessage(serverId, await encryptFor(serverId, plain), id);
 }
 /**
  * 发送远程消息：无对方公钥时先发起密钥交换，消息进入待发队列。
  * @param {string} [id] 发送端本地 id，一路带到服务端 —— 已读回执靠它对号。
+ * @param {object} [quote] 引用摘要，随正文一起加密送达对端。
  */
-async function sendRemoteText(serverId, text, id) {
+async function sendRemoteText(serverId, text, id, quote) {
   if (!ecdhSecrets.has(serverId)) {
     const queue = pendingOutbound.get(serverId) || [];
-    queue.push({ text, id });
+    queue.push({ text, id, quote });
     pendingOutbound.set(serverId, queue);
     const my = await ensureMyKeys();
     /* 清掉去重标记再发，保证这次「求密钥」不会被历史记录挡住 */
@@ -1689,7 +1784,7 @@ async function sendRemoteText(serverId, text, id) {
     relay.sendSignal("key-exchange", serverId, { publicKey: my.pubRaw, needKey: true });
     return false;
   }
-  await sendEncryptedTo(serverId, text, id);
+  await sendEncryptedTo(serverId, text, id, quote);
   return true;
 }
 /**
@@ -1754,7 +1849,7 @@ async function flushPendingOutbound(serverId) {
     /* 兼容旧格式：早期队列里存的是纯字符串 */
     const item = typeof raw === "string" ? { text: raw } : raw;
     try {
-      await sendEncryptedTo(serverId, item.text, item.id);
+      await sendEncryptedTo(serverId, item.text, item.id, item.quote);
     } catch { /* 单条失败不影响其余 */ }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -1768,10 +1863,14 @@ async function flushPendingOutbound(serverId) {
  * 于是同一条消息在两端有两个不同的 id，回执回来时根本对不上号。
  * 现在把发送方的 id 一并存下来，回执时才指得回去。
  */
-async function appendIncoming(key, text, remoteId) {
+async function appendIncoming(key, text, remoteId, quote) {
   if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };
   const conversation = conversations[key];
-  conversation.messages.push({ id: newMessageId(), remoteId: remoteId || undefined, from: "them", text, time: nowTime(), status: "已送达" });
+  const entry = { id: newMessageId(), remoteId: remoteId || undefined, from: "them", text, time: nowTime(), status: "已送达" };
+  /* 引用摘要是发送那一刻随载荷一起加密过来的快照（不是本地重算），
+     两端显示的引用块因此一致；对端撤回原消息不影响这份快照。 */
+  if (quote) entry.quote = quote;
+  conversation.messages.push(entry);
   const friend = friends.find((f) => f.id === key);
   if (key === activeId) {
     renderMessages();
@@ -2428,8 +2527,7 @@ document.addEventListener("click", (event) => {
       applyTheme();
       showToast(on ? "深色模式已开启" : "深色模式已关闭");
     } else if (act === "logout") {
-      localStorage.removeItem("habitat_token");
-      location.reload();
+      doLogout();
     }
     return;
   }
@@ -2987,9 +3085,6 @@ const initAfterAuth = async () => {
     if (target) selectFriend(target.id);
   }
 
-  /* ── 连接中继（与好友列表并行） ── */
-  connectRelay();
-
   renderFriends();
   renderMessages();
   renderInfo();
@@ -3007,19 +3102,21 @@ const initAfterAuth = async () => {
  * 建立中继连接并注册所有信令回调。
  *
  * 为什么单独成函数：它必须能在「好友列表拉取完成」之前就开始跑。
- * 旧写法把 connect 放在 await /api/users 之后，于是 HTTP 往返与
- * WS 握手被串成两段串行等待，手机端每次刷新都要多付一次握手时间。
- *
- * 但回调内部需要 friends 才能把 serverId 映射成会话键，
- * 所以这里自己 await 一次 friendsReady —— 并发在这里收口，
- * 而不是让调用方去等。
+ * 旧写法一进来先 `await friendsReady`，于是「HTTP 拉好友」和
+ * 「换票据 + WS 握手」被串成两段串行等待 —— 指示灯在「连接中…」
+ * 要多卡一整个往返。现在连接**立刻**发起，谁需要好友列表谁自己
+ * `await friendsReady`（只有把 serverId 映射成本地会话键的回调需要）。
  */
 async function connectRelay() {
   if (!currentUser || !getToken()) return;
-  await friendsReady;
+  /* 防重复建连：initAfterAuth 的旧版本会调两次 connectRelay，
+     造成两条 WebSocket 并存（一条泄漏、presence 双份广播）。 */
+  if (relay) return;
   try {
     relay = new RelayClient(window.__habitatWsUrl);
-    relay.onHello((data) => {
+    relay.onHello(async (data) => {
+      /* 连接已不再等好友列表；列表已就绪就同步走，没就绪才等它 */
+      if (!friends.length) await friendsReady;
       currentUser = data.user;
       /* 新的一轮连接：回执去重集合必须清空，否则重连后
          我们再也不会回执对方公钥，密钥换不齐会导致消息发不出去。
@@ -3078,6 +3175,8 @@ async function connectRelay() {
       text.textContent = "重新连接中…";
     });
     relay.onMessage(async (msg) => {
+      /* 消息可能先于好友列表到达（连接不再等它）——列表没就绪才等 */
+      if (!friends.length) await friendsReady;
       const friend = friends.find((f) => f.serverId === msg.from);
       const key = friend ? friend.id : msg.from;
       /* 这里**不能**因为「会话还不存在」就 return 丢弃消息。
@@ -3085,8 +3184,18 @@ async function connectRelay() {
          丢掉的话表现为「对方在线、也发了消息，但我这边什么都不显示」。
          appendIncoming 内部会负责建档，交给它处理即可。 */
       let text;
+      let quote;
       try {
         text = await decryptFrom(msg.from, msg.payload || {});
+        /* 解包引用信封：带引用的消息是 { __habitat: "msg", t: 正文, q: 引用 }。
+           没有标记（旧版消息 / 用户手打的 JSON 文本）就原样显示。 */
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && parsed.__habitat === "msg" && typeof parsed.t === "string") {
+            text = parsed.t;
+            if (parsed.q && typeof parsed.q === "object") quote = parsed.q;
+          }
+        } catch { /* 纯文本，不是信封 */ }
         window.__decryptFail = 0;
       } catch (error) {
         /* 解密失败已经由 decryptFrom 内部丢弃坏密钥并发起了重新交换，
@@ -3099,8 +3208,9 @@ async function connectRelay() {
           showToast("有一条消息解密失败，已自动重新协商密钥，请对方再发一次");
         }
       }
-      /* 把发送方的消息 id 传下去 —— 已读回执要靠它把两端对上号 */
-      await appendIncoming(key, text, msg.id);
+      /* 把发送方的消息 id 传下去 —— 已读回执要靠它把两端对上号；
+         引用摘要一起传，落库后才会渲染出引用块 */
+      await appendIncoming(key, text, msg.id, quote);
     });
     relay.onKeyExchange((envelope) => {
       window.__kxLog = window.__kxLog || [];
@@ -3116,16 +3226,22 @@ async function connectRelay() {
        只按 message.id 匹配 —— 对方撤回的是**它发的那条**，
        所以这条消息在本机一定是 from:"them"，不会误伤自己发的消息。
        找不到对应 id 就直接忽略（可能是本机已删除的历史消息）。 */
-    relay.onRecall((envelope) => {
+    relay.onRecall(async (envelope) => {
       const id = envelope.payload?.id;
       if (!id) return;
+      /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
+      if (!friends.length) await friendsReady;
       const friend = friends.find((f) => f.serverId === envelope.from);
       const key = friend ? friend.id : envelope.from;
       const conv = conversations[key];
       if (!conv) return;
-      const message = conv.messages.find((m) => m.id === id);
+      /* 回执带的 id 是**发送端**生成的：那条消息在本机的记录里，
+         id 是本机另生成的（from:"them"），发送端 id 存在 remoteId 上。
+         以前只按 m.id 找 —— 永远找不到，于是撤回只在发送方一侧生效。
+         两个都试，兼容历史记录。 */
+      const message = conv.messages.find((m) => m.id === id || m.remoteId === id);
       if (!message || message.recalled) return;
-      const isLastMessage = conv.messages[conv.messages.length - 1]?.id === id;
+      const isLastMessage = conv.messages[conv.messages.length - 1] === message;
       message.recalled = true;
       delete message.text;
       delete message.quote;
@@ -3138,7 +3254,9 @@ async function connectRelay() {
       renderFriends(searchQuery);
       persistConversations();
     });
-    relay.onPresence((userId, online, status) => {
+    relay.onPresence(async (userId, online, status) => {
+      /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
+      if (!friends.length) await friendsReady;
       const f = friends.find((x) => x.serverId === userId);
       if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }
       renderFriends(searchQuery);
@@ -3168,7 +3286,9 @@ async function connectRelay() {
     });
     /* 对方切换了自选状态（在线 / 离开 / 隐身）——立刻刷新，不用等下次 presence。
        presence 只在上下线时发一次，光靠它的话「离开」要等对方重连才看得到。 */
-    relay.onStatus((userId, status) => {
+    relay.onStatus(async (userId, status) => {
+      /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
+      if (!friends.length) await friendsReady;
       const f = friends.find((x) => x.serverId === userId);
       if (!f) return;
       f.status = status;
@@ -3180,7 +3300,9 @@ async function connectRelay() {
     });
     /* 已读回执：对方看了我发的哪几条，把对应消息标成已读。
        只匹配 from:"me" 的消息 —— 回执里带的 id 是**我这边**生成的 id。 */
-    relay.onRead((envelope) => {
+    relay.onRead(async (envelope) => {
+      /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
+      if (!friends.length) await friendsReady;
       const ids = new Set(envelope.payload?.ids || []);
       if (!ids.size) return;
       const friend = friends.find((x) => x.serverId === envelope.from);
@@ -3212,7 +3334,9 @@ async function connectRelay() {
         return;
       }
     });
-    relay.onTyping((fromId) => {
+    relay.onTyping(async (fromId) => {
+      /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
+      if (!friends.length) await friendsReady;
       /* fromId 是对方的 **serverId**，activeId 是本地会话 key（username）——
          这两个不是一回事，直接比就永远不相等，于是「对方正在输入」永远不显示。
          onRead / onRecall 都做了这层映射，这里漏了。 */
@@ -3224,7 +3348,9 @@ async function connectRelay() {
         _typingTimer = setTimeout(() => $("#typing-indicator").classList.remove("is-visible"), 2000);
       }
     });
-    relay.onCallOffer((envelope) => {
+    relay.onCallOffer(async (envelope) => {
+      /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
+      if (!friends.length) await friendsReady;
       if (callSession) {
         relay.sendSignal("call-end", envelope.from, { reason: "busy" });
         return;
@@ -3304,9 +3430,12 @@ async function connectRelay() {
     });
     /* 连接建立/断开都刷新指示灯，让「到底连上没有」始终可见 */
     relay.onOpen(() => updateMyPresence());
-    updateMyPresence();
     try {
-      await relay.connect(getToken());
+      /* connect() 内部会先把「连接中」标记挂上，这里立即刷一次指示灯，
+         让换票据 + 握手期间显示「连接中…」而不是误读成「未连接」。 */
+      const connecting = relay.connect(getToken());
+      updateMyPresence();
+      await connecting;
       updateMyPresence();
     } catch (e) {
       updateMyPresence();

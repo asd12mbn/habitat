@@ -83,6 +83,7 @@ class RelayClient {
     this.pingInterval = null;
     this.manuallyClosed = false;
     this.lastError = null;
+    this._connecting = false;
 
     this._handlers = {
       open: [], close: [], hello: [], message: [], presence: [], typing: [],
@@ -103,7 +104,18 @@ class RelayClient {
 
   _emit(event, ...args) {
     for (const fn of this._handlers[event] || []) {
-      try { fn(...args); } catch (error) { console.warn("[relay] 回调异常", error); }
+      try {
+        const result = fn(...args);
+        /* 处理器可以是 async：同步 throw 被上面的 catch 接住，
+           但**异步阶段**的拒绝会变成未处理的 rejection ——
+           Node 下直接把进程打死，浏览器里也是一条没人看见的红字。
+           必须把返回的 promise 也挂上兜底，并保持与同步异常同样的可见性。 */
+        if (result && typeof result.catch === "function") {
+          result.catch((error) => console.warn("[relay] 回调异常", error));
+        }
+      } catch (error) {
+        console.warn("[relay] 回调异常", error);
+      }
     }
   }
 
@@ -170,6 +182,7 @@ class RelayClient {
 
     this.token = token;
     this.manuallyClosed = false;
+    this._connecting = true;
 
     return this._fetchCredential(token).then((cred) => new Promise((resolve, reject) => {
       const url = `${this.wsUrl}?${cred.key}=${encodeURIComponent(cred.value)}`;
@@ -178,6 +191,7 @@ class RelayClient {
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
+        this._connecting = false;
         reject(new Error("连接超时，请检查服务器地址与网络"));
       }, 12000);
 
@@ -186,11 +200,13 @@ class RelayClient {
       } catch (error) {
         clearTimeout(timer);
         settled = true;
+        this._connecting = false;
         reject(new Error(`无法建立连接：${error.message}`));
         return;
       }
 
       this.ws.onopen = () => {
+        this._connecting = false;
         this.reconnectDelay = 1500; // 连接成功后重置退避
         this._startPing();
         this._emit("open");
@@ -220,6 +236,7 @@ class RelayClient {
 
       this.ws.onclose = ({ code, reason }) => {
         this._stopPing();
+        this._connecting = false;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -233,8 +250,14 @@ class RelayClient {
     }));
   }
 
+  /** 换票据 / 握手进行中（给指示灯的「连接中…」中间态用） */
+  isConnecting() {
+    return this._connecting || (!!this.ws && this.ws.readyState === 0 && !this.manuallyClosed);
+  }
+
   disconnect() {
     this.manuallyClosed = true;
+    this._connecting = false;
     this._clearReconnect();
     this._stopPing();
     /* 3 = CLOSED，同样用字面量避免依赖全局构造器 */

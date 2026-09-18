@@ -328,8 +328,8 @@ function staticSection() {
   section("4. 首次进入：必须主动连接，不依赖用户刷新");
 
   check(
-    "initAfterAuth 中会创建 RelayClient 并 connect",
-    /new\s+RelayClient\(/.test(APP_CODE) && /await\s+relay\.connect\(/.test(APP_CODE),
+    "connectRelay 中会创建 RelayClient 并发起连接（await 等待结果）",
+    /new\s+RelayClient\(/.test(APP_CODE) && /relay\.connect\(/.test(APP_CODE) && /await\s+connecting\s*;/.test(APP_CODE),
     "初始化里看不到连接动作",
   );
   check(

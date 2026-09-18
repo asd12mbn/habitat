@@ -105,11 +105,11 @@ check("hello 里用服务端状态表而不是一律按在线显示",
 check("重连后补发自己的状态（刷新不会从「离开」变回「在线」）",
   /重连后服务端的记录已重置为默认[\s\S]{0,160}?reportSelfStatus\(\);/.test(app), "");
 check("presence 回调接收并使用第三个参数 status",
-  /onPresence\(\(userId, online, status\)/.test(app) && /status \|\| ["']online["']/.test(app), "");
+  /onPresence\(async \(userId, online, status\)/.test(app) && /status \|\| ["']online["']/.test(app), "");
 check("注册了 onStatus 处理器",
-  /relay\.onStatus\(\(userId, status\)/.test(app), "");
+  /relay\.onStatus\(async \(userId, status\)/.test(app), "");
 check("onStatus 会刷新好友列表与会话头部",
-  /relay\.onStatus\(\(userId, status\)[\s\S]{0,400}?renderFriends\(searchQuery\);[\s\S]{0,60}?renderInfo\(\);/.test(app), "");
+  /relay\.onStatus\(async \(userId, status\)[\s\S]{0,500}?renderFriends\(searchQuery\);[\s\S]{0,60}?renderInfo\(\);/.test(app), "");
 check("「在线状态可见」关掉时按隐身上报",
   /getPref\(["']showOnline["']\) === false \? ["']invisible["']/.test(app), "");
 check("切换「在线状态可见」会立刻上报",

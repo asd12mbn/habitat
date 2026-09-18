@@ -124,7 +124,18 @@ check("进入界面之前会 await vaultReady（保证历史消息可读）",
 check("connectRelay 单独成函数", /async function connectRelay\(\)/.test(appSource));
 /* 好友列表与 WS 握手互不依赖，串起来就多付一次握手时间 */
 check("中继连接与好友列表并行发起", /friendsReady = api\("\/api\/users"[\s\S]{0,600}connectRelay\(\);[\s\S]{0,80}await friendsReady;/.test(appSource));
-check("connectRelay 自己等待好友列表（回调需要 serverId 映射）", /async function connectRelay\(\)\s*\{[\s\S]{0,160}await friendsReady;/.test(appSource));
+/* 连接必须**先于**好友列表发起（2026-09 修「连接要等一整个 RTT」时反转的设计）。
+   需要 serverId → 会话键映射的回调自己兜底：列表没就绪才 await friendsReady，
+   就绪时同步走，零额外开销。若 connectRelay 一进来就 await friendsReady，
+   说明有人把串行等待改回来了。 */
+check("connectRelay 立即建连，不等好友列表", (() => {
+  const start = appSource.indexOf("async function connectRelay()");
+  if (start === -1) return false;
+  const body = appSource.slice(start, appSource.indexOf("relay = new RelayClient", start));
+  return body !== "" && !/await friendsReady/.test(body);
+})());
+check("需要好友映射的回调有「未就绪才等待」的兜底",
+  /if \(!friends\.length\) await friendsReady;/.test(appSource));
 check("friendsReady 是共享 Promise 而非局部变量", /let friendsReady = Promise\.resolve\(\)/.test(appSource));
 
 console.log("\n5. 阻塞渲染的资源");

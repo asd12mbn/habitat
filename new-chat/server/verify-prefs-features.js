@@ -82,7 +82,7 @@ check("已读回执：收到新消息且正看着这个会话时发",
 check("后台时不回执（没看就不能说已读）",
   /!document\.hidden\) sendReadReceipts\(key\)/.test(app), "");
 
-check("客户端注册了 onRead 处理器", /relay\.onRead\(\(envelope\)/.test(app), "");
+check("客户端注册了 onRead 处理器", /relay\.onRead\(async \(envelope\)/.test(app), "");
 check("客户端监听送达回执（否则状态永远停在「已发送」）",
   /relay\.onAck\(\(envelope\)[\s\S]{0,600}?hit\.status = "已送达"/.test(app), "");
 
@@ -119,11 +119,11 @@ check("自带 id 要过白名单校验（长度 + 字符集）",
 check("relay-client 的 sendMessage 带 id",
   /sendMessage\(to, payload, id\) \{ return this\._send\(\{ type: "message", to, payload, id \}\); \}/.test(relayClient), "");
 check("发送路径把本地 id 一路带下去",
-  /sendEncryptedTo\(serverId, text, id\)/.test(app) &&
-  /relay\.sendMessage\(serverId, await encryptFor\(serverId, text\), id\)/.test(app), "");
+  /sendEncryptedTo\(serverId, text, id, quote\)/.test(app) &&
+  /relay\.sendMessage\(serverId, await encryptFor\(serverId, plain\), id\)/.test(app), "");
 check("待发队列记住 id（密钥就绪后补发也不丢号）",
-  /queue\.push\(\{ text, id \}\)/.test(app) &&
-  /sendEncryptedTo\(serverId, item\.text, item\.id\)/.test(app), "");
+  /queue\.push\(\{ text, id, quote \}\)/.test(app) &&
+  /sendEncryptedTo\(serverId, item\.text, item\.id, item\.quote\)/.test(app), "");
 check("收到的消息记下对方的 id（remoteId）",
   /remoteId: remoteId \|\| undefined/.test(app), "");
 check("回执只回带 remoteId 的对方消息",
