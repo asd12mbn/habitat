@@ -281,6 +281,37 @@ const SCRIPTS = discoverScripts();
     new RegExp(`\\|\\|\\s*${target.port}\\b`).test(firewallSrc),
     `期望兜底 ${target.port}`);
 
+  /* ── 6b. README 里的套件数 ──
+     这个数改一次就容易错一次（加 test:fresh 时就写错过），而错的地方
+     恰恰是别人读 README 判断规模时最依赖的数字。让它自己核对：
+     test:all 里到底串了几个套件，README 就得写几。 */
+  console.log("\n6b. README 与 test:all 的套件数一致");
+  const scripts = JSON.parse(read("package.json")).scripts || {};
+  const chained = (scripts["test:all"] || "").split("&&").length;
+  const readmeSrc = read("README.md");
+  /* 括号可能是全角也可能是半角，别只认一种 —— 第一版只认全角，
+     README 里换了个括号就报「没找到」，而数其实写对了。 */
+  const claimed = (readmeSrc.match(/一次跑完所有套件[（(]\s*\d+\s*项\s*\/\s*(\d+)\s*个套件[）)]/) || [])[1];
+  check("README 写了套件数", !!claimed, claimed ? `${claimed} 个` : "没找到「N 个套件」");
+  check(`README 的套件数(${claimed}) 与 test:all 实际(${chained}) 一致`,
+    String(chained) === String(claimed), `实际 ${chained}`);
+
+  /* 反过来也要守：新增了套件却没串进 test:all，它永远跑不到。
+     但有两个**故意不串**的：defects 要跑 8 分钟且只是个自检，coverage 是
+     找缺口的工具而非门禁。所以维护一张豁免表，而不是放水成「最多允许一个」。 */
+  const NOT_IN_ALL = new Set([
+    "verify-test-infra.js",           // 它就是 test:all 的第一棒，自己串自己没意义
+    "verify-event-ui-defects.js",     // 跑 8 分钟，且只是 eventui 的反向自检
+    "verify-event-ui-coverage.js",    // 找缺口的工具，不是门禁
+  ]);
+  const allSuiteFiles = fs
+    .readdirSync(__dirname)
+    .filter((f) => /^verify-.*\.js$/.test(f))
+    .filter((f) => !NOT_IN_ALL.has(f));
+  const orphan = allSuiteFiles.filter((f) => !(scripts["test:all"] || "").includes(f));
+  check("每个 verify-*.js 都串进了 test:all（豁免的另列）", orphan.length === 0,
+    orphan.length ? `未串入: ${orphan.join(", ")}` : `豁免 ${NOT_IN_ALL.size} 个`);
+
   /* ── 7. 数据库保持干净 ── */
   console.log("\n7. 数据库无测试残留");
   try {
