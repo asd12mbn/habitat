@@ -1,0 +1,64 @@
+# ─────────────────────────────────────────────────────────────
+# 栖息地 · systemd 服务单元（pm2 的替代方案）
+#
+# 什么时候用它而不是 pm2：
+#   · 不想装全局 npm 包（pm2 需要 npm install -g）
+#   · 想用系统自带的服务管理（systemctl status / journalctl）
+#   · 机器上已经有别的服务跑在 systemd 下，想统一
+#
+# 安装：
+#   sudo cp config/habitat-relay.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now habitat-relay
+#   sudo systemctl status habitat-relay
+#
+# ⚠️ 与 pm2 **不要同时启用** —— 两个进程抢同一个端口，
+#    后启动的那个会 EADDRINUSE 退出。
+# ─────────────────────────────────────────────────────────────
+
+[Unit]
+Description=栖息地 · 私密通讯中转服务
+Documentation=file:///opt/habitat-relay/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# 部署脚本把代码放在这里；.env 由应用自己读取
+WorkingDirectory=/opt/habitat-relay
+ExecStart=/usr/bin/node server.js
+
+# 环境变量：只放「必须由外部注入」的。
+# PORT 必须与 .env、nginx.conf 一致（三处一致，见 deploy/README.md）。
+# 其余配置（TOKEN_SECRET / ICE / TURN …）一律放 .env，避免两处维护。
+Environment=NODE_ENV=production
+Environment=HOST=0.0.0.0
+Environment=PORT=3101
+Environment=TRUST_PROXY=1
+
+# 崩溃自动拉起
+Restart=always
+RestartSec=3
+
+# 优雅退出：应用收到 SIGTERM 后会关闭 WS 连接并落盘 SQLite
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# 日志进 journald：journalctl -u habitat-relay -f
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=habitat-relay
+
+# ── 安全加固 ──
+# 应用只需要读写自己的目录，不需要更多权限。
+# 注意 ProtectSystem=full 会让 /usr /boot /etc 只读，但 /opt 仍可写 ——
+# 所以代码和数据库放 /opt/habitat-relay 不受影响。
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/habitat-relay
+
+[Install]
+WantedBy=multi-user.target

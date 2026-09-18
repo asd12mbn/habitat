@@ -66,7 +66,7 @@ server {
     # 必须放在通用 location 之前，且带 Upgrade 头，
     # 否则 nginx 会把长连接当普通 HTTP 请求，几秒后就断开。
     location /relay {
-        proxy_pass         http://127.0.0.1:3000;
+        proxy_pass         http://127.0.0.1:3101;
         proxy_http_version 1.1;
         proxy_set_header   Upgrade $http_upgrade;
         proxy_set_header   Connection "upgrade";
@@ -83,7 +83,7 @@ server {
 
     # ── API 与静态资源 ──
     location / {
-        proxy_pass         http://127.0.0.1:3000;
+        proxy_pass         http://127.0.0.1:3101;
         proxy_http_version 1.1;
         proxy_set_header   Host $host;
         proxy_set_header   X-Real-IP $remote_addr;
