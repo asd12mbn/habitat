@@ -86,7 +86,7 @@ if [[ ! -f "$APP_DIR/.env" ]]; then
     cat > "$APP_DIR/.env" <<EOF
 NODE_ENV=production
 HOST=0.0.0.0
-PORT=3101
+PORT=3000
 TRUST_PROXY=1
 # 留空则由请求 Host 自动推导；仅在用了 CDN 或端口映射时手动填写
 PUBLIC_URL=
@@ -117,7 +117,7 @@ pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || warn "开机自启配�
 
 # ── 6. 冒烟验证 ──────────────────────────────────────────────
 sleep 2
-if curl -fsS "http://127.0.0.1:3101/healthz" >/dev/null 2>&1; then
+if curl -fsS "http://127.0.0.1:3000/healthz" >/dev/null 2>&1; then
     info "健康检查通过"
 else
     fail "健康检查失败，请查看：pm2 logs $APP_NAME"
@@ -132,7 +132,7 @@ cat <<EOF
 ════════════════════════════════════════════
   部署完成
 ════════════════════════════════════════════
-  直连试运行 : http://$PUBLIC_IP:3101
+  直连试运行 : http://$PUBLIC_IP:3000
   查看日志   : pm2 logs $APP_NAME
   重启服务   : pm2 restart $APP_NAME
   配置目录   : $APP_DIR/.env
@@ -143,7 +143,7 @@ cat <<EOF
     2. 域名解析到 $PUBLIC_IP
     3. 安装 nginx 并套用 nginx.conf.example（必须带 WebSocket 升级头）
     4. 用 certbot 申请证书，否则浏览器会拦截麦克风 / 摄像头
-    5. 套上 nginx 后，把安全组里的 3101 端口关掉
+    5. 套上 nginx 后，把安全组里的 3000 端口关掉
 
   ⚠ 跨运营商通话若只有 STUN 可能连不通，请按 .env.example 配置 TURN。
 ════════════════════════════════════════════

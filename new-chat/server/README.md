@@ -209,7 +209,7 @@ new-chat/server/
 | 22   | SSH             | 必须                 |
 | 80   | HTTP（证书校验 + 跳转） | 必须                 |
 | 443  | HTTPS / WSS     | 必须                 |
-| 3101 | 直连试运行           | 仅调试期，套上 nginx 后请关闭 |
+| 3000 | 直连试运行           | 仅调试期，套上 nginx 后请关闭 |
 
 ### 2. 上传代码
 
@@ -231,7 +231,7 @@ sudo bash deploy.sh
 
 脚本是**幂等**的，重复执行只会更新代码并重载服务，不会重复安装或覆盖你的 `.env`。
 
-部署完成后可直接访问 `http://<公网IP>:3101` 验证。
+部署完成后可直接访问 `http://<公网IP>:3000` 验证。
 
 ### 4. 配置域名与 HTTPS（强烈建议）
 
@@ -256,7 +256,7 @@ sudo certbot --nginx -d 你的域名
 
 完成后访问 `https://你的域名`。前端会自动推导 `wss://` 地址，无需修改任何配置。
 
-最后回到阿里云控制台，**删除 3101 端口的安全组规则**，只保留 80 / 443。
+最后回到阿里云控制台，**删除 3000 端口的安全组规则**，只保留 80 / 443。
 
 ### 5. 日常运维
 
@@ -284,7 +284,7 @@ sqlite3 /opt/habitat-relay/data/habitat.db ".backup '/root/backup/habitat-$(date
 | 变量                                                | 默认                 | 说明                                                                                           |
 | ------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------- |
 | `NODE_ENV`                                        | `development`      | `production` 时强制校验 `TOKEN_SECRET` 强度                                                         |
-| `PORT`                                            | `3000`（仅兜底）        | 监听端口。**本项目统一用 `3101`**（`.env` / pm2 / nginx 三处必须一致，见「端口」一节）                          |
+| `PORT`                                            | `3000`             | 监听端口                                                                                         |
 | `HOST`                                            | `0.0.0.0`          | 监听地址                                                                                         |
 | `TOKEN_SECRET`                                    | —                  | **生产必改**。生成：`node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
 | `PUBLIC_URL`                                      | 空                  | 留空 = 按请求 Host 自动推导（推荐）。用了 CDN / 端口映射时才手动填                                                    |
@@ -391,7 +391,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（802 项 / 23 个套件）
+# 另开一个终端：一次跑完所有套件（763 项 / 22 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -401,9 +401,8 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | ----------------------- | ----------------------------------------- | -- |
 | `npm run test:actions`  | 消息操作（引用 / 撤回 / 转发 / 保存图片的接线与行为）           | 79 |
 | `npm test`              | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全 / ICE 组装） | 55 |
-| `npm run test:infra`    | 测试基础设施自检（端口口径 / 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 67 |
+| `npm run test:infra`    | 测试基础设施自检（端口口径 / 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 65 |
 | `npm run test:fresh`    | 运行中的服务跑的是不是当前代码（服务自报启动时刻 vs 源码 mtime） | 4 |
-| `npm run test:deploy`   | 部署包各部分是否自相矛盾（端口三处一致 / schema 与 store.js 一致 / 脚本不指向包外文件 / nginx 升级头 / 脚本语法 / 包里无密钥） | 36 |
 | `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 35 |
 | `npm run test:file`     | 附件传输与通话计时器                                | 29 |
 | `npm run test:crypto`   | 端到端加密实证（线路上无明文 / 第三方解不开）        | 17 |
@@ -781,34 +780,6 @@ presence 不改好友状态 / 接通了不撤 45 秒计时器 / 收到消息不�
 
 ## 常见故障排查
 
-**nginx 报 502，但服务明明是好的**
-
-`3101` 这个数字出现在**三个地方**，必须完全一致：
-
-| 位置 | 作用 |
-| -- | -- |
-| `.env` 的 `PORT` | 应用监听哪个端口 |
-| `ecosystem.config.js` 的 `PORT` | pm2 注入的环境变量 |
-| `nginx.conf` 的 `proxy_pass` | nginx 把请求转给谁 |
-
-有一个反直觉的点：**pm2 注入的环境变量优先级高于 `.env`**。因为应用加载 `.env`
-的规则是「只填充尚未设置的键」（这样生产环境用 pm2 / systemd / Docker 注入的值
-不会被仓库里那份开发用 `.env` 覆盖）。所以**只改 `.env` 里的 `PORT` 是无效的**，
-必须同步改 `ecosystem.config.js`。
-
-这个不一致真实发生过：早先 `deploy.sh` 写的是 3000、`nginx.conf.example` 反代 3000，
-而 `ecosystem.config.js` 注入的是 3101 —— 结果应用监听 3101，nginx 却去连 3000，
-部署完直接 502。而且不报任何错，很容易往「服务没起来」的方向查。
-
-不用靠人眼核对：
-
-```bash
-npm run test:deploy
-```
-
-它会把 `.env.example` / `ecosystem.config.js` / `nginx.conf` / `deploy.sh` /
-systemd 单元里的端口全读出来比对，不一致就指名道姓。
-
 **改了服务端代码，行为却一点没变**
 
 `server.js` 和 `src/*.js` 是**进程启动时加载**的，改完不重启，服务会一直跑旧代码，
@@ -834,7 +805,7 @@ HABITAT_ALLOW_STALE_SERVER=1 npm run test:all
 ```
 
 **服务起不来，日志报 `EADDRINUSE`**  
-端口被占用。`lsof -i:3101` 找到进程，或换 `PORT=3111`。
+端口被占用。`lsof -i:3000` 找到进程，或换 `PORT=3011`。
 
 **手机能打开页面但消息发不出去**  
 检查 WebSocket 是否被拦。浏览器 → F12 → Network → WS，  
@@ -1004,7 +975,7 @@ npm run gen:cert     # 生成含局域网 IP 的自签证书
 - [ ] `TOKEN_SECRET` 已改为随机值，且未提交进版本库
 - [ ] `.env` 与 `data/` 已在 `.gitignore` 中（本仓库已配置）
 - [ ] 已配置 HTTPS，且访问时无证书警告
-- [ ] 阿里云安全组已关闭 3101 端口，只留 80 / 443
+- [ ] 阿里云安全组已关闭 3000 端口，只留 80 / 443
 - [ ] `TRUST_PROXY` 设置为实际代理层数（不是 `true`）
 - [ ] 数据库有定期备份
 - [ ] 若不需要开放注册，已设 `ALLOW_REGISTER=false`
