@@ -72,8 +72,13 @@ new-chat/server/
 │  ├─ app.js              主逻辑（含三态响应式页面栈）
 │  ├─ styles.css
 │  └─ relay-client.js     WebSocket 客户端（同源自动发现地址）
-├─ test-relay.js          服务端端到端测试（46 项）
+├─ test-relay.js          服务端端到端测试（48 项，跑完自动清理测试账号）
 ├─ verify-frontend.js     前端运行时校验（jsdom，11 项）
+├─ verify-layout.js       三态响应式布局回归（6 个视口，33 项）
+├─ verify-login-flow.js   登录流程与过场动画校验（26 项）
+├─ verify-info-toggle.js  详情面板开关行为校验（12 项）
+├─ verify-lan.js          局域网连通性校验（10 项）
+├─ cleanup-test-users.js  清理库里残留的测试账号
 ├─ ecosystem.config.js    pm2 配置
 ├─ deploy.sh              阿里云一键部署
 └─ nginx.conf.example     nginx 反代模板（含 WebSocket 升级头）
@@ -265,24 +270,29 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：跑服务端端到端测试（48 项）
-BASE=http://127.0.0.1:3011 node test-relay.js
-
-# 前端运行时校验（jsdom，11 项）
-node verify-frontend.js
-
-# 双客户端互通演示：把「两人聊天 + 拨号」的完整链路逐步打印出来
-BASE=http://127.0.0.1:3011 node demo-chat.js
+# 另开一个终端：一次跑完所有套件（140 项）
+BASE=http://127.0.0.1:3011 npm run test:all
 ```
+
+也可以单独跑：
+
+| 命令 | 覆盖内容 | 项数 |
+|------|----------|------|
+| `npm test` | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全） | 48 |
+| `npm run test:layout` | 三态响应式布局（6 个视口下的栅格与抽屉定位） | 33 |
+| `npm run test:login` | 登录流程、过场动画、连接指示灯 | 26 |
+| `npm run test:frontend` | 前端运行时（jsdom 真跑，捕获 TDZ 等错误） | 11 |
+| `npm run test:lan` | 局域网连通性（presence 广播 / 实时投递） | 10 |
+| `npm run demo` | 双客户端互通演示（逐步打印原始报文） | — |
 
 `demo-chat.js` 适合肉眼确认链路是否正常 —— 它会依次演示注册登录、
 建立长连接、加密消息投递、打字状态、公钥交换、**拨号通话（含"发完消息立刻拨号"这个
 历史回归场景）**、ICE 候选交换、挂断、离线补投、心跳保活，并把每一步的原始报文
-打印出来。跑完还会给出两个现成账号，方便你直接开浏览器验证。
+打印出来。
 
-服务端测试覆盖：健康检查、注册登录鉴权、资料与改密、头像上传、WS 握手、
-密文透传、打字状态、密钥交换、**通话信令（含"发完消息立刻拨号"的回归项）**、
-心跳、离线补投、边界与安全、会话吊销。
+> **测试账号会自动清理。** `test-relay.js` 与 `demo-chat.js` 跑完会删掉自己创建的
+> 账号（仅在本机直连时生效），所以不会污染好友列表。若库里已经有历史残留，
+> 用 `npm run cleanup:users` 预览、加 `--apply` 执行删除。
 
 > 若测试输出 `⚠ 登录接口触发限流（429）`，是因为登录接口有防爆破限制
 > （10 分钟 40 次）。这是预期行为 —— 换个端口重启服务端再跑即可。
@@ -298,6 +308,37 @@ BASE=http://127.0.0.1:3011 node demo-chat.js
 检查 WebSocket 是否被拦。浏览器 → F12 → Network → WS，
 看 `/relay` 连接是否 101 Switching Protocols。
 若连接被 400 关闭，多半是 nginx 漏了 `Upgrade` / `Connection` 头（见 `nginx.conf.example`）。
+
+**同一局域网里双方都在线，却显示「当前离线」、消息发不出去**
+
+这是最容易踩的坑，按顺序排查：
+
+1. **服务端要绑到局域网网卡**，不能只绑 localhost：
+   ```bash
+   HOST=0.0.0.0 PORT=3000 node server.js
+   ```
+   用 `http://<本机局域网IP>:3000` 访问（不是 `localhost`），
+   两台设备访问的地址必须一致。
+
+2. **看左下角的连接指示灯**。主界面侧栏你的名字下面有一行小字：
+   - 「已连接」= 中继通了
+   - 「未连接」/「连接失败」= 中继没通，消息只会进离线队列
+
+3. **如果指示灯是红色**，用 `npm run test:lan` 直接验证链路：
+   ```bash
+   PORT=3000 node verify-lan.js
+   ```
+   它会检查 wsUrl 是否指向局域网地址、presence 广播是否到达、
+   消息能否实时投递，失败时给出具体原因。
+
+4. **检查防火墙**。Windows 首次启动会弹「是否允许 Node.js 通过防火墙」，
+   要点「允许」。已误点「取消」的话，去「Windows Defender 防火墙 →
+   允许应用通过防火墙」里把 Node.js 的专用网络勾上。
+
+5. **旧版残留的地址缓存**。早期版本会把 wsUrl 写进 localStorage 永久沿用，
+   从 `localhost` 换到局域网 IP 后会一直连旧地址。
+   当前版本已加同源校验，缓存与页面不同源时会自动丢弃。
+   若仍在旧版本上，手动清一次浏览器数据即可。
 
 **通话对方不响铃**
 1. 先确认 `/relay` 连接正常

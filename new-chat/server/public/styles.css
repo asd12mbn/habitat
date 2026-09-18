@@ -35,6 +35,48 @@ body { position: relative; }
 
 .app-loading { align-items: center; background: var(--bg); display: flex; flex-direction: column; gap: 16px; inset: 0; justify-content: center; position: fixed; z-index: 999; transition: opacity .35s ease; }
 .app-loading.is-hidden { opacity: 0; pointer-events: none; }
+
+/* =================== 登录过场动画 ===================
+   登录成功后盖住整屏做一句问候，随后整体散开露出主界面，
+   避免「认证页一消失、主界面硬切出来」的突兀感。 */
+.enter-transition {
+  align-items: center; background: var(--bg); display: flex; inset: 0;
+  justify-content: center; position: fixed; z-index: 400;
+  opacity: 0; transition: opacity .3s ease;
+}
+.enter-transition.is-active { opacity: 1; }
+/* 散开：整体上浮淡出，交给下面的 .is-done 触发 */
+.enter-transition.is-done { opacity: 0; transform: translateY(-14px); transition: opacity .4s ease, transform .4s cubic-bezier(.33, 1, .38, 1); }
+
+.enter-card { align-items: center; display: flex; flex-direction: column; gap: 12px; text-align: center; }
+.enter-avatar {
+  align-items: center; background: var(--green-soft); border-radius: 50%;
+  color: var(--green-dark); display: flex; font-size: 26px; font-weight: 500;
+  height: 68px; justify-content: center; width: 68px;
+  animation: enterAvatarIn .5s cubic-bezier(.34, 1.56, .64, 1) both;
+}
+@keyframes enterAvatarIn { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
+.enter-card strong { color: var(--ink); font-size: 17px; font-weight: 500; }
+.enter-card > span { color: var(--muted); font-size: 12px; }
+/* 进度条：初始化耗时不确定，用一条循环扫光表达「正在进行」而非真实进度 */
+.enter-bar { background: var(--line); border-radius: 99px; height: 3px; margin-top: 6px; overflow: hidden; width: 132px; }
+.enter-bar i { background: var(--green); border-radius: 99px; display: block; height: 100%; width: 40%; animation: enterBar 1.15s ease-in-out infinite; }
+@keyframes enterBar { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
+
+/* 主界面「进入中」：略透明 + 轻微放大，落定时归位 */
+.app-shell.is-entering { opacity: 0; transform: scale(.985); }
+.app-shell.is-ready { transition: opacity .42s ease, transform .42s cubic-bezier(.33, 1, .38, 1); }
+
+/* 认证页淡出（与 JS 的 220ms 等待对齐） */
+.auth-pages.auth-leaving { opacity: 0; transform: scale(.99); transition: opacity .22s ease, transform .22s ease; pointer-events: none; }
+
+/* 尊重「减少动态效果」偏好：全部退化为直接切换 */
+@media (prefers-reduced-motion: reduce) {
+  .enter-avatar, .enter-bar i { animation: none; }
+  .enter-transition, .enter-transition.is-done { transform: none; }
+  .app-shell.is-entering { opacity: 1; transform: none; }
+  .auth-pages.auth-leaving { transform: none; }
+}
 .loader { animation: spin .9s linear infinite; border: 3px solid var(--line); border-top-color: var(--green); border-radius: 50%; height: 28px; width: 28px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .app-shell { display: none; }
@@ -437,6 +479,20 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .status-switcher:hover { background: var(--soft); color: var(--ink); }
 .status-switcher .icon { height: 10px; width: 10px; transition: transform .2s ease; }
 .status-switcher:hover .icon { transform: translateY(1px); }
+
+/* 中继连接指示灯：让「有没有真正连上」一眼可见 */
+.link-indicator { align-items: center; display: inline-flex; font-size: 10px; gap: 5px; margin-top: 2px; }
+.link-indicator i { background: currentColor; border-radius: 50%; display: block; flex: 0 0 auto; height: 6px; width: 6px; }
+.link-indicator.is-online { color: var(--green); }
+.link-indicator.is-offline { color: var(--danger); }
+.link-indicator.is-connecting { color: var(--amber); }
+.link-indicator.is-online i { box-shadow: 0 0 0 3px rgba(19, 121, 91, .16); }
+/* 连接中呼吸闪烁，避免误以为卡死 */
+@media (prefers-reduced-motion: no-preference) {
+  .link-indicator.is-connecting i { animation: linkPulse 1.1s ease-in-out infinite; }
+  @keyframes linkPulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+}
+.sidebar:not(.mobile-list) .link-indicator { font-size: 10px; }
 .context-menu-item .status-dot { margin-right: 1px; }
 
 /* ── 会话操作区 ── */

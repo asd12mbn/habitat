@@ -349,9 +349,35 @@ const of = (state, type) => state.inbox.filter((m) => m.type === type);
   try { connB2.ws.close(); } catch { /* ignore */ }
   try { connB.ws.close(); } catch { /* ignore */ }
 
+  /* 自清理：测试账号不能留在正式库里。
+     否则每跑一次测试就多两个「测试甲/测试乙」，
+     用户登录后好友列表里会堆满这些无意义条目。
+     只在本地直连且能读到库文件时才清（服务部署在远端时删不到）。 */
+  cleanupTestUsers(userA, userB);
+
   console.log(`\n═══ 测试完成：通过 ${passed} 项，失败 ${failed} 项 ═══\n`);
   process.exit(failed === 0 ? 0 : 1);
 })().catch((err) => {
   console.error("\n测试异常终止:", err.message);
   process.exit(1);
 });
+
+/**
+ * 删除本次测试创建的两个账号。
+ * 仅在 BASE 指向本机、且数据库文件可访问时才执行；
+ * 任何失败都静默忽略 —— 清理是尽力而为，不该影响测试结论。
+ */
+function cleanupTestUsers(...usernames) {
+  try {
+    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(BASE);
+    if (!isLocal) return;
+    const Database = require("better-sqlite3");
+    const CONFIG = require("./src/config");
+    const db = new Database(CONFIG.DB_PATH);
+    const del = db.prepare("DELETE FROM users WHERE username = ?");
+    let n = 0;
+    for (const u of usernames) n += del.run(u).changes;
+    db.close();
+    if (n) console.log(`   （已清理 ${n} 个测试账号，避免污染好友列表）`);
+  } catch { /* 清理失败不影响测试结果 */ }
+}

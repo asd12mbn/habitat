@@ -137,6 +137,8 @@ const authPageLogin = $("#auth-page-login");
 const authPageRegister = $("#auth-page-register");
 const appShell = $("#app-shell");
 const appLoading = $("#app-loading");
+/* 防止重复触发进入动画（连点登录按钮 / 自动登录与手动登录竞争） */
+let appEntering = false;
 
 function showAuthPage(page) {
   if (page === "login") {
@@ -152,10 +154,83 @@ function showAuthPage(page) {
   }
 }
 
-function showApp() {
+/**
+ * 从认证页切换到应用主界面。
+ *
+ * 这里曾经只改 hidden 属性，没有跑 initAfterAuth()，所以登录后看到的是一个
+ * 空壳（没有好友、没有会话、中继也没连），必须手动刷新才正常。
+ * 现在统一走「过渡动画 → 初始化 → 就绪」这条路径。
+ *
+ * @param {{ name?: string, isRegister?: boolean }} opts 用于过渡文案
+ */
+async function showApp(opts = {}) {
+  if (appEntering) return;
+  appEntering = true;
+
+  const name = opts.name || currentUser?.displayName || "";
+
+  /* ── 第一阶段：认证页淡出，播放过场 ── */
+  authPages.classList.add("auth-leaving");
+  playEnterTransition(name, opts.isRegister);
+
+  /* 等认证页淡出（与 CSS 的 .22s 对齐），避免两层同时可见产生闪烁 */
+  await new Promise((r) => setTimeout(r, 220));
+
   authPages.hidden = true;
+  authPages.classList.remove("auth-leaving");
   appShell.hidden = false;
-  setTimeout(() => appLoading.classList.add("is-hidden"), 50);
+  /* 先让主界面处于「进入中」状态（略透明 + 轻微缩放），
+     等初始化完成后再摘掉，形成平滑的推入感。 */
+  appShell.classList.add("is-entering");
+
+  /* ── 第二阶段：真正把应用跑起来 ── */
+  try {
+    await initAfterAuth();
+  } catch (error) {
+    console.warn("[enter] 初始化失败", error);
+  }
+
+  appShell.classList.add("is-ready");
+  appLoading.classList.add("is-hidden");
+
+  /* ── 第三阶段：收尾，让主界面落定 ── */
+  await new Promise((r) => setTimeout(r, 60));
+  appShell.classList.remove("is-entering");
+  finishEnterTransition();
+  appEntering = false;
+}
+
+/**
+ * 登录过场动画：一块覆盖层显示问候语与进度，随后散开露出主界面。
+ * 纯装饰、不阻塞逻辑；用 CSS 动画驱动，尊重 prefers-reduced-motion。
+ */
+function playEnterTransition(name, isRegister) {
+  const layer = $("#enter-transition");
+  if (!layer) return;
+  const greeting = $("#enter-greeting");
+  const sub = $("#enter-sub");
+  const avatar = $("#enter-avatar");
+
+  const hour = new Date().getHours();
+  const timeWord = hour < 6 ? "夜深了" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
+  if (greeting) greeting.textContent = `${timeWord}${name ? "，" + name : ""}`;
+  if (sub) sub.textContent = isRegister ? "正在为你创建私密空间…" : "正在进入你的会话…";
+  if (avatar) avatar.textContent = (name || "栖")[0];
+
+  layer.hidden = false;
+  /* 强制重排，确保动画从初始态重新播放（连续登录两次也能正确重播） */
+  void layer.offsetWidth;
+  layer.classList.add("is-active");
+}
+
+function finishEnterTransition() {
+  const layer = $("#enter-transition");
+  if (!layer) return;
+  layer.classList.add("is-done");
+  setTimeout(() => {
+    layer.hidden = true;
+    layer.classList.remove("is-active", "is-done");
+  }, 420);
 }
 
 /** 缓存服务端下发的连接配置（WS 地址 + ICE 服务器），供 relay 与 WebRTC 复用 */
@@ -214,7 +289,7 @@ document.addEventListener("submit", async (e) => {
     const password = $("#login-password").value;
     if (!username || !password) return showToast("请填写完整");
     const user = await handleLogin(username, password);
-    if (user) showApp();
+    if (user) await showApp({ name: user.displayName || username });
   } else if (form.id === "auth-form-register") {
     const username = $("#reg-username").value.trim();
     const displayName = $("#reg-displayName").value.trim();
@@ -224,7 +299,7 @@ document.addEventListener("submit", async (e) => {
     if (password !== confirm) return showToast("两次密码不一致");
     if (password.length < 4) return showToast("密码至少 4 字符");
     const user = await handleRegister(username, displayName, password);
-    if (user) showApp();
+    if (user) await showApp({ name: user.displayName || displayName, isRegister: true });
   }
 });
 
@@ -299,11 +374,9 @@ document.addEventListener("click", (e) => {
   if (!action) return;
   if (action === "open-sidebar") openDrawer(sidebar);
   if (action === "back-to-list") backToList();
-  if (action === "toggle-info") {
-    infoPanel.classList.toggle("is-open");
-    drawerBackdrop.classList.toggle("is-visible", infoPanel.classList.contains("is-open"));
-    document.body.style.overflow = infoPanel.classList.contains("is-open") ? "hidden" : "";
-  }
+  /* toggle-info 只在一处处理（见下方的主委托处理器）。
+     这里曾经也写了一份只切 .is-open 的旧实现，与主处理器同时触发、
+     互相覆盖状态，导致右侧详情面板怎么点都打不开。 */
   if (action === "add-friend") { closeDrawers(); /* 可扩展添加好友逻辑 */ }
 });
 
@@ -1002,6 +1075,35 @@ function applySelfStatus(key, notify = false) {
   if (notify) showToast(`已切换为「${conf.label}」状态`);
 }
 
+/**
+ * 更新「我的中继连接状态」指示灯。
+ * 用户自选的是「在线/离开/隐身」这种意愿状态，而这里是**客观的连接事实**，
+ * 两者必须分开显示 —— 否则中继连不上时界面还写着「在线」，
+ * 用户会以为对方能看到自己，实际消息全在离线队列里。
+ */
+function updateMyPresence() {
+  const dot = $("#link-indicator");
+  const text = $("#link-text");
+  if (!dot || !text) return;
+
+  if (relay && relay.isConnected()) {
+    dot.className = "link-indicator is-online";
+    dot.title = "已连接到中继服务，消息可实时收发";
+    text.textContent = "已连接";
+    return;
+  }
+
+  const err = relay?.lastError;
+  dot.className = "link-indicator is-offline";
+  if (err && err.code === "CONNECT_FAILED") {
+    dot.title = "连不上中继服务，请确认服务端已启动、且两端访问的是同一地址";
+    text.textContent = "连接失败";
+  } else {
+    dot.title = "尚未连接到中继服务";
+    text.textContent = "未连接";
+  }
+}
+
 function deleteFriend(id) {
   const idx = friends.findIndex((f) => f.id === id);
   if (idx === -1) return;
@@ -1608,9 +1710,19 @@ document.addEventListener("click", (event) => {
     });
   }
   if (action === "toggle-info") {
-    const open = $("#info-panel").classList.toggle("is-open");
-    $(".app-shell")?.classList.toggle("is-info-open", open);
-    $("#info-toggle")?.classList.toggle("is-active", open);
+    /* 详情面板在两种断点下形态不同，这里要把两套状态一起维护好：
+       宽屏（≥721px）—— .is-info-open 让栅格第三列展开，面板作为普通列出现；
+       窄屏（≤720px）—— .is-open 让 fixed 抽屉滑入，并需要遮罩。 */
+    const panel = $("#info-panel");
+    const shell = $(".app-shell");
+    const willOpen = !panel.classList.contains("is-open");
+    panel.classList.toggle("is-open", willOpen);
+    shell?.classList.toggle("is-info-open", willOpen);
+    $("#info-toggle")?.classList.toggle("is-active", willOpen);
+    // 遮罩与滚动锁只在窄屏抽屉形态下起作用，宽屏是靠栅格列展开的
+    const isNarrow = window.matchMedia("(max-width: 720px)").matches;
+    drawerBackdrop?.classList.toggle("is-visible", willOpen && isNarrow);
+    document.body.style.overflow = willOpen && isNarrow ? "hidden" : "";
   }
   if (action === "close-banner") {
     localStorage.setItem("habitat_banner_dismissed", "1");
@@ -1778,7 +1890,9 @@ const initializeApp = async () => {
       if (me.user) {
         currentUser = me.user;
         applyServerConfig(me);
-        await initAfterAuth();
+        /* 自动登录也走完整的进入流程（含过场动画）。
+           这样「刷新页面」与「手动登录」两条路径行为一致。 */
+        await showApp({ name: me.user.displayName || me.user.username });
         return;
       }
     } catch {}
@@ -1813,9 +1927,19 @@ const initAfterAuth = async () => {
       relay = new RelayClient(window.__habitatWsUrl);
       relay.onHello((data) => {
         currentUser = data.user;
+        /* 每次（重）连都要用服务端下发的在线名单**全量重置**好友状态。
+           只做「置 true」是不够的：断线期间对方可能已下线，
+           那些好友的 online 会一直停留在断线前的旧值。
+           所以先全部置 false，再按名单点亮。 */
+        const onlineSet = new Set(data.onlineUsers || []);
+        friends.forEach((f) => {
+          f.online = onlineSet.has(f.serverId);
+          f.status = f.online ? "在线" : "离线";
+        });
+        renderFriends(searchQuery);
+        renderInfo();
+        updateMyPresence();
         data.onlineUsers.forEach((uid) => {
-          const f = friends.find((x) => x.serverId === uid);
-          if (f) f.online = true;
           ensureMyKeys(uid).then((my) => {
             if (!keySentTo.has(uid)) {
               keySentTo.add(uid);
@@ -1823,7 +1947,14 @@ const initAfterAuth = async () => {
             }
           }).catch(() => {});
         });
+      });
+      /* 断线时把所有好友标为离线，避免显示「在线」但其实收不到消息。
+         重连后 onHello 会用服务端名单重新校准。 */
+      relay.onClose(() => {
+        friends.forEach((f) => { f.online = false; f.status = "离线"; });
         renderFriends(searchQuery);
+        renderInfo();
+        updateMyPresence();
       });
       relay.onMessage(async (msg) => {
         const friend = friends.find((f) => f.serverId === msg.from);
@@ -1904,14 +2035,24 @@ const initAfterAuth = async () => {
           setToken(null);
           return;
         }
-        if (err.code === "NOT_CONNECTED") return; // 已由断线提示覆盖，避免重复弹窗
+        if (err.code === "NOT_CONNECTED") { updateMyPresence(); return; } // 已由断线提示覆盖，避免重复弹窗
         if (err.code === "TOO_LARGE") { showToast("消息过大，请压缩后再发送"); return; }
         if (err.code === "OFFLINE_DELIVERED") return; // 已由 offlineDelivered 处理
+        if (err.code === "CONNECT_FAILED") { updateMyPresence(); return; }
       });
       relay.onOfflineDelivered((count) => {
         if (count > 0) showToast(`已收到 ${count} 条离线消息`);
       });
-      try { await relay.connect(getToken()); } catch (e) { showToast("中继连接失败，消息将仅保存在本机"); }
+      /* 连接建立/断开都刷新指示灯，让「到底连上没有」始终可见 */
+      relay.onOpen(() => updateMyPresence());
+      updateMyPresence();
+      try {
+        await relay.connect(getToken());
+        updateMyPresence();
+      } catch (e) {
+        updateMyPresence();
+        showToast("中继连接失败，消息将仅保存在本机");
+      }
       window.__relayUser = currentUser?.username;
       window.__relayConnected = () => relay?.isConnected();
       window.__e2eDebug = () => ({
@@ -1933,10 +2074,9 @@ const initAfterAuth = async () => {
   applyBannerVisibility();
   updatePrivacyTexts();
   initChibiPickers();
-  appLoading.classList.add("is-hidden");
-  appShell.hidden = false;
-  appShell.classList.add("is-ready");
-  showApp();
+  /* 注意：这里不再自己调 showApp()。
+     进入主界面的时机由调用方（showApp / initializeApp）统一掌握，
+     否则会形成 showApp → initAfterAuth → showApp 的无限递归。 */
 };
 
 initializeApp().catch((error) => {

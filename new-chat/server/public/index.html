@@ -16,6 +16,16 @@
   <body>
     <div class="app-loading" id="app-loading"><span class="loader"></span><span>载入私密空间...</span></div>
 
+    <!-- 登录成功后的过场层：先盖住整屏做问候，随后散开露出主界面 -->
+    <div class="enter-transition" id="enter-transition" hidden aria-hidden="true">
+      <div class="enter-card">
+        <div class="enter-avatar" id="enter-avatar">栖</div>
+        <strong id="enter-greeting">正在进入</strong>
+        <span id="enter-sub">正在进入你的会话…</span>
+        <div class="enter-bar"><i></i></div>
+      </div>
+    </div>
+
     <!-- 登录/注册页面（移动端全屏） -->
     <div class="auth-pages" id="auth-pages" hidden>
       <!-- 登录页 -->
@@ -117,6 +127,11 @@
             <button class="status-switcher" id="self-status" title="切换在线状态" data-action="self-status" aria-haspopup="menu">
               <i class="status-dot is-online" id="self-status-dot"></i><span id="self-status-text">在线</span><span class="icon icon-chevron-down"></span>
             </button>
+            <!-- 实时连接指示灯：中继连不上时这里会变成红色并写明原因，
+                 避免「看着在线、实际收不到消息」的困惑 -->
+            <span class="link-indicator is-connecting" id="link-indicator" title="正在连接中继服务">
+              <i></i><span id="link-text">连接中…</span>
+            </span>
           </div>
           <button class="icon-button" title="更多账户设置" aria-label="更多账户设置" data-action="profile-menu">
             <span class="icon icon-more"></span>

@@ -4,8 +4,15 @@
  * 地址解析优先级（自动适配本地 / 内网 / 线上域名，无需改代码）：
  *   1. 显式传入 wsUrl
  *   2. URL 查询参数 ?server=wss://your-host/relay
- *   3. localStorage 中的 habitat_ws_url
+ *   3. localStorage 中的 habitat_ws_url —— 仅在「与当前页面同源」时采用
  *   4. 当前页面的协议与主机自动推导（https → wss，http → ws）
+ *
+ * 为什么第 3 步要加同源校验：
+ *   服务端按请求 Host 推导 wsUrl，客户端又把它存进 localStorage。
+ *   一旦换网络环境（例如从 localhost 换成局域网 IP 192.168.x.x 访问），
+ *   旧值会被永久沿用 —— 局域网里的另一台机器会去连一个对它毫无意义的
+ *   地址（如 ws://localhost:3000），连接失败后表现为「始终显示离线」。
+ *   所以缓存地址只在它与当前页面同源时才可信。
  *
  * 用法示例:
  *   const relay = new RelayClient();
@@ -14,6 +21,23 @@
  *   await relay.connect(token);
  *   relay.sendMessage("recipient-id", { ct, iv });
  */
+
+/** 判断某个 ws 地址是否与当前页面同源（同主机 + 同端口） */
+function isSameOriginWs(wsUrl) {
+  if (typeof location === "undefined" || !location.host) return false;
+  try {
+    const u = new URL(wsUrl);
+    const pageIsSecure = location.protocol === "https:";
+    const urlIsSecure = u.protocol === "wss:";
+    if (pageIsSecure !== urlIsSecure) return false;
+    // URL 的 host 已含端口；页面 host 亦然。默认端口需归一化后再比。
+    const norm = (h, secure) => h.replace(secure ? ":443" : ":80", "");
+    if (norm(u.host, urlIsSecure) !== norm(location.host, pageIsSecure)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** 按当前页面推导 WebSocket 地址，实现同源自动发现 */
 function resolveWsUrl(explicit) {
@@ -29,7 +53,10 @@ function resolveWsUrl(explicit) {
 
   try {
     const saved = localStorage.getItem("habitat_ws_url");
-    if (saved) return saved;
+    /* 只有与当前页面同源时才复用缓存。否则说明网络环境变了，
+       继续用旧地址会连到一台不可达的机器上（表现为「一直离线」）。 */
+    if (saved && isSameOriginWs(saved)) return saved;
+    if (saved) localStorage.removeItem("habitat_ws_url");
   } catch { /* 隐私模式下 localStorage 可能不可用 */ }
 
   // 同源推导：与页面同域，天然复用同一个反向代理与证书
@@ -39,6 +66,7 @@ function resolveWsUrl(explicit) {
   }
   return "ws://localhost:3000/relay";
 }
+
 
 class RelayClient {
   constructor(wsUrl) {

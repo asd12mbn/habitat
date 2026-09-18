@@ -172,3 +172,19 @@ const find = (c, type) => c.inbox.filter((m) => m.type === type);
   console.error(`\n\x1b[31m✗ 失败：\x1b[0m ${err.message}\n`);
   process.exit(1);
 });
+
+/* 演示账号不留在库里 —— 否则用户登录后好友列表会被
+   demo_alice_xxxxx 这类账号塞满。仅在本机直连时执行。 */
+process.on("exit", () => {
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(BASE);
+  if (!isLocal) return;
+  try {
+    const Database = require("better-sqlite3");
+    const CONFIG = require("./src/config");
+    const db = new Database(CONFIG.DB_PATH);
+    const del = db.prepare("DELETE FROM users WHERE username = ?");
+    del.run(U1);
+    del.run(U2);
+    db.close();
+  } catch { /* 尽力而为，清理失败不影响演示结论 */ }
+});
