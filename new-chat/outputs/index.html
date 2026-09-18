@@ -163,17 +163,11 @@
         <button class="drawer-close" id="sidebar-close" aria-label="关闭通讯录" hidden><span class="icon icon-x"></span></button>
       </aside>
 
-      <!-- 右侧信息抽屉 -->
-      <aside class="info-panel drawer drawer-right" id="info-panel" role="complementary" aria-label="会话详情">
-        <div class="info-header">
-          <div>
-            <span class="eyebrow">会话详情</span>
-            <h2>隐私与共享</h2>
-          </div>
-          <button class="icon-button close-info" title="关闭侧栏" aria-label="关闭侧栏" data-action="toggle-info">
-            <span class="icon icon-x"></span>
-          </button>
-        </div>
+      <!-- 右侧信息抽屉：这里只保留移动端抽屉专用的「关闭」按钮定位锚点。
+           真正的详情内容在下面的 <aside class="info-panel"> 里，
+           两个节点不能共用 id="info-panel"，否则 getElementById 只能拿到第一个，
+           详情内容永远是空的。（曾经的 bug） -->
+      <aside class="panel-close-anchor" aria-hidden="true">
         <button class="drawer-close" id="info-panel-close" aria-label="关闭详情" hidden><span class="icon icon-x"></span></button>
       </aside>
 
@@ -257,7 +251,7 @@
         </footer>
       </main>
 
-      <aside class="info-panel" id="info-panel">
+      <aside class="info-panel drawer drawer-right" id="info-panel">
         <div class="info-header">
           <div>
             <span class="eyebrow">会话详情</span>

@@ -43,8 +43,10 @@ body { position: relative; }
    721-1180 平板双列（通讯录 + 聊天，详情改为浮层抽屉）
    ≤720px   手机单列页面栈（列表页 ↔ 聊天页，用 .is-chat-open 切换）
    高度用 100dvh：移动端浏览器地址栏收起/展开时不会留白或溢出 */
-.app-shell.is-ready { display: grid; grid-template-columns: 286px minmax(440px, 1fr) 0px; grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; transition: grid-template-columns .38s cubic-bezier(.33, 1, .38, 1); }
-.app-shell.is-ready.is-info-open { grid-template-columns: 286px minmax(440px, 1fr) 330px; }
+.app-shell.is-ready { --info-col: 0px; display: grid; grid-template-columns: 286px minmax(440px, 1fr) var(--info-col); grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; transition: grid-template-columns .38s cubic-bezier(.33, 1, .38, 1); }
+/* 第三列宽度用变量驱动：关闭详情是 0px，打开才展开到 330px。
+   好处是 .info-panel 的 width 能与栅格列宽共用同一个值，不会各写各的导致不同步。 */
+.app-shell.is-ready.is-info-open { --info-col: 330px; }
 body { font-size: 14px; }
 button, input, textarea, select { font: inherit; }
 button { background: transparent; border: 0; color: inherit; cursor: pointer; user-select: none; -webkit-user-select: none; }
@@ -252,8 +254,10 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .send-button { align-items: center; background: var(--green); border-radius: 7px; color: white; display: inline-flex; font-size: 12px; gap: 8px; padding: 8px 11px 8px 13px; }
 .send-button:hover { background: var(--green-dark); }
 
-.info-panel { border-left: 1px solid var(--line); display: none; opacity: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 25px 21px 20px; transition: opacity .28s ease; }
-.app-shell.is-ready .info-panel { display: block; width: 330px; }
+.info-panel { border-left: 1px solid var(--line); display: none; opacity: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 25px 21px 20px; transition: opacity .28s ease; }
+/* 宽度跟栅格第三列（--info-col）对齐。这里用 min-width:0 允许它在 0 列时被压扁，
+   不会因为自身内容撑出横向滚动条。 */
+.app-shell.is-ready .info-panel { display: block; width: var(--info-col, 0); }
 .app-shell.is-info-open .info-panel { opacity: 1; }
 .info-panel::-webkit-scrollbar { width: 4px; }
 .info-panel::-webkit-scrollbar-track { background: transparent; }
@@ -582,10 +586,10 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
 .info-empty .primary-button { margin-top: 10px; padding: 8px 22px; width: auto; }
 
 /* =================== 自适应断点：平板双列 =================== */
+/* 收窄通讯录列，并把详情列宽度改小。只改变量，栅格定义不需要重写。 */
 @media (max-width: 1180px) {
-  .app-shell.is-ready { grid-template-columns: 260px minmax(0, 1fr) 0px; }
-  .app-shell.is-ready.is-info-open { grid-template-columns: 260px minmax(0, 1fr) 300px; }
-  .app-shell.is-info-open .info-panel { width: 300px; }
+  .app-shell.is-ready { grid-template-columns: 260px minmax(0, 1fr) var(--info-col); }
+  .app-shell.is-ready.is-info-open { --info-col: 300px; }
 }
 
 /* =================== 自适应断点：手机单列页面栈 =================== */
@@ -709,6 +713,36 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
 .drawer-backdrop { background: rgba(29, 38, 34, .3); inset: 0; opacity: 0; pointer-events: none; position: fixed; transition: opacity .25s ease; z-index: 15; }
 .drawer-backdrop.is-visible { opacity: 1; pointer-events: auto; }
 
+/* 宽屏下侧栏与详情面板都是普通的栅格列，不是抽屉。
+   必须把 .drawer 的 fixed / translateX 撤销掉，否则它们会被推出可视区。
+   这条规则曾缺失，导致桌面端进去只能看到一片空白。
+   （窄屏的抽屉形态在下方 max-width:720px 的媒体查询里重新赋上。）
+
+   注意两条易踩的坑：
+   1) 选择器必须带上 .drawer 类。.drawer-left/.drawer-right 的特异性是 (0,1,0)，
+      与 .app-shell.is-ready .sidebar 的 (0,3,0) 相比并不占优，但后者若写成
+      .app-shell.is-ready .sidebar 就只匹配「元素带 sidebar 类」；
+      真正需要压住的是 .drawer-left，所以这里显式列出 .drawer。
+   2) 不要在这里写 overflow-y。移动端抽屉靠它自己滚动，宽屏下栅格列
+      由 .sidebar/.info-panel 各自的原生规则决定溢出行为，写死会破坏滚动。 */
+@media (min-width: 721px) {
+  .app-shell.is-ready .sidebar.drawer,
+  .app-shell.is-ready .info-panel.drawer {
+    position: relative;
+    inset: auto;
+    transform: none;
+    box-shadow: none;
+    z-index: auto;
+    transition: none;
+  }
+  /* 宽度交给 grid-template-columns 决定。
+     写死 width 会在栅格列为 0px（详情关闭）时撑出滚动条。 */
+  .app-shell.is-ready .sidebar.drawer { width: auto; }
+  .app-shell.is-ready .info-panel.drawer { width: auto; }
+  /* 抽屉专用的「关闭」按钮在宽屏隐藏（窄屏才需要）。 */
+  .app-shell.is-ready .drawer-close { display: none; }
+}
+
 .drawer { position: fixed; top: 0; bottom: 0; background: var(--panel); z-index: 20; display: flex; flex-direction: column; overflow-y: auto; transition: transform .3s cubic-bezier(.33, 1, .38, 1); }
 .drawer-left { left: 0; width: min(300px, 88vw); box-shadow: 10px 0 30px rgba(29,38,34,.08); transform: translateX(-100%); }
 .drawer-right { right: 0; width: min(330px, 92vw); box-shadow: -10px 0 30px rgba(29,38,34,.08); transform: translateX(100%); }
@@ -716,6 +750,11 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
 .drawer-close { align-items: center; background: var(--soft); border-radius: 8px; bottom: 16px; color: var(--muted); display: inline-flex; height: 36px; justify-content: center; margin: 0 auto; opacity: 0; pointer-events: none; position: sticky; width: 36px; transition: opacity .2s, background-color .18s; }
 .drawer-close:hover { background: var(--green-soft); color: var(--green); }
 @media (max-width: 720px) { .drawer-close { opacity: 1; pointer-events: auto; } }
+
+/* 锚点容器：用来给移动端详情抽屉的「关闭」按钮一个定位挂点。
+   它自己不参与布局，宽屏下直接隐藏（按钮也在宽屏被隐藏）。 */
+.panel-close-anchor { display: contents; }
+@media (min-width: 721px) { .panel-close-anchor { display: none; } }
 
 /* 移动端聊天头部菜单按钮 */
 .header-menu { display: none; }
