@@ -223,6 +223,48 @@ function connect(token) {
 const send = (state, data) => state.ws.send(JSON.stringify(data));
 const of = (state, type) => state.inbox.filter((m) => m.type === type);
 
+/**
+ * 真调一次 _scheduleReconnect。
+ *
+ * 静态断言只能看形状，看不出「事件注册了却从来没发」——
+ * 就像 link-indicator.is-connecting 这个态：CSS、HTML 都齐了，
+ * 唯独重连时没人把它点亮，于是断线后一直红着。
+ */
+async function reconnectIndicatorTest() {
+  console.log("\n8. 重连事件真的会发出去（jsdom 跑真实 RelayClient）");
+  let dom;
+  try {
+    const { JSDOM, VirtualConsole } = require("jsdom");
+    dom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: "https://localhost/",
+      runScripts: "dangerously",
+      pretendToBeVisual: true,
+      virtualConsole: new VirtualConsole(),
+    });
+    const { window } = dom;
+    new window.Function(`${readSrc("public/relay-client.js")}\n;window.RelayClient = RelayClient;`).call(window);
+    const client = new window.RelayClient("wss://localhost/relay");
+
+    let fired = 0;
+    client.onReconnecting(() => { fired += 1; });
+    client._scheduleReconnect();
+    check("安排重试时会通知界面", fired === 1, `fired=${fired}`);
+    check("确实排上了重试定时器", !!client.reconnectTimer, "");
+    client._clearReconnect(); // 用客户端自己的清理，免得 1.5s 后真去连
+
+    /* 主动登出后必须闭嘴，否则界面会说「正在重连」而其实不会再连 */
+    client.manuallyClosed = true;
+    client._scheduleReconnect();
+    check("主动登出时不会发 reconnecting（不假装重连）", fired === 1, `fired=${fired}`);
+    check("主动登出时也不排定时器", !client.reconnectTimer, "");
+  } catch (error) {
+    failed += 1;
+    console.log(`   ✗ 重连事件运行时验证异常: ${error.message}`);
+  } finally {
+    try { dom?.window.close(); } catch { /* 忽略 */ }
+  }
+}
+
 async function waitFor(fn, timeout = 4000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -244,6 +286,38 @@ function cleanupTestUsers(...usernames) {
     db.close();
     if (n) console.log(`   （已清理 ${n} 个测试账号）`);
   } catch { /* 清理失败不影响结论 */ }
+}
+
+/* ── 7. 断线重连期间指示灯要说真话（静态） ── */
+console.log("\n7. 重连期间指示灯不能停在红色「离线」");
+{
+  const relaySrc = readSrc("public/relay-client.js");
+  const appSrc = readSrc("public/app.js");
+  const cssSrc = readSrc("public/styles.css");
+  const htmlSrc = readSrc("public/index.html");
+
+  check("relay-client 注册了 reconnecting 事件", /reconnecting:\s*\[\]/.test(relaySrc), "");
+  check("提供了 onReconnecting 订阅入口", /onReconnecting\(fn\)\s*\{\s*return this\.on\("reconnecting"/.test(relaySrc), "");
+
+  /* 终点必须从起点之后找：`_clearReconnect()` 在 disconnect() 里就有调用点，
+     从文件头 indexOf 会定位到那个调用点（在定义之前），切出空串。 */
+  const schedStart = relaySrc.indexOf("_scheduleReconnect() {");
+  const sched = relaySrc.slice(schedStart, relaySrc.indexOf("_clearReconnect()", schedStart));
+  check("_scheduleReconnect 会 emit reconnecting", /_emit\("reconnecting"/.test(sched), "");
+  /* 顺序不能反：先挡掉「已在重试 / 已主动登出」，再通知界面。
+     反过来写的话，用户刚点登出就会看到「重新连接中…」。 */
+  const guardAt = sched.indexOf("manuallyClosed) return");
+  const emitAt = sched.indexOf('_emit("reconnecting"');
+  check("emit 发生在 manuallyClosed 判断之后（主动登出不会假装重连）",
+    guardAt >= 0 && emitAt > guardAt, `guard@${guardAt} emit@${emitAt}`);
+
+  check("app.js 订阅了 onReconnecting", /onReconnecting\(/.test(appSrc), "");
+  check("订阅里把指示灯切回 is-connecting",
+    /onReconnecting[\s\S]{0,300}?is-connecting/.test(appSrc), "");
+  check("CSS 里确实有这个态的样式（不是新造一个没人认的类）",
+    /\.link-indicator\.is-connecting/.test(cssSrc), "");
+  check("HTML 初始态就用了 is-connecting（说明是既有设计）",
+    /class="link-indicator is-connecting"/.test(htmlSrc), "");
 }
 
 const USER_A = "verify_status_a";
@@ -398,6 +472,7 @@ async function domClickTest() {
   }
 
   await domClickTest();
+  await reconnectIndicatorTest();
 
   console.log(`\n═══ 状态同步验证完成：通过 ${passed} 项，失败 ${failed} 项 ═══\n`);
   process.exit(failed === 0 ? 0 : 1);

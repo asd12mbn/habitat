@@ -375,7 +375,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（635 项 / 20 个套件）
+# 另开一个终端：一次跑完所有套件（647 项 / 20 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -389,7 +389,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 35 |
 | `npm run test:file`     | 附件传输与通话计时器                                | 29 |
 | `npm run test:crypto`   | 端到端加密实证（线路上无明文 / 第三方解不开）        | 17 |
-| `npm run test:status`   | 在线状态实时同步 + HSTS 直达（含真实两端往返）        | 57 |
+| `npm run test:status`   | 在线状态实时同步 + HSTS 直达 + 重连指示灯（含真实两端往返） | 69 |
 | `npm run test:prefs`    | 提示音 / 桌面通知 / 已读回执（死开关专项）             | 68 |
 | `npm run test:silent`   | 「不报错但功能失效」回归（重复 id / 同名处理器 / 假在线 / 死属性） | 32 |
 | `npm run test:layout`   | 三态响应式布局（6 个视口下的栅格与抽屉定位）                   | 33 |
@@ -499,6 +499,11 @@ PROBE_PORT=3101 PROBE_BASE=https://127.0.0.1:3101 npm run test:e2e
 - **新人上线要在 `hello` 里拿到整份状态表**，  
   否则它只能把所有人先显示成「在线」，要等对方下次切换才纠正。
 - **`在线状态可见` 开关接的是同一套机制**：关掉即按 `隐身` 上报，别人看到就是离线。
+- **断线重连期间，指示灯要说「重新连接中」而不是「离线」。**  
+  重连是自动的（1.5s 起指数退避，最长 30s）。这段时间如果停在红色「离线 / 连接失败」上，
+  用户会读成「彻底断了」而反复刷新 —— 而刷新恰好把退避清零重来，越刷越难连上。
+  所以 `relay-client` 在**真的排上重试时**才发 `reconnecting`，前端据此切到
+  琥珀色脉冲态（`link-indicator.is-connecting`）。主动登出走 `manuallyClosed`，不会触发。
 
 ```text
 A 点「离开」 → {type:"status", status:"away"} → 服务端校验 + 广播

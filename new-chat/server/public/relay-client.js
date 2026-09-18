@@ -88,6 +88,9 @@ class RelayClient {
       open: [], close: [], hello: [], message: [], presence: [], typing: [],
       keyExchange: [], callOffer: [], callAnswer: [], callIce: [], callEnd: [],
       ack: [], error: [], offlineDelivered: [], recall: [], file: [], status: [], read: [],
+      /* 「已断线、正在自动重试」。没有它，界面只能把断线显示成红色「离线」，
+         用户会以为彻底断了而反复刷新 —— 而刷新恰好会打断指数退避。 */
+      reconnecting: [],
     };
   }
 
@@ -122,6 +125,7 @@ class RelayClient {
   onFile(fn) { return this.on("file", fn); }
   onStatus(fn) { return this.on("status", fn); }
   onRead(fn) { return this.on("read", fn); }
+  onReconnecting(fn) { return this.on("reconnecting", fn); }
 
   /* ---- 连接 ---- */
 
@@ -350,6 +354,9 @@ class RelayClient {
    */
   _scheduleReconnect() {
     if (this.reconnectTimer || this.manuallyClosed) return;
+    /* 只有真的安排了重试才发这个事件。主动登出（manuallyClosed）不会走到这里，
+       所以不会出现「用户刚登出、界面却说正在重连」的假象。 */
+    this._emit("reconnecting", this.reconnectDelay);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect(this.token).then(() => {

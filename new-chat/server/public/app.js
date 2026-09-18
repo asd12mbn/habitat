@@ -3065,6 +3065,19 @@ async function connectRelay() {
       renderInfo();
       updateMyPresence();
     });
+    /* 断线后重连是自动的（1.5s 起指数退避，最长 30s）。这段时间指示灯
+       不该停在红色的「离线 / 连接失败」上 —— 那会被读成「彻底断了」，
+       于是用户反复刷新，而刷新恰好把退避清零重来。
+       琥珀色 + 脉冲（link-indicator.is-connecting）是 CSS 里早就备好的态，
+       以前只在页面初次加载时出现过，重连时回不去。 */
+    relay.onReconnecting(() => {
+      const dot = $("#link-indicator");
+      const text = $("#link-text");
+      if (!dot || !text) return;
+      dot.className = "link-indicator is-connecting";
+      dot.title = "连接已断开，正在自动重试";
+      text.textContent = "重新连接中…";
+    });
     relay.onMessage(async (msg) => {
       const friend = friends.find((f) => f.serverId === msg.from);
       const key = friend ? friend.id : msg.from;
