@@ -249,6 +249,67 @@ const of = (state, type) => state.inbox.filter((m) => m.type === type);
   const presenceSeen = connA.inbox.some((m) => m.type === "presence" && m.userId === loginB.data.user.id && m.online);
   check("presence 广播对方上线", presenceSeen);
 
+  /* ── 4b. ICE 服务器组装（TURN 配错是最难查的一类故障）──
+     只填 TURN_URLS、忘了凭据 → 下发一个**无法认证**的 TURN，
+     浏览器尝试后静默回退，界面上完全看不出来，症状和「没配 TURN」一样。
+     用子进程跑各种配置组合，验证组装结果和启动告警。 */
+  console.log("\n4b. ICE 服务器组装");
+  const { execFileSync } = require("child_process");
+  const buildIce = (env) => {
+    const out = execFileSync(
+      process.execPath,
+      ["-e", "process.stdout.write(JSON.stringify(require('./src/config').ICE_SERVERS))"],
+      { cwd: __dirname, encoding: "utf8", env: { ...process.env, ...env } },
+    );
+    return JSON.parse(out);
+  };
+  const stunOnly = buildIce({ TURN_URLS: "", TURN_USERNAME: "", TURN_CREDENTIAL: "" });
+  check("只有 STUN 时下发 STUN（不是空数组）",
+    stunOnly.length === 1 && stunOnly[0].urls.some((u) => u.startsWith("stun:")),
+    JSON.stringify(stunOnly));
+
+  /* 3478 是 TURN 标准端口，不是本服务的监听端口 —— 标注豁免，
+     免得被「未写死端口」那条检查误判（它的判据是「像主机名的:数字」，
+     t.example.com:3478 正好长得一样）。规则本身是对的，不该放宽。 */
+  const TURN_FIXTURE = "turn:t.example.com:3478"; // port-check: fixture
+  const withTurn = buildIce({
+    TURN_URLS: `${TURN_FIXTURE}?transport=udp,${TURN_FIXTURE}?transport=tcp`,
+    TURN_USERNAME: "u", TURN_CREDENTIAL: "p",
+  });
+  const turnEntry = withTurn.find((s) => s.urls.some((u) => u.startsWith("turn:")));
+  check("配齐 TURN 后下发给前端", !!turnEntry, JSON.stringify(withTurn));
+  check("TURN 条目带凭据", turnEntry?.username === "u" && turnEntry?.credential === "p",
+    `username=${turnEntry?.username} credential=${turnEntry?.credential ? "有" : "无"}`);
+  check("STUN 与 TURN 分成两条（一条里混协议，浏览器可能不认）",
+    withTurn.length === 2, `实际 ${withTurn.length} 条`);
+
+  /* 下面这两条守的是「配错了要说出来」。写错配置却毫无提示，
+     是本项目反复出现的那类故障。 */
+  /* 告警走的是 console.warn 即 **stderr**，而 execFileSync 默认只返回 stdout。
+     第一版就这么漏掉了（断言报「没有告警」，其实告警好好地在那儿）——
+     测试自己写错方向，比没有测试更误导人。 */
+  const warnOf = (env) => {
+    const { spawnSync } = require("child_process");
+    const r = spawnSync(process.execPath, ["-e", "require('./src/config')"], {
+      cwd: __dirname, encoding: "utf8", env: { ...process.env, ...env },
+    });
+    return String(r.stdout || "") + String(r.stderr || "");
+  };
+  const noCred = warnOf({ TURN_URLS: TURN_FIXTURE, TURN_USERNAME: "", TURN_CREDENTIAL: "" });
+  check("配了 TURN_URLS 但没凭据 → 启动时告警（否则静默失败，极难查）",
+    /TURN 配置看起来不完整/.test(noCred) && /TURN_USERNAME|TURN_CREDENTIAL/.test(noCred),
+    noCred.trim().split("\n")[1]?.trim().slice(0, 50) || "没有告警");
+
+  const noUrl = warnOf({ TURN_URLS: "", TURN_USERNAME: "u", TURN_CREDENTIAL: "p" });
+  check("配了凭据但没 TURN_URLS → 启动时告警（否则凭据被静默忽略）",
+    /TURN 配置看起来不完整/.test(noUrl), noUrl.trim().split("\n")[1]?.trim().slice(0, 50) || "没有告警");
+
+  const okEnv = warnOf({
+    TURN_URLS: TURN_FIXTURE, TURN_USERNAME: "u", TURN_CREDENTIAL: "p",
+  });
+  check("配置完整时不告警（否则就是误报，没人会看）",
+    !/TURN 配置看起来不完整/.test(okEnv), okEnv.trim().slice(0, 60) || "无告警");
+
   /* ── 5. 密文消息中继 ── */
   console.log("\n5. 密文消息中继");
   const cipher = { ct: "kJ8f3k2jF9", iv: "AAAABBBBCCCC" };

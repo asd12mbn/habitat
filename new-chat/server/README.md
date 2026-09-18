@@ -163,7 +163,7 @@ new-chat/server/
 │  ├─ styles.css
 │  └─ relay-client.js     WebSocket 客户端（同源自动发现地址）
 ├─ verify-status-sync.js  在线状态实时同步 + HTTPS 直达（57 项，含真实两端往返与 jsdom 点击）
-├─ test-relay.js          服务端端到端测试（48 项，跑完自动清理测试账号）
+├─ test-relay.js          服务端端到端测试（55 项，跑完自动清理测试账号）
 ├─ verify-test-infra.js   测试基础设施自检（44 项，防「脚本自己坏了」）
 ├─ verify-secure-context.js 安全上下文与 HTTPS（37 项，防加密静默失效 + HTTP 自动跳转）
 ├─ verify-e2e-decrypt.js  端到端解密与重连凭据（25 项，含真实中继往返）
@@ -342,6 +342,22 @@ TURN_CREDENTIAL=your-password
 验证是否生效：浏览器控制台执行 `chrome://webrtc-internals`，  
 看候选地址里是否出现 `relay` 类型的候选。
 
+### ⚠️ 两种最容易配错、而且**不会有任何报错**的情况
+
+服务启动时会检查这两种写法并在日志里告警（不会拒绝启动，因为只配 STUN
+在同网段仍然可用）：
+
+| 写成了什么 | 后果 |
+| --- | --- |
+| 只有 `TURN_URLS`，忘了 `TURN_USERNAME` / `TURN_CREDENTIAL` | 下发一个**无法认证**的 TURN。浏览器会尝试连接、认证失败、静默回退 —— 界面上完全看不出来，最终症状和「压根没配 TURN」一模一样：跨网络通话接通了却没声音没画面 |
+| 只有凭据，忘了 `TURN_URLS` | 凭据被静默忽略，你以为配好了 |
+
+第一种尤其难查：**它看起来是配了的**，日志没问题、页面没问题、
+`iceServers` 里也确实有 TURN 条目，但就是连不通。
+
+另外，`NODE_ENV=production` 下若完全没有 TURN，启动时也会提醒一声 ——
+对称型 NAT 后面（4G / 企业网）的通话会连通但无声音无画面。
+
 ---
 
 ## 接口一览
@@ -375,7 +391,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（756 项 / 22 个套件）
+# 另开一个终端：一次跑完所有套件（763 项 / 22 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -384,7 +400,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | 命令                      | 覆盖内容                                      | 项数 |
 | ----------------------- | ----------------------------------------- | -- |
 | `npm run test:actions`  | 消息操作（引用 / 撤回 / 转发 / 保存图片的接线与行为）           | 79 |
-| `npm test`              | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全） | 48 |
+| `npm test`              | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全 / ICE 组装） | 55 |
 | `npm run test:infra`    | 测试基础设施自检（端口口径 / 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 65 |
 | `npm run test:fresh`    | 运行中的服务跑的是不是当前代码（服务自报启动时刻 vs 源码 mtime） | 4 |
 | `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 35 |

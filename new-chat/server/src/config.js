@@ -74,6 +74,42 @@ function buildIceServers() {
   return servers;
 }
 
+/* TURN 配置的完整性检查。
+ *
+ * 这里**不报错退出**（只有 STUN 时同网段仍然能用），只是把「配了但不会生效」
+ * 这种事在启动日志里说清楚。之所以要管：
+ *
+ *   1. 只填 TURN_URLS、忘了 TURN_USERNAME/TURN_CREDENTIAL ——
+ *      buildIceServers 会照样下发一个**没有凭据的 TURN**。浏览器会尝试连接、
+ *      认证失败、静默回退，界面上完全看不出来。症状和「压根没配 TURN」
+ *      一模一样：跨网络通话接通了却没声音没画面。这是最难查的那类故障。
+ *   2. 只填了用户名密码、忘了 TURN_URLS —— 被静默忽略，用户以为配好了。
+ *
+ * 两者都是「配置写错但没有任何提示」，所以在这里补一声。 */
+const turnProblems = [];
+if (TURN_URLS.length && (!TURN_USERNAME || !TURN_CREDENTIAL)) {
+  turnProblems.push(
+    `TURN_URLS 已配置，但缺少 ${!TURN_USERNAME ? "TURN_USERNAME" : ""}${!TURN_USERNAME && !TURN_CREDENTIAL ? " 和 " : ""}${!TURN_CREDENTIAL ? "TURN_CREDENTIAL" : ""}。\n` +
+    "         这样下发的是一个**无法认证**的 TURN，浏览器会尝试后静默失败 ——\n" +
+    "         症状和「没配 TURN」一样（跨网络通话接通了却没声音/没画面），极难排查。"
+  );
+}
+if ((TURN_USERNAME || TURN_CREDENTIAL) && !TURN_URLS.length) {
+  turnProblems.push(
+    "配置了 TURN 凭据，但没有 TURN_URLS —— 这些凭据会被忽略。\n" +
+    "         请补上形如 TURN_URLS=turn:your-host:3478?transport=udp,turn:your-host:3478?transport=tcp"
+  );
+}
+if (turnProblems.length) {
+  console.warn("\n[config] TURN 配置看起来不完整：\n" + turnProblems.map((p) => "         - " + p).join("\n") + "\n");
+} else if (!TURN_URLS.length && IS_PROD) {
+  console.warn(
+    "\n[config] 未配置 TURN，只有 STUN。\n" +
+    "         两端若都在对称型 NAT 后面（常见于 4G / 企业网），通话会连通但无声音无画面。\n" +
+    "         生产环境建议补一台 TURN（自建 coturn 或云厂商服务），见 README 的「跨运营商通话」。\n"
+  );
+}
+
 /* 生产环境必须显式配置的密钥 */
 const TOKEN_SECRET = unquote(process.env.TOKEN_SECRET) || "";
 if (IS_PROD && (!TOKEN_SECRET || TOKEN_SECRET.length < 32 || TOKEN_SECRET.includes("change-this"))) {
