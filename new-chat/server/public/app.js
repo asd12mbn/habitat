@@ -404,6 +404,13 @@ function closeDrawers() {
   sidebar.classList.remove("is-open");
   infoPanel.classList.remove("is-open");
   drawerBackdrop.classList.remove("is-visible");
+  /* ★ 必须一起清掉 app-shell 上的 is-info-open —— 光清面板自己的 is-open 不够：
+     移动端面板的「显示」是靠 `.app-shell.is-info-open .info-panel { display:block !important }`，
+     宽屏栅格第三列的展开是靠 `.app-shell.is-ready.is-info-open { --info-col: 330px }`。
+     只摘 is-open 的话，面板会被 translateX(100%) 推到屏幕外**但仍然参与布局**，
+     状态就变得自相矛盾（看不见、却还「开着」）。 */
+  appShell.classList.remove("is-info-open");
+  $("#info-toggle")?.classList.remove("is-active");
   document.body.style.overflow = "";
 }
 
