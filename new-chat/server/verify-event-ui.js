@@ -1,22 +1,23 @@
 /**
- * 指示灯运行时验证（重连 / 正在输入）
+ * 事件 → 界面 运行时验证
  *
- * 为什么单独开一个套件：
- * 这两个指示灯此前只测到「中继层把事件发出去」为止 ——
- * verify-status-sync 断言了 _scheduleReconnect 会 emit，
- * verify-silent-failures 断言了 onTyping 里有 serverId→本地 key 的映射。
- * **但「app.js 收到事件后到底有没有改 DOM」没人守。**
+ * 一句话：**事件发出去 ≠ 界面有反应。**
  *
- * 这不是假想的缺口，两个都是真修过的问题：
- * - is-connecting：CSS 和 HTML 初始态都齐了，唯独重连时没人切过去，
- *   断线后一直红着。静态断言当时看着是全绿的。
- * - typing-indicator：onTyping 拿 serverId 直接比 activeId（本地 key），
+ * 这类缺口不是假想的，本项目已经踩过四次：
+ * - `is-connecting`：CSS 和 HTML 初始态都齐了，唯独重连时没人切过去，
+ *   断线后一直红着。当时的静态断言全绿。
+ * - `typing-indicator`：onTyping 拿 serverId 直接比 activeId（本地 key），
  *   永远不相等 —— 事件到了、处理器跑了、界面纹丝不动。
+ * - `onRead`：静态只断言了「有这个分支」，没人验证消息状态真会变成「已读」。
+ * - `onRecall`：静态只断言了源码里出现 `is-recalled`，没人验证气泡真会变。
+ *
+ * 共同点：静态断言守的是**源码形状**，而故障出在"事件到达 → 界面变化"
+ * 这最后一跳。中间任何一环断了，界面都不动，而静态检查对它是瞎的。
  *
  * 所以这里在 jsdom 里跑真实 app.js，拿到它内部那个 relay 实例，
- * 真 emit 一次，然后数 DOM。事件发出去 ≠ 界面有反应。
+ * 真 emit 一次，然后数 DOM。
  *
- * 用法：node verify-indicators.js
+ * 用法：node verify-event-ui.js
  */
 
 const fs = require("fs");
@@ -36,7 +37,7 @@ function check(label, ok, detail = "") {
 const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
 
 (async () => {
-  console.log("\n═══ 指示灯运行时验证（重连 / 正在输入）═══\n");
+  console.log("\n═══ 事件 → 界面 运行时验证 ═══\n");
 
   const html = readSrc("index.html");
   const css = readSrc("styles.css");
@@ -147,6 +148,8 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
   window.__probe = {
     relay: () => relay,
     setState: (list, id) => { friends = list; activeId = id; },
+    setConversation: (key, msgs) => { conversations[key] = { id: key, messages: msgs }; },
+    render: () => renderMessages(),
   };
 }); // DOMContentLoaded`;
   const anchor = "}); // DOMContentLoaded";
@@ -210,13 +213,45 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     await new Promise((r) => setTimeout(r, 2200));
     const afterWait = !!typing && typing.classList.contains("is-visible");
     check("2 秒后自动收起（不会一直挂着）", !afterWait, afterWait ? "超时后仍然显示" : "");
+
+    console.log("\n6. 已读回执（消息状态要真的从「已送达」变成「已读」）");
+    const listText = () => window.document.querySelector("#message-list")?.textContent || "";
+    window.__probe.setConversation("bob", [
+      { id: "m1", from: "me", text: "你好", time: "10:00", status: "已送达" },
+    ]);
+    window.__probe.render();
+    check("基线：这条消息当前是「已送达」", listText().includes("已送达"),
+      listText().includes("已送达") ? "" : `实际「${listText().slice(0, 40)}」`);
+    /* 负例先行：不认识的发送方发来回执，不该动我这条消息 */
+    relay._emit("read", { from: "srv-ghost", payload: { ids: ["m1"] } });
+    check("陌生发送方的回执不会误改状态", listText().includes("已送达"),
+      listText().includes("已送达") ? "" : "被不相关的回执改掉了");
+    relay._emit("read", { from: "srv-bob", payload: { ids: ["m1"] } });
+    check("对方回执后状态变成「已读」（from 是 serverId，不是本地 key）",
+      listText().includes("已读"),
+      listText().includes("已读") ? "" : "仍是「已送达」—— 多半又是 id 口径对不上");
+
+    console.log("\n7. 撤回（对端撤回要真的把气泡换掉）");
+    window.__probe.setConversation("bob", [
+      { id: "m9", from: "bob", text: "这句话会被撤回", time: "10:01" },
+    ]);
+    window.__probe.render();
+    check("基线：能看到原文", listText().includes("这句话会被撤回"),
+      listText().includes("这句话会被撤回") ? "" : "原文没渲染出来");
+    relay._emit("recall", { from: "srv-bob", payload: { id: "m9" } });
+    const afterRecall = listText();
+    check("撤回后原文消失", !afterRecall.includes("这句话会被撤回"),
+      afterRecall.includes("这句话会被撤回") ? "原文还在气泡里" : "");
+    check("撤回后换成撤回占位",
+      afterRecall.includes("撤回了一条消息") || !!window.document.querySelector("#message-list .is-recalled"),
+      afterRecall.includes("撤回了一条消息") ? "" : `实际「${afterRecall.slice(0, 40)}」`);
   }
 
-  console.log("\n6. 运行时错误");
+  console.log("\n8. 运行时错误");
   const realErrors = jsErrors.filter((e) => !/Not implemented|Could not parse CSS|Not implemented: HTMLFormElement/i.test(e));
   check("无脚本运行时错误", realErrors.length === 0, realErrors.slice(0, 2).join(" | ") || "无");
 
-  console.log(`\n═══ 指示灯验证完成：通过 ${passed} 项，失败 ${failed} 项 ═══\n`);
+  console.log(`\n═══ 事件 → 界面 验证完成：通过 ${passed} 项，失败 ${failed} 项 ═══\n`);
   window.close();
   process.exit(failed === 0 ? 0 : 1);
 })().catch((e) => {

@@ -375,7 +375,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（672 项 / 21 个套件）
+# 另开一个终端：一次跑完所有套件（678 项 / 21 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -392,7 +392,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | `npm run test:status`   | 在线状态实时同步 + HSTS 直达 + 重连指示灯（含真实两端往返） | 69 |
 | `npm run test:prefs`    | 提示音 / 桌面通知 / 已读回执（死开关专项）             | 68 |
 | `npm run test:silent`   | 「不报错但功能失效」回归（重复 id / 同名处理器 / 假在线 / 死属性 / 死样式 / 静默吞异常 / id 口径） | 44 |
-| `npm run test:indicators` | 指示灯运行时（重连切琥珀色 / 「对方正在输入」真会显示 / 2 秒后收起） | 12 |
+| `npm run test:eventui`    | 事件→界面运行时（重连切琥珀色 / 「对方正在输入」真会显示 / 已读回执真的变「已读」 / 对端撤回真的换占位） | 18 |
 | `npm run test:layout`   | 三态响应式布局（6 个视口下的栅格与抽屉定位）                   | 33 |
 | `npm run test:mobile`   | 手机端交互落点与触控尺寸（真实点击底部导航）                    | 30 |
 | `npm run test:login`    | 登录流程、过场动画、连接指示灯                           | 26 |
