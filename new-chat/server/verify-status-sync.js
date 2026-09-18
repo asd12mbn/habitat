@@ -251,6 +251,68 @@ const USER_B = "status_sync_b";
 const USER_C = "status_sync_c";
 const PWD = "chat123456";
 
+/**
+ * 真实点击：用 jsdom 加载 index.html + app.js，真的去点一下「离开」。
+ *
+ * 为什么不能只靠源码正则：上一轮「图片放大后关不掉」就是
+ * HTML 里写着 data-action、JS 里却没有对应分支 —— 按钮看着在，点了没反应。
+ * 这种「静默失效」只有真的点一下才会暴露。
+ */
+async function domClickTest() {
+  console.log("\n6. 真实点击（jsdom 加载 index.html + app.js）");
+  let dom;
+  try {
+    const { JSDOM, VirtualConsole } = require("jsdom");
+    const html = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
+    const virtualConsole = new VirtualConsole();
+    dom = new JSDOM(html, {
+      url: "https://localhost/",
+      runScripts: "dangerously",
+      resources: "usable",
+      pretendToBeVisual: true,
+      virtualConsole,
+      beforeParse(window) {
+        window.indexedDB = undefined;
+        window.matchMedia = window.matchMedia || (() => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+        window.HTMLElement.prototype.scrollIntoView = () => {};
+        window.crypto = window.crypto || {};
+        if (!window.crypto.randomUUID) window.crypto.randomUUID = () => "x".repeat(36);
+        if (!window.crypto.subtle) window.crypto.subtle = {};
+        window.WebSocket = window.WebSocket || class { constructor() {} send() {} close() {} };
+      },
+    });
+    const { window } = dom;
+    for (const f of ["relay-client.js", "app.js"]) {
+      new window.Function(readSrc(`public/${f}`)).call(window);
+    }
+    await sleep(300);
+    window.document.dispatchEvent(new window.Event("DOMContentLoaded", { bubbles: true }));
+    await sleep(400);
+
+    check("初始显示为「在线」", window.document.querySelector("#self-status-text")?.textContent === "在线",
+      window.document.querySelector("#self-status-text")?.textContent || "缺失");
+
+    const awayBtn = window.document.querySelector('[data-status="away"]');
+    check("状态菜单里有「离开」这一项", !!awayBtn, "");
+    if (!awayBtn) return;
+
+    awayBtn.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    await sleep(200);
+
+    const text = window.document.querySelector("#self-status-text")?.textContent;
+    const dot = window.document.querySelector("#self-status-dot")?.className || "";
+    const saved = window.localStorage.getItem("habitat_self_status");
+    check("点击后顶部按钮真的变成「离开」", text === "离开", `实际=${text}`);
+    check("圆点样式换成 is-away", dot.includes("is-away"), dot);
+    check("已写入 localStorage（刷新后能还原）", saved === "away", `实际=${saved}`);
+  } catch (error) {
+    failed += 1;
+    console.log(`   ✗ jsdom 点击测试异常: ${error.message}`);
+  } finally {
+    try { dom?.window.close(); } catch { /* 忽略 */ }
+  }
+}
+
 (async () => {
   let a, b, c;
   try {
@@ -334,6 +396,8 @@ const PWD = "chat123456";
        反复注册会撞上 authLimiter，把限流伪装成功能失败。 */
     if (!process.env.KEEP_USERS) cleanupTestUsers(USER_A, USER_B, USER_C);
   }
+
+  await domClickTest();
 
   console.log(`\n═══ 状态同步验证完成：通过 ${passed} 项，失败 ${failed} 项 ═══\n`);
   process.exit(failed === 0 ? 0 : 1);
