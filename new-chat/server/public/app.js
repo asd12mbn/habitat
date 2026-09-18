@@ -1,8 +1,7 @@
 /* =================== 基础工具：必须最先定义 ===================
-   $ / $all 在其他模块的顶层就被调用，若声明位置靠后会触发
+   $ 在其他模块的顶层就被调用，若声明位置靠后会触发
    "Cannot access '$' before initialization"（TDZ）导致整个脚本失效。 */
 const $ = (selector) => document.querySelector(selector);
-const $all = (selector) => [...document.querySelectorAll(selector)];
 
 const CHIBI_STYLES = [
   { name: "豆豆", hair: "#3a4a42", shirt: "#bbdfcd", deep: "#a9cfbc", arm: "#93c4b0", accent: "#bbdfcd" },

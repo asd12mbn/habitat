@@ -194,6 +194,46 @@ console.log("\n7. data-* 属性（声明了没人读 / 读了没人声明 / 写�
     orphanWrites.map((a) => `data-${a}`).join(", "));
 }
 
+/* ── 8. 死样式 / 死函数 ── */
+console.log("\n8. CSS 变量与函数（定义了没人用 / 用了没定义）");
+{
+  /* 定义不一定在行首：`.app-shell.is-ready { --info-col: 0px; }` 就写在同一行。
+     先把 var(...) 挖掉再找 `--x:`，否则 var(--x, 0) 里的东西会混进来。 */
+  const cssNoVar = css.replace(/var\(\s*--[a-z0-9-]+[^)]*\)/g, "");
+  const varDefined = new Set([...cssNoVar.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+  for (const m of js.matchAll(/setProperty\(\s*["'](--[a-z0-9-]+)/g)) varDefined.add(m[1]);
+  for (const m of html.matchAll(/(--[a-z0-9-]+)\s*:/g)) varDefined.add(m[1]);
+  const varUsed = new Set([...css.matchAll(/var\(\s*(--[a-z0-9-]+)/g)].map((m) => m[1]));
+  for (const m of js.matchAll(/var\(\s*(--[a-z0-9-]+)/g)) varUsed.add(m[1]);
+
+  const deadVars = [...varDefined].filter((v) => !varUsed.has(v)).sort();
+  check("没有定义了却没人 var() 的 CSS 变量", deadVars.length === 0, deadVars.join(", "));
+  /* var(--x) 找不到定义时，那一条声明直接失效而且不报错 —— 典型的静默失效 */
+  const ghostVars = [...varUsed].filter((v) => !varDefined.has(v)).sort();
+  check("没有 var() 了却没定义的 CSS 变量（该声明会静默失效）", ghostVars.length === 0, ghostVars.join(", "));
+  check("CSS 变量扫描不是空跑", varDefined.size >= 20 && varUsed.size >= 20,
+    `定义 ${varDefined.size} / 使用 ${varUsed.size}`);
+
+  /* 死函数：定义了从没被调用。
+     \b 对 $ 这类非单词字符是失效的（$() 会被误判成死函数），
+     所以用「名字 + (」来数；再单独数一次裸名字，
+     照顾「当引用传、不打括号」的用法（addEventListener("click", foo)）。 */
+  const defs = new Set();
+  for (const m of app.matchAll(/^\s*function\s+([A-Za-z_$][\w$]*)\s*\(/gm)) defs.add(m[1]);
+  for (const m of app.matchAll(/^\s*(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(?[^=]*\)?\s*=>/gm)) defs.add(m[1]);
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const deadFns = [...defs].filter((name) => {
+    const e = esc(name);
+    const calls = (js.match(new RegExp(`${e}\\s*\\(`, "g")) || []).length;
+    const bare = (js.match(new RegExp(`\\b${e}\\b`, "g")) || []).length;
+    const inHtml = new RegExp(`${e}\\s*\\(`).test(html) || new RegExp(`\\b${e}\\b`).test(html);
+    return calls <= 1 && bare <= 1 && !inHtml;
+  }).sort();
+  check("app.js 里没有定义了却从没被调用的函数", deadFns.length === 0,
+    deadFns.map((f) => `${f}()`).join(", "));
+  check("死函数扫描不是空跑", defs.size >= 100, `${defs.size} 个定义`);
+}
+
 /* ── 运行时：jsdom 里真的数一遍重复 id ── */
 async function runtimeDomTest() {
   console.log("\n6. 运行时 DOM（jsdom 真实渲染后数一遍）");
