@@ -435,8 +435,8 @@ function cleanupTestUsers(...usernames) {
   } catch { /* 清理失败不影响结论 */ }
 }
 
-const USER_A = "prefs_feat_a";
-const USER_B = "prefs_feat_b";
+const USER_A = "verify_prefs_a";
+const USER_B = "verify_prefs_b";
 const PWD = "chat123456";
 
 (async () => {

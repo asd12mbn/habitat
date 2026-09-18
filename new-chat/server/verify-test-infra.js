@@ -176,6 +176,55 @@ const SCRIPTS = discoverScripts();
     /existsSync\(CONFIG\.DB_PATH\)/.test(cleanupBody), "");
   check("测试结束会调用清理", /cleanupTestUsers\(userA, userB\)/.test(relaySrc), "");
 
+  /* 每个 verify-*.js 套件都会往正式库里注册账号。
+     只要有套件自造了不在 TEST_PATTERNS 里的名字，它跑崩一次就会永久留在库里、
+     出现在每个登录用户的好友列表上 —— status_sync_* / prefs_feat_* 就是这么来的。
+     只查 **register**（登录已有账号不留残留，alice / bob 不算违规）。 */
+  const { TEST_PATTERNS } = require("./cleanup-test-users.js");
+  check("清理脚本的规则可被复用（作为唯一真源导出）",
+    Array.isArray(TEST_PATTERNS) && TEST_PATTERNS.length > 0, "");
+  const suiteFiles = fs.readdirSync(__dirname)
+    .filter((f) => /^verify-.*\.js$/.test(f) && f !== "verify-test-infra.js")
+    .concat(["test-relay.js", "demo-chat.js"]);
+  const offenders = [];
+  for (const f of suiteFiles) {
+    const src = read(f);
+    /* 先把 `const USER_A = "xxx"` 这类常量收进表，供下面按标识符回查 */
+    const consts = {};
+    for (const m of src.matchAll(/const\s+([A-Z][A-Z0-9_]*)\s*=\s*[`'"]([^`'"]+)[`'"]/g)) {
+      consts[m[1]] = m[2];
+    }
+    /* 注册点可能是直接 api(...)，也可能是 ensureAccount(USER_A, ...) 这类
+       辅助函数 —— 后者的 `username` 只是形参，字面量在**调用点**上。
+       所以要先找出「函数体里含 register」的辅助函数，再回溯它的调用点。 */
+    const helpers = new Set();
+    for (const m of src.matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/g)) {
+      if (src.slice(m.index, m.index + 800).includes("/api/auth/register")) helpers.add(m[1]);
+    }
+    const callSites = [
+      ...src.matchAll(/\/api\/auth\/register[^{]*\{[\s\S]{0,200}?username:\s*(?:`([^`]*)`|"([^"]*)"|'([^']*)'|([A-Za-z_$][\w$]*))/g),
+    ];
+    for (const h of helpers) {
+      const re = new RegExp(`\\b${h}\\(\\s*(?:\`([^\`]*)\`|"([^"]*)"|'([^']*)'|([A-Za-z_$][\\w$]*))`, "g");
+      callSites.push(...src.matchAll(re));
+    }
+    for (const m of callSites) {
+      const raw = m[1] ?? m[2] ?? m[3] ?? consts[m[4]];
+      if (!raw) continue;
+      /* 模板串里的 ${...} 换成字母占位符再判定（t_a_${stamp} → t_a_x） */
+      const name = raw.replace(/\$\{[^}]*\}/g, "x");
+      /* 故意用非法用户名去撞校验的用例（"a b!"）建不出账号，不算残留风险 */
+      if (/[^A-Za-z0-9_-]/.test(name)) continue;
+      if (!TEST_PATTERNS.some((re) => re.test(name))) offenders.push(`${f}:${name}`);
+    }
+  }
+  check("所有会注册账号的套件，账号名都能被清理脚本识别",
+    offenders.length === 0, offenders.slice(0, 5).join(" "));
+  /* demo-chat.js 也建账号，它同样不能按 hostname 判断要不要清理 */
+  const demoSrc = read("demo-chat.js");
+  check("demo-chat.js 的清理也不再依赖 hostname（历史坑 #2 同款）",
+    !/isLocal\s*=\s*\/\^https\?/.test(demoSrc) && /existsSync\(CONFIG\.DB_PATH\)/.test(demoSrc), "");
+
   /* ── 5. 限流不误伤正常登录（历史坑 #3） ── */
   console.log("\n5. 登录限流不误伤（历史坑 #3）");
   const serverSrc = stripComments(read("server.js"));

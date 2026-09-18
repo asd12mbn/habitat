@@ -246,9 +246,9 @@ function cleanupTestUsers(...usernames) {
   } catch { /* 清理失败不影响结论 */ }
 }
 
-const USER_A = "status_sync_a";
-const USER_B = "status_sync_b";
-const USER_C = "status_sync_c";
+const USER_A = "verify_status_a";
+const USER_B = "verify_status_b";
+const USER_C = "verify_status_c";
 const PWD = "chat123456";
 
 /**

@@ -190,11 +190,14 @@ const find = (c, type) => c.inbox.filter((m) => m.type === type);
 /* 演示账号不留在库里 —— 否则用户登录后好友列表会被
    demo_alice_xxxxx 这类账号塞满。仅在本机直连时执行。 */
 process.on("exit", () => {
-  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(BASE);
-  if (!isLocal) return;
   try {
     const Database = require("better-sqlite3");
     const CONFIG = require("./src/config");
+    /* 判断条件必须是「数据库文件就在本机」，**不能**是「BASE 的 hostname 是 localhost」。
+       用局域网 IP（https://10.16.89.12:3101）跑演示时 hostname 不是 localhost，
+       于是清理被整段跳过 —— demo_alice_xxxxx 就这么永久留在库里，
+       出现在每个登录用户的好友列表上。库在本机就删，就这么简单。 */
+    if (!CONFIG.DB_PATH || !require("fs").existsSync(CONFIG.DB_PATH)) return;
     const db = new Database(CONFIG.DB_PATH);
     const del = db.prepare("DELETE FROM users WHERE username = ?");
     del.run(U1);
