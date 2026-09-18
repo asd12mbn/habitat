@@ -47,6 +47,13 @@ const app = express();
 app.set("trust proxy", CONFIG.TRUST_PROXY); // 位于 nginx 之后时取真实客户端 IP
 app.disable("x-powered-by");
 
+/* 进程启动时刻。改了 server.js / src/*.js 却不重启，服务会一直跑着旧代码 ——
+   这个坑踩过两次（最典型的一次：加完 file 分支没重启，两端文件探针全部超时，
+   排查时被伪装成「网络不通」）。把启动时刻报出去，就有办法让别人替我们记住：
+   对比源码 mtime 与 startedAt，一眼看出该不该重启。
+   注意 public/ 下的静态文件是每次请求读盘的，改动不需要重启，不参与比较。 */
+const STARTED_AT = new Date().toISOString();
+
 /* ========== 安全响应头（内联 SVG / data: 图标需要放宽 CSP） ========== */
 app.use(
   helmet({
@@ -483,7 +490,7 @@ app.post("/api/ws-ticket", apiLimiter, authMiddleware, (req, res) => {
 
 /* --- 健康检查 --- */
 app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", ...store.debug() });
+  res.json({ status: "ok", startedAt: STARTED_AT, ...store.debug() });
 });
 
 /* --- 存活探针（供负载均衡/监控使用，极轻量） --- */

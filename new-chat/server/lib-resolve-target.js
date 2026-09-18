@@ -129,6 +129,35 @@ async function isOurService(port) {
 }
 
 /**
+ * 向运行中的服务问它是什么时候启动的。
+ *
+ * 用途：`server.js` / `src/*.js` 改了却不重启，服务会一直跑旧代码 ——
+ * 这个坑本项目踩过两次（最典型的一次是加完 file 分支没重启，两端文件探针
+ * 全部超时，排查时被伪装成「网络不通」）。有了启动时刻，就能拿它和源码
+ * mtime 比对，把「该不该重启」变成一条机器能回答的问题。
+ *
+ * 旧版本服务没有 startedAt 字段，返回 null —— 调用方要能容忍，
+ * 别把「问不出来」当成「需要重启」。
+ */
+async function queryStartedAt(base) {
+  const prev = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2000);
+    const res = await fetch(`${base.replace(/\/$/, "")}/api/health`, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body?.startedAt || null;
+  } catch {
+    return null;
+  } finally {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = prev;
+  }
+}
+
+/**
  * 解析出应该测哪个地址。
  * @returns {Promise<{base:string, host:string, port:string, source:string}>}
  */
@@ -182,4 +211,4 @@ async function resolveTarget() {
   return { base: `${scheme}://${hh}:3101`, host: hh, port: "3101", source: "默认值", scheme };
 }
 
-module.exports = { resolveTarget, lanIPv4, listeningPorts, isOurService, probeService };
+module.exports = { resolveTarget, lanIPv4, listeningPorts, isOurService, probeService, queryStartedAt };
