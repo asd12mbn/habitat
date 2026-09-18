@@ -98,6 +98,30 @@ TLS_KEY=certs/key.pem
 > 「局域网访问必须配证书，否则加密不可用」——
 > 看到这句就别急着测局域网，先跑 `npm run gen:cert`。
 
+### 忘了写 https:// 也能进
+
+启用 TLS 后，服务端在**同一个端口**上同时接受 HTTPS 与明文 HTTP，
+命中明文的请求一律 302 跳到同域名同端口的 `https://`，路径与查询串保持不变：
+
+```
+$ curl -i http://10.16.89.12:3101/app.js
+HTTP/1.1 302 Found
+Location: https://10.16.89.12:3101/app.js
+Cache-Control: no-store
+```
+
+这一点看着像小优化，其实很关键：只开 HTTPS 的服务收到明文握手会**直接断连**，
+浏览器只给一句「无法访问此网站」，完全看不出是协议写错了。
+另开一个端口做跳转解决不了问题 —— 写错的是**这个端口上的协议**，不是端口本身。
+
+实现方式是偷看 TCP 首字节分流：TLS 握手固定以 `0x16` 开头，
+明文 HTTP 请求行首字节一定是方法名的大写字母。
+用 302 而不是 301，是因为 301 会被浏览器永久缓存，
+换端口或换证书之后会一路跳去旧地址。
+
+明文分支**只做跳转，不跑应用** —— 绝不能让页面在 `http://` 下加载出来，
+否则 `crypto.subtle` 不存在，页面看着正常、消息却永远发不出去。
+
 > 想彻底消除「不受信任」提示，需要受信任证书：
 > 见下文「配置域名与 HTTPS」。生产环境务必走那条路径。
 
@@ -122,7 +146,7 @@ new-chat/server/
 │  └─ relay-client.js     WebSocket 客户端（同源自动发现地址）
 ├─ test-relay.js          服务端端到端测试（48 项，跑完自动清理测试账号）
 ├─ verify-test-infra.js   测试基础设施自检（44 项，防「脚本自己坏了」）
-├─ verify-secure-context.js 安全上下文与 HTTPS（23 项，防加密静默失效）
+├─ verify-secure-context.js 安全上下文与 HTTPS（37 项，防加密静默失效 + HTTP 自动跳转）
 ├─ verify-e2e-decrypt.js  端到端解密与重连凭据（25 项，含真实中继往返）
 ├─ verify-decrypt-heal.js app.js 密钥自愈行为（4 项，jsdom 跑真实代码）
 ├─ verify-ws-constants.js 连接状态判断不依赖全局常量（7 项）
@@ -330,7 +354,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（408 项）
+# 另开一个终端：一次跑完所有套件（422 项）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -345,7 +369,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | `npm run test:layout` | 三态响应式布局（6 个视口下的栅格与抽屉定位） | 33 |
 | `npm run test:mobile` | 手机端交互落点与触控尺寸（真实点击底部导航） | 30 |
 | `npm run test:login` | 登录流程、过场动画、连接指示灯 | 26 |
-| `npm run test:secure` | 安全上下文与 HTTPS（防加密静默失效） | 23 |
+| `npm run test:secure` | 安全上下文与 HTTPS + HTTP 自动跳转 | 37 |
 | `npm run test:e2e` | 端到端解密 + 一次性票据（可跑真实中继） | 25 |
 | `npm run test:chat` | 收 / 发消息链路（含真实 DOM 交互） | 19 |
 | `npm run test:info` | 详情面板开关行为 | 12 |

@@ -1,5 +1,6 @@
 const http = require("http");
 const https = require("https");
+const net = require("net");
 const path = require("path");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -517,7 +518,61 @@ app.use((err, _req, res, _next) => {
  * 加密函数一调用就抛 TypeError，消息静默发不出去。
  * 所以只要不是 localhost 开发，都应该配上证书。
  */
-let server;
+/**
+ * 把明文 HTTP 请求 302 到同域名、同端口的 https。
+ *
+ * 用 302 而不是 301：301 会被浏览器**永久缓存**，开发期换端口、换证书之后
+ * 会一路跳去旧地址，排查起来非常费劲。
+ */
+function toHttpsRedirect(req, res) {
+  const host = req.headers.host || `localhost:${CONFIG.HTTP_PORT}`;
+  const target = `https://${host}${req.url || "/"}`;
+  res.writeHead(302, {
+    Location: target,
+    "Cache-Control": "no-store",
+    "Content-Type": "text/plain; charset=utf-8",
+  });
+  res.end(`302 跳转：${target}\n（本服务仅提供 HTTPS —— 端到端加密需要安全上下文）\n`);
+}
+
+/**
+ * 在同一个端口上同时接受 HTTPS 与明文 HTTP。
+ *
+ * 为什么要绕这么一下：用户几乎一定会先输入 http://<IP>:3101，
+ * 而只开 https 的服务收到明文握手时会直接断连，
+ * 浏览器只给一句「无法访问此网站」，根本看不出是协议写错了。
+ * **另开一个端口做跳转解决不了问题** —— 用户写错的是这个端口上的协议，不是端口本身。
+ *
+ * 原理：TLS 握手的首字节固定是 0x16（Handshake），
+ * 明文 HTTP 请求行的首字节一定是方法名的大写字母（G/P/O/H/D…）。
+ * 偷看一个字节就足以区分，然后把连接交给对应的服务器处理。
+ */
+function createProtocolMultiplexer(httpsServer, httpServer) {
+  const listener = net.createServer((socket) => {
+    socket.once("data", (chunk) => {
+      if (!chunk || chunk.length === 0) {
+        socket.destroy();
+        return;
+      }
+      socket.pause();
+      socket.unshift(chunk); // 把这个字节放回流里，交给下游服务器重新读
+      const isTls = chunk[0] === 0x16;
+      try {
+        (isTls ? httpsServer : httpServer).emit("connection", socket);
+      } catch {
+        socket.destroy();
+        return;
+      }
+      process.nextTick(() => socket.resume());
+    });
+    socket.on("error", () => socket.destroy());
+  });
+  return listener;
+}
+
+let server;         // 对外监听的 socket（启用 TLS 时是分流器）
+let protocolTarget; // 真正承载业务的服务器 —— WebSocket 的 upgrade 挂在它身上
+
 if (CONFIG.TLS_ENABLED) {
   let tlsOptions;
   try {
@@ -538,12 +593,16 @@ if (CONFIG.TLS_ENABLED) {
      让用户点「继续访问」即可 —— 这是自签证书的固有代价，
      浏览器仍会把它视为安全上下文，crypto.subtle 可正常使用。
      想彻底消除警告需用受信任证书（见 README 的域名与 HTTPS 一节）。 */
-  server = https.createServer(tlsOptions, app);
+  const httpsServer = https.createServer(tlsOptions, app);
+  const httpServer = http.createServer(toHttpsRedirect);
+  server = createProtocolMultiplexer(httpsServer, httpServer);
+  protocolTarget = httpsServer;
 } else {
   server = http.createServer(app);
+  protocolTarget = server;
 }
 
-const { wss, issueTicket: issueWsTicket } = createRelayServer(server);
+const { wss, issueTicket: issueWsTicket } = createRelayServer(protocolTarget);
 
 const SCHEME = CONFIG.TLS_ENABLED ? "https" : "http";
 const WS_SCHEME = CONFIG.TLS_ENABLED ? "wss" : "ws";
@@ -557,6 +616,7 @@ server.listen(CONFIG.HTTP_PORT, CONFIG.HOST, () => {
   console.log(`  数据 : ${CONFIG.DB_PATH}`);
   if (CONFIG.TLS_ENABLED) {
     console.log(`  TLS  : 已启用（${path.basename(CONFIG.TLS_CERT)}）`);
+    console.log(`  HTTP : 同端口明文访问自动 302 到 https`);
   } else {
     /* 这条提示很重要：http 下端到端加密会直接失效，
        但界面看不出异常（好友仍显示在线），只有发消息时才默默失败。 */

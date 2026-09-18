@@ -57,6 +57,43 @@ const configSrc = read("src/config.js");
   check("未启用 TLS 时启动日志会提示加密不可用",
     /未启用[\s\S]{0,200}(局域网|加密)/.test(serverSrc), "");
 
+  /* ══ 一之二、同端口 HTTP → HTTPS 自动跳转 ══
+     真实故障：用户输 http://<IP>:<端口>，而服务只监听 https，
+     明文握手直接断连，浏览器只给一句「无法访问此网站」，
+     完全看不出是协议写错了。
+     注意：**另开一个端口做跳转解决不了这个问题** ——
+     写错的是这个端口上的协议，不是端口本身。 */
+  console.log("\n1b. 同端口 HTTP → HTTPS 自动跳转");
+
+  check("引入了 net 模块（做 TLS/明文分流需要裸 socket）",
+    /require\(\s*["']net["']\s*\)/.test(serverSrc), "");
+  check("存在协议分流函数", /function createProtocolMultiplexer\s*\(/.test(serverSrc), "");
+  check("用 TCP 首字节 0x16 判定 TLS 握手",
+    /chunk\[0\]\s*===\s*0x16/.test(serverSrc), "");
+  /* 偷看的那个字节必须放回流里，否则 TLS 握手会少一个字节，
+     症状是 https 也连不上 —— 比不加分流还糟。 */
+  check("偷看的字节会被 unshift 放回流中",
+    /socket\.unshift\(\s*chunk\s*\)/.test(serverSrc), "");
+  check("分流前 pause、分流后 resume（避免首字节竞态）",
+    /socket\.pause\(\)/.test(serverSrc) && /socket\.resume\(\)/.test(serverSrc), "");
+  check("按判定结果把连接交给对应的服务器",
+    /emit\(\s*["']connection["']\s*,\s*socket\s*\)/.test(serverSrc), "");
+  check("分流器是实际监听的对象",
+    /server\s*=\s*createProtocolMultiplexer\(/.test(serverSrc), "");
+  /* upgrade 必须挂在 httpsServer 上：挂在分流器上收不到 upgrade 事件，
+     wss 握手会全部失败，症状是「页面能开但永远未连接」。 */
+  check("WebSocket 挂在 HTTPS 服务器而非分流器上",
+    /createRelayServer\(\s*protocolTarget\s*\)/.test(serverSrc), "");
+  check("明文分支只做跳转、不跑应用（不能把应用暴露在明文下）",
+    /http\.createServer\(\s*toHttpsRedirect\s*\)/.test(serverSrc), "");
+  /* 302 而不是 301：301 被浏览器永久缓存，换端口 / 换证书后一路跳去旧地址 */
+  check("跳转用 302 而非 301（301 会被永久缓存）",
+    /writeHead\(\s*302/.test(serverSrc) && !/writeHead\(\s*301/.test(serverSrc), "");
+  check("跳转响应带 no-store", /["']no-store["']/.test(serverSrc), "");
+  check("跳转保留原始路径与查询串", /\$\{req\.url/.test(serverSrc), "");
+  check("跳转到同域名同端口的 https", /https:\/\/\$\{host\}/.test(serverSrc), "");
+  check("启动日志说明明文会自动跳转", /明文访问自动 302 到 https/.test(serverSrc), "");
+
   /* ══ 二、证书生成能力 ══ */
   console.log("\n2. 自签证书生成");
 
