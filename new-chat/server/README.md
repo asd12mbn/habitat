@@ -391,7 +391,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（804 项 / 23 个套件）
+# 另开一个终端：一次跑完所有套件（802 项 / 23 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -403,7 +403,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | `npm test`              | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全 / ICE 组装） | 55 |
 | `npm run test:infra`    | 测试基础设施自检（端口口径 / 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 67 |
 | `npm run test:fresh`    | 运行中的服务跑的是不是当前代码（服务自报启动时刻 vs 源码 mtime） | 4 |
-| `npm run test:deploy`   | 部署包各部分是否自相矛盾（端口三处一致 / schema 与 store.js 一致 / 脚本不指向包外文件 / nginx 升级头 / 脚本语法与 LF 换行 / 包里无密钥） | 38 |
+| `npm run test:deploy`   | 部署包各部分是否自相矛盾（端口三处一致 / schema 与 store.js 一致 / 脚本不指向包外文件 / nginx 升级头 / 脚本语法 / 包里无密钥） | 36 |
 | `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 35 |
 | `npm run test:file`     | 附件传输与通话计时器                                | 29 |
 | `npm run test:crypto`   | 端到端加密实证（线路上无明文 / 第三方解不开）        | 17 |
