@@ -1,0 +1,23 @@
+# ── 依赖 ──
+node_modules/
+
+# ── 敏感信息：绝不能进版本库 ──
+# .env 含 TOKEN_SECRET，泄露即可伪造任意用户身份
+.env
+# SQLite 数据库，含全部账号与密文消息
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# ── 日志 ──
+*.log
+logs/
+
+# ── 本地工具产物 ──
+.workbuddy-ai/
+
+# ── 系统 ──
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,3 +1,9 @@
+/* =================== 基础工具：必须最先定义 ===================
+   $ / $all 在其他模块的顶层就被调用，若声明位置靠后会触发
+   "Cannot access '$' before initialization"（TDZ）导致整个脚本失效。 */
+const $ = (selector) => document.querySelector(selector);
+const $all = (selector) => [...document.querySelectorAll(selector)];
+
 const CHIBI_STYLES = [
   { name: "豆豆", hair: "#3a4a42", shirt: "#bbdfcd", deep: "#a9cfbc", arm: "#93c4b0", accent: "#bbdfcd" },
   { name: "小樱", hair: "#5a4238", shirt: "#f0c7bb", deep: "#e2b0a1", arm: "#d8a898", accent: "#f6b8a8" },
@@ -87,6 +93,7 @@ const iconPaths = {
   'arrow-up-right': '<path d="M7 17 17 7M7 7h10v10"/>',
   'arrow-right': '<path d="M5 12h14M13 6l6 6-6 6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  'chevron-left': '<path d="m15 18-6-6 6-6"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   'check-double': '<path d="m2 12 4 4L16 6M9 16l3 3 8-9"/>',
   'check-circle': '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
@@ -151,11 +158,24 @@ function showApp() {
   setTimeout(() => appLoading.classList.add("is-hidden"), 50);
 }
 
+/** 缓存服务端下发的连接配置（WS 地址 + ICE 服务器），供 relay 与 WebRTC 复用 */
+function applyServerConfig(res) {
+  if (!res) return;
+  if (typeof res.wsUrl === "string" && res.wsUrl) {
+    window.__habitatWsUrl = res.wsUrl;
+    try { localStorage.setItem("habitat_ws_url", res.wsUrl); } catch {}
+  }
+  if (Array.isArray(res.iceServers) && res.iceServers.length) {
+    window.__habitatIceServers = res.iceServers;
+  }
+}
+
 async function handleLogin(username, password) {
   try {
     const res = await api("/api/auth/login", { username, password });
     if (res.token) {
       setToken(res.token);
+      applyServerConfig(res);
       return res.user;
     }
     showToast(res.error || "登录失败");
@@ -169,6 +189,7 @@ async function handleRegister(username, displayName, password) {
   try {
     const reg = await api("/api/auth/register", { username, password, displayName });
     if (reg.user) {
+      applyServerConfig(reg);
       return handleLogin(username, password);
     }
     showToast(reg.error || "注册失败");
@@ -218,6 +239,11 @@ const mobileNav = $("#mobile-nav");
 const menuBtn = $("#menu-btn");
 const sidebarClose = $("#sidebar-close");
 const infoPanelClose = $("#info-panel-close");
+const mobileBackBtn = $("#mobile-back-btn");
+
+/* 移动端断点：与 CSS 保持一致（≤720px 为手机单列） */
+const MOBILE_BREAKPOINT = 720;
+const isMobileView = () => window.innerWidth <= MOBILE_BREAKPOINT;
 
 function openDrawer(drawer) {
   if (!drawer) return;
@@ -233,10 +259,41 @@ function closeDrawers() {
   document.body.style.overflow = "";
 }
 
+/* ---------- 手机端页面栈：会话列表页 ↔ 聊天页 ---------- */
+
+/** 进入聊天页（手机上隐藏列表、显示聊天） */
+function enterChatView() {
+  if (!isMobileView()) return;
+  appShell.classList.add("is-chat-open");
+  closeDrawers();
+  // 记录历史，使手机返回键能回到列表而不是退出页面
+  try {
+    if (!history.state?.habitatChat) history.pushState({ habitatChat: true }, "");
+  } catch {}
+}
+
+/** 返回会话列表页 */
+function backToList(popHistory = true) {
+  if (!appShell.classList.contains("is-chat-open")) return;
+  appShell.classList.remove("is-chat-open");
+  appShell.classList.remove("is-info-open");
+  closeDrawers();
+  if (popHistory) {
+    try { if (history.state?.habitatChat) history.back(); } catch {}
+  }
+}
+
+/* 浏览器/手机返回键：优先关闭浮层，其次返回列表 */
+window.addEventListener("popstate", () => {
+  if (infoPanel.classList.contains("is-open")) { closeDrawers(); return; }
+  if (appShell.classList.contains("is-chat-open")) backToList(false);
+});
+
 document.addEventListener("click", (e) => {
   const action = e.target.closest("[data-action]")?.dataset.action;
   if (!action) return;
   if (action === "open-sidebar") openDrawer(sidebar);
+  if (action === "back-to-list") backToList();
   if (action === "toggle-info") {
     infoPanel.classList.toggle("is-open");
     drawerBackdrop.classList.toggle("is-visible", infoPanel.classList.contains("is-open"));
@@ -248,45 +305,62 @@ document.addEventListener("click", (e) => {
 drawerBackdrop?.addEventListener("click", closeDrawers);
 sidebarClose?.addEventListener("click", closeDrawers);
 infoPanelClose?.addEventListener("click", closeDrawers);
+mobileBackBtn?.addEventListener("click", () => backToList());
 
-/* 移动端底部导航 */
+/* 手机端底部导航：消息=会话列表，通讯录=打开侧栏抽屉，设置/我=打开详情抽屉 */
 mobileNav?.addEventListener("click", (e) => {
   const btn = e.target.closest(".nav-item");
   if (!btn) return;
   const tab = btn.dataset.tab;
-  if (tab) {
-    mobileNav.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("is-active", b === btn));
-    // 简单的 Tab 切换逻辑：显示对应抽屉
-    if (tab === "contacts") openDrawer(sidebar);
-    if (tab === "chats") closeDrawers();
-    if (tab === "settings" || tab === "profile") openDrawer(infoPanel);
+  if (!tab) return;
+
+  mobileNav.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("is-active", b === btn));
+
+  if (tab === "chats") {
+    // 回到会话列表页（关闭聊天页与所有浮层）
+    appShell.classList.remove("is-chat-open");
+    appShell.classList.remove("is-info-open");
+    closeDrawers();
+    return;
   }
+  if (tab === "contacts") { closeDrawers(); openDrawer(sidebar); return; }
+  if (tab === "settings" || tab === "profile") { closeDrawers(); openDrawer(infoPanel); }
 });
 
-/* 移动端检测：≤720px 显示底部导航和菜单按钮 */
+/* 移动端检测：≤720px 显示底部导航、菜单按钮与返回按钮 */
 function updateMobileUI() {
-  const isMobile = window.innerWidth <= 720;
-  if (menuBtn) menuBtn.hidden = !isMobile;
-  if (mobileNav) mobileNav.hidden = !isMobile;
-  if (!isMobile) {
-    sidebar.classList.remove("is-open");
-    infoPanel.classList.remove("is-open");
-    drawerBackdrop.classList.remove("is-visible");
-    document.body.style.overflow = "";
+  const mobile = isMobileView();
+  if (mobileNav) mobileNav.hidden = !mobile;
+  // 手机端列表页本身就是通讯录，无需额外的菜单按钮
+  if (menuBtn) menuBtn.hidden = true;
+  if (!mobile) {
+    // 退出移动端布局时清理移动端专属状态，避免残留
+    appShell.classList.remove("is-chat-open");
+    appShell.classList.remove("is-info-open");
+    closeDrawers();
   }
 }
 
 window.addEventListener("resize", updateMobileUI);
+window.addEventListener("orientationchange", () => setTimeout(updateMobileUI, 120));
 updateMobileUI();
 
-/* 触摸滑动关闭抽屉 */
+/* 触摸滑动手势：左滑收起，右滑返回 */
 let touchStartX = 0;
-document.addEventListener("touchstart", (e) => { touchStartX = e.touches[0].clientX; }, { passive: true });
+let touchStartY = 0;
+document.addEventListener("touchstart", (e) => {
+  touchStartX = e.touches[0].clientX;
+  touchStartY = e.touches[0].clientY;
+}, { passive: true });
 document.addEventListener("touchend", (e) => {
   const dx = e.changedTouches[0].clientX - touchStartX;
-  if (Math.abs(dx) > 80) {
-    if (dx < 0 && sidebar.classList.contains("is-open")) closeDrawers();
-    if (dx > 0 && infoPanel.classList.contains("is-open")) closeDrawers();
+  const dy = e.changedTouches[0].clientY - touchStartY;
+  // 仅在水平位移明显大于垂直位移时判定为滑动，避免与纵向滚动冲突
+  if (Math.abs(dx) < 80 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+  if (dx < 0) {
+    if (sidebar.classList.contains("is-open") || infoPanel.classList.contains("is-open")) closeDrawers();
+  } else if (isMobileView() && appShell.classList.contains("is-chat-open")) {
+    backToList();
   }
 }, { passive: true });
 
@@ -327,7 +401,6 @@ let vaultDb;
 const DB_NAME = "habitat-private-vault";
 const DB_VERSION = 1;
 
-const $ = (selector) => document.querySelector(selector);
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char]));
 function messageMatches(message, needle) {
   if (!needle) return true;
@@ -349,12 +422,27 @@ const nowTime = () => new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute
 
 function getToken() { return localStorage.getItem("habitat_token"); }
 function setToken(t) { if (t) localStorage.setItem("habitat_token", t); else localStorage.removeItem("habitat_token"); }
+/**
+ * 轻量 API 客户端。
+ * @param {string} path   接口路径
+ * @param {object|null} body 请求体；传 __method 可覆盖 HTTP 方法（如 PATCH）
+ */
 function api(path, body, token) {
+  const method = body?.__method || (body ? "POST" : "GET");
+  const payload = body ? { ...body } : undefined;
+  if (payload) delete payload.__method;
+
   return fetch(path, {
-    method: body ? "POST" : "GET",
+    method,
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  }).then((r) => r.json());
+    body: payload ? JSON.stringify(payload) : undefined,
+  })
+    .then(async (r) => {
+      const data = await r.json().catch(() => ({}));
+      // 统一把 HTTP 状态带出来，便于调用方区分「业务失败」与「网络异常」
+      return { ...data, __status: r.status, __ok: r.ok };
+    })
+    .catch(() => ({ error: "网络异常，请检查连接", __status: 0, __ok: false }));
 }
 
 function requestToPromise(request) {
@@ -647,7 +735,9 @@ function selectFriend(id) {
   renderFriends($("#friend-search").value);
   renderMessages();
   renderInfo();
-  showToast(`已切换到 ${friend.name} 的私密会话`);
+  // 手机上切换到聊天页（列表 → 聊天），桌面端无副作用
+  enterChatView();
+  scrollMessages();
 }
 
 function scrollMessages() {
@@ -788,6 +878,40 @@ function readProfile() {
   try { return JSON.parse(localStorage.getItem("habitat_profile") || "{}"); } catch { return {}; }
 }
 function readCustomAvatar() { return localStorage.getItem("habitat_avatar") || ""; }
+
+/* ---------- 资料同步：服务端为准，本地作离线缓存 ---------- */
+
+/** 把资料保存到服务端（失败不阻塞界面，仅提示） */
+async function saveProfileToServer(profile) {
+  if (!getToken()) { showToast("资料已保存到本机"); return; }
+  try {
+    const res = await api("/api/me", { ...profile, __method: "PATCH" }, getToken());
+    if (res.user) {
+      currentUser = res.user;
+      showToast("个人资料已同步到账号");
+    } else {
+      showToast(res.error || "资料已保存到本机，同步失败");
+    }
+  } catch {
+    showToast("资料已保存到本机，网络异常未能同步");
+  }
+}
+
+/** 登录后用服务端资料覆盖本地缓存，保证换设备一致 */
+function hydrateProfileFromServer(user) {
+  if (!user) return;
+  const profile = readProfile();
+  const merged = {
+    displayName: user.displayName || profile.displayName || "",
+    bio: user.bio ?? profile.bio ?? "",
+    avatarColor: user.avatarColor || profile.avatarColor || "avatar-self",
+  };
+  try { localStorage.setItem("habitat_profile", JSON.stringify(merged)); } catch {}
+  if (user.avatar && /^data:image\//.test(user.avatar)) {
+    try { localStorage.setItem("habitat_avatar", user.avatar); } catch {}
+  }
+}
+
 function setAvatarVisual(container, name) {
   const custom = readCustomAvatar();
   if (custom) container.innerHTML = `<img class="avatar-img" alt="头像" src="${custom}">`;
@@ -1042,10 +1166,19 @@ async function appendIncoming(key, text) {
 }
 
 /* ── 音视频通话（WebRTC，信令经中继转发） ── */
-const ICE_SERVERS = { iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }] };
+
+/* ICE 服务器由服务端下发（可在 .env 配置 STUN/TURN），
+   未下发时回退到公共 STUN。跨运营商/4G 通话需在服务端配置 TURN。 */
+const DEFAULT_ICE_SERVERS = { iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }] };
+function currentIceServers() {
+  const fromServer = relay?.iceServers || window.__habitatIceServers;
+  return Array.isArray(fromServer) && fromServer.length ? { iceServers: fromServer } : DEFAULT_ICE_SERVERS;
+}
+
 let callSession = null;
 let incomingOffer = null;
 let typingSentAt = 0;
+let lastCallError = "";
 
 function setCallStatus(text) {
   const el = $("#call-status");
@@ -1081,7 +1214,7 @@ function endCall(notify = true) {
   if (peerName) showToast(`与 ${peerName} 的通话已结束`);
 }
 function createPC(serverId) {
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const pc = new RTCPeerConnection(currentIceServers());
   pc.onicecandidate = (event) => {
     if (event.candidate && relay) relay.sendSignal("call-ice", serverId, { candidate: event.candidate.toJSON() });
   };
@@ -1090,9 +1223,14 @@ function createPC(serverId) {
     if (remote) remote.srcObject = event.streams[0];
   };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === "connected") setCallStatus("通话中");
-    if (["failed", "disconnected"].includes(pc.connectionState) && callSession) {
-      endCall(true);
+    if (!callSession) return;
+    if (pc.connectionState === "connected") { setCallStatus("通话中"); lastCallError = ""; }
+    if (pc.connectionState === "failed") {
+      endCall(false);
+      showToast(lastCallError || "通话连接失败，可能是网络不通（如双方均在严格 NAT 下需服务器配置 TURN）");
+    }
+    if (pc.connectionState === "disconnected") {
+      endCall(false);
       showToast("通话连接已断开");
     }
   };
@@ -1102,6 +1240,10 @@ async function startCall(friend, video) {
   if (callSession) { showToast("当前正在通话中"); return; }
   if (!relay || !relay.isConnected()) { showToast("通话需要先连接中继服务"); return; }
   if (!friend) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showToast("当前浏览器不支持通话，或页面不在安全上下文（需 HTTPS）");
+    return;
+  }
   let localStream;
   try {
     localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
@@ -1140,10 +1282,17 @@ async function acceptIncomingCall() {
   callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null };
   showCallOverlay(callSession, callSession.video);
   setCallStatus("正在接通…");
-  await pc.setRemoteDescription({ type: "offer", sdp: payload.sdp });
-  const answer = await pc.createAnswer();
-  await pc.setLocalDescription(answer);
-  relay.sendSignal("call-answer", from, { sdp: answer.sdp });
+  try {
+    await pc.setRemoteDescription({ type: "offer", sdp: payload.sdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    relay.sendSignal("call-answer", from, { sdp: answer.sdp });
+  } catch (error) {
+    console.error("[call] 接听失败", error);
+    endCall(true);
+    showToast("接听失败，请重试");
+    return;
+  }
   incomingOffer = null;
   $("#incoming-backdrop").hidden = true;
 }
@@ -1420,12 +1569,38 @@ document.addEventListener("click", (event) => {
   }
   if (action === "save-profile") {
     const name = $("#profile-name-input").value.trim() || "林知夏";
-    const profile = { displayName: name, bio: $("#profile-bio-input").value.trim(), avatarColor: profileDraftColor || "avatar-self" };
+    const bio = $("#profile-bio-input").value.trim();
+    const avatarColor = profileDraftColor || "avatar-self";
+    const profile = { displayName: name, bio, avatarColor };
+    // 先写本地，保证界面即时生效；再同步到服务端，实现多设备一致
     localStorage.setItem("habitat_profile", JSON.stringify(profile));
     applyProfileToUI();
     $("#profile-display-name").textContent = name;
     renderSelfAvatarPreview(name);
-    showToast("个人资料已保存到本机");
+    saveProfileToServer(profile);
+  }
+  if (action === "change-password") {
+    const current = $("#pwd-current").value;
+    const next = $("#pwd-new").value;
+    const confirm = $("#pwd-confirm").value;
+    const hint = $("#pwd-hint");
+    /* 前端先做一轮校验，避免无谓的网络往返；真正的校验仍以服务端为准。 */
+    const fail = (msg) => { hint.textContent = msg; hint.classList.add("danger-text"); };
+    if (!current) return fail("请输入当前密码");
+    if (next.length < 6) return fail("新密码至少 6 位");
+    if (next !== confirm) return fail("两次输入的新密码不一致");
+    if (next === current) return fail("新密码不能与当前密码相同");
+    hint.classList.remove("danger-text");
+    hint.textContent = "正在提交…";
+    api("/api/me/password", { oldPassword: current, newPassword: next }, getToken()).then((res) => {
+      if (res.__ok && res.ok !== false) {
+        hint.textContent = "密码已更新，下次登录请使用新密码";
+        ["#pwd-current", "#pwd-new", "#pwd-confirm"].forEach((sel) => { $(sel).value = ""; });
+        showToast("密码已更新");
+      } else {
+        fail(res.error || "修改失败，请稍后重试");
+      }
+    });
   }
   if (action === "toggle-info") {
     const open = $("#info-panel").classList.toggle("is-open");
@@ -1529,7 +1704,14 @@ $("#avatar-input").addEventListener("change", async (event) => {
     applyProfileToUI();
     renderSelfAvatarPreview($("#profile-name-input").value.trim() || "林知夏");
     $("#remove-avatar-btn").hidden = false;
-    showToast("头像已更新，保存在本机");
+    // 同步到服务端，换设备也能看到同一头像
+    if (getToken()) {
+      api("/api/me/avatar", { avatar: dataUrl }, getToken()).then((res) => {
+        showToast(res.user ? "头像已更新并同步" : "头像已更新并保存在本机");
+      });
+    } else {
+      showToast("头像已更新，保存在本机");
+    }
   } catch {
     showToast("头像读取失败，请换一张试试");
   }
@@ -1590,6 +1772,7 @@ const initializeApp = async () => {
       const me = await api("/api/me", null, token);
       if (me.user) {
         currentUser = me.user;
+        applyServerConfig(me);
         await initAfterAuth();
         return;
       }
@@ -1604,6 +1787,11 @@ const initializeApp = async () => {
 const initAfterAuth = async () => {
   if (!currentUser || !getToken()) return;
 
+  /* 登录后用服务端资料覆盖本地缓存：
+     换设备 / 清缓存后昵称、头像、签名仍保持一致。 */
+  hydrateProfileFromServer(currentUser);
+  applyProfileToUI();
+
   try {
     const list = await api("/api/users", null, getToken());
     friends = (list.users || []).map((u) => ({
@@ -1617,7 +1805,7 @@ const initAfterAuth = async () => {
   /* ── 连接中继 ── */
   if (currentUser && getToken()) {
     try {
-      relay = new RelayClient("ws://192.168.21.1:3000/relay");
+      relay = new RelayClient(window.__habitatWsUrl);
       relay.onHello((data) => {
         currentUser = data.user;
         data.onlineUsers.forEach((uid) => {
@@ -1699,6 +1887,25 @@ const initAfterAuth = async () => {
           showToast(`与 ${envelope.payload?.reason === "declined" ? "对方拒绝了通话" : "对方已挂断"}`);
         }
       });
+      /* 中继错误：限流/断线等要显式提示，否则呼叫会「静默失败」 */
+      relay.onError((err) => {
+        if (!err) return;
+        if (err.code === "RATE_LIMITED") {
+          showToast(err.message || "操作过于频繁，请稍后重试");
+          return;
+        }
+        if (err.code === "UNAUTHORIZED") {
+          showToast("登录状态已失效，请重新登录");
+          setToken(null);
+          return;
+        }
+        if (err.code === "NOT_CONNECTED") return; // 已由断线提示覆盖，避免重复弹窗
+        if (err.code === "TOO_LARGE") { showToast("消息过大，请压缩后再发送"); return; }
+        if (err.code === "OFFLINE_DELIVERED") return; // 已由 offlineDelivered 处理
+      });
+      relay.onOfflineDelivered((count) => {
+        if (count > 0) showToast(`已收到 ${count} 条离线消息`);
+      });
       try { await relay.connect(getToken()); } catch (e) { showToast("中继连接失败，消息将仅保存在本机"); }
       window.__relayUser = currentUser?.username;
       window.__relayConnected = () => relay?.isConnected();
@@ -1708,7 +1915,10 @@ const initAfterAuth = async () => {
         pending: [...pendingOutbound.entries()].map(([k, v]) => [k, v.length]),
         sentTo: [...keySentTo],
       });
-    } catch {}
+    } catch (error) {
+      console.warn("[relay] 初始化失败", error);
+    }
+  }
 
   renderFriends();
   renderMessages();
@@ -1729,4 +1939,4 @@ initializeApp().catch((error) => {
   showToast("应用初始化失败，请刷新页面重试");
 });
 
-});
+}); // DOMContentLoaded

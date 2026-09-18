@@ -1,15 +1,126 @@
+const path = require("path");
+
+const ROOT = path.join(__dirname, "..");
+
+/* ---------- 环境变量解析工具 ---------- */
+
+/** 去掉包裹的引号（"x" / 'x'）并 trim，避免 ".env 写了引号导致字面量被当成值" */
+function unquote(value) {
+  if (value == null) return value;
+  let v = String(value).trim();
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+    v = v.slice(1, -1);
+  }
+  return v;
+}
+
+function num(raw, fallback) {
+  const v = Number.parseInt(unquote(raw), 10);
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function bool(raw, fallback = false) {
+  const v = unquote(raw);
+  if (v == null || v === "") return fallback;
+  return ["1", "true", "yes", "on"].includes(v.toLowerCase());
+}
+
+/* ---------- 运行环境 ---------- */
+
+const NODE_ENV = unquote(process.env.NODE_ENV) || "development";
+const IS_PROD = NODE_ENV === "production";
+
 const WS_PATH = "/relay";
+const HTTP_PORT = num(process.env.PORT, 3000);
+const HOST = unquote(process.env.HOST) || "0.0.0.0";
+
+/* 数据库路径：环境变量优先，默认落在项目内 data/ 目录（跨平台，无需 D 盘） */
+const DB_PATH = unquote(process.env.DB_PATH) || path.join(ROOT, "data", "habitat.db");
+
+/* 反向代理层数：nginx 单层反代填 1；直连公网填 0。
+   切勿使用 true —— 那会让客户端伪造 X-Forwarded-For 绕过 IP 限流。 */
+const TRUST_PROXY = (() => {
+  const raw = unquote(process.env.TRUST_PROXY);
+  if (raw === undefined || raw === "" || raw === "true") return 1; // 默认按 nginx 单层反代处理
+  if (raw === "false") return 0;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : 1;
+})();
+const CORS_ORIGIN = (unquote(process.env.CORS_ORIGIN) || "")
+  .split(",")
+  .map((s) => unquote(s))
+  .filter(Boolean);
+
+/* ICE 服务器：支持 STUN/TURN，多个用逗号分隔；TURN 需 TURN_USERNAME/TURN_CREDENTIAL */
+const ICE_SERVERS = (unquote(process.env.ICE_SERVERS) || "stun:stun.l.google.com:19302")
+  .split(",")
+  .map((s) => unquote(s))
+  .filter(Boolean);
+const TURN_URLS = (unquote(process.env.TURN_URLS) || "").split(",").map((s) => unquote(s)).filter(Boolean);
+const TURN_USERNAME = unquote(process.env.TURN_USERNAME) || "";
+const TURN_CREDENTIAL = unquote(process.env.TURN_CREDENTIAL) || "";
+
+function buildIceServers() {
+  const stunUrls = ICE_SERVERS.filter((u) => !u.startsWith("turn:") && !u.startsWith("turns:"));
+  const turnUrls = [...ICE_SERVERS.filter((u) => u.startsWith("turn:") || u.startsWith("turns:")), ...TURN_URLS];
+  const servers = [];
+  if (stunUrls.length) servers.push({ urls: stunUrls });
+  if (turnUrls.length) {
+    const turn = { urls: turnUrls };
+    if (TURN_USERNAME) turn.username = TURN_USERNAME;
+    if (TURN_CREDENTIAL) turn.credential = TURN_CREDENTIAL;
+    servers.push(turn);
+  }
+  return servers;
+}
+
+/* 生产环境必须显式配置的密钥 */
+const TOKEN_SECRET = unquote(process.env.TOKEN_SECRET) || "";
+if (IS_PROD && (!TOKEN_SECRET || TOKEN_SECRET.length < 32 || TOKEN_SECRET.includes("change-this"))) {
+  console.error(
+    "\n[config] 生产环境必须配置 TOKEN_SECRET（至少 32 字符的随机字符串）。\n" +
+    "         生成方式：node -e \"console.log(require('crypto').randomBytes(48).toString('base64url'))\"\n" +
+    "         然后写入 .env 的 TOKEN_SECRET=...\n"
+  );
+  process.exit(1);
+}
 
 const CONFIG = {
-  HTTP_PORT: parseInt(process.env.PORT) || 3000,
-  HOST: process.env.HOST || "0.0.0.0",
+  ROOT,
+  NODE_ENV,
+  IS_PROD,
+  HTTP_PORT,
+  HOST,
   WS_PATH,
-  PUBLIC_URL: process.env.PUBLIC_URL || process.env.WS_URL || "ws://172.24.12.208:3000/relay",
-  TOKEN_SECRET: process.env.TOKEN_SECRET || "change-me-in-production",
-  TOKEN_TTL_MS: 24 * 60 * 60 * 1000,
-  MAX_MESSAGE_BYTES: 256 * 1024,
-  RATE_LIMIT_MS: 200,
-  CLEANUP_INTERVAL_MS: 60_000,
+  DB_PATH,
+
+  /* 留空则按请求 Host 动态推导 ws(s):// 地址，换服务器无需改配置 */
+  PUBLIC_URL: unquote(process.env.PUBLIC_URL) || "",
+  CORS_ORIGIN,
+  TRUST_PROXY,
+
+  TOKEN_SECRET: TOKEN_SECRET || "habitat-dev-only-secret-not-for-production",
+  TOKEN_TTL_MS: num(process.env.TOKEN_TTL_MS, 30 * 24 * 60 * 60 * 1000), // 30 天
+  WS_TICKET_TTL_MS: num(process.env.WS_TICKET_TTL_MS, 60 * 1000),       // WS 一次性票据 60 秒
+
+  MAX_MESSAGE_BYTES: num(process.env.MAX_MESSAGE_BYTES, 256 * 1024), // 单条密文消息上限
+  RATE_LIMIT_MS: num(process.env.RATE_LIMIT_MS, 200),                // 普通消息最小发送间隔
+  SIGNAL_BURST_LIMIT: num(process.env.SIGNAL_BURST_LIMIT, 120),      // 信令 10 秒窗口内上限（防刷，不误伤）
+  SIGNAL_WINDOW_MS: num(process.env.SIGNAL_WINDOW_MS, 10_000),
+  /* 头像以 base64 随 JSON 上传，base64 比原始字节膨胀约 33%。
+     前端已把头像压到 128px/JPEG，1mb 有充足余量；
+     沿用 64kb 会直接把正常头像判为 413。 */
+  MAX_JSON_BYTES: unquote(process.env.MAX_JSON_BYTES) || "1mb",
+
+  OFFLINE_QUEUE_LIMIT: num(process.env.OFFLINE_QUEUE_LIMIT, 100),               // 每用户离线暂存条数
+  OFFLINE_QUEUE_TTL_MS: num(process.env.OFFLINE_QUEUE_TTL_MS, 24 * 60 * 60 * 1000),
+  OFFLINE_QUEUE_TOTAL_LIMIT: num(process.env.OFFLINE_QUEUE_TOTAL_LIMIT, 5000),  // 全局暂存上限，防内存打爆
+
+  CLEANUP_INTERVAL_MS: num(process.env.CLEANUP_INTERVAL_MS, 60_000),
+  HEARTBEAT_TIMEOUT_MS: num(process.env.HEARTBEAT_TIMEOUT_MS, 90_000),
+
+  ICE_SERVERS: buildIceServers(),
+  ALLOW_REGISTER: bool(process.env.ALLOW_REGISTER, true),
 };
 
 module.exports = CONFIG;

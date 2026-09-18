@@ -1,108 +1,349 @@
+/**
+ * 栖息地 · 中转服务端到端测试
+ *
+ * 用法：
+ *   node test-relay.js                        # 默认 http://localhost:3000
+ *   BASE=http://localhost:3010 node test-relay.js
+ *
+ * 覆盖：注册/登录/资料/鉴权 · 密文中继 · presence · typing ·
+ *      密钥交换 · 离线补投 · 通话信令（含「发消息后立即拨号」回归）· 限流边界
+ */
+
 const WebSocket = require("ws");
 
-const WS_URL = "ws://192.168.21.1:3000/relay";
+const BASE = (process.env.BASE || "http://localhost:3000").replace(/\/$/, "");
+const WS_BASE = BASE.replace(/^http/, "ws");
+// 与服务端 MAX_MESSAGE_BYTES 默认值保持一致（仅用于构造超限测试数据）
+const CONFIG_LIMIT = Number.parseInt(process.env.MAX_MESSAGE_BYTES, 10) || 256 * 1024;
+
+let passed = 0;
+let failed = 0;
+
+function check(label, ok, detail = "") {
+  if (ok) {
+    passed += 1;
+    console.log(`   ✓ ${label}${detail ? `  ${detail}` : ""}`);
+  } else {
+    failed += 1;
+    console.log(`   ✗ ${label}${detail ? `  ${detail}` : ""}`);
+  }
+}
 
 async function api(path, body, token) {
-  const res = await fetch(`http://192.168.21.1:3000${path}`, {
+  const res = await fetch(`${BASE}${path}`, {
     method: body ? "POST" : "GET",
-    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
-  return res.json();
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 登录，不存在则注册后再登录 */
+async function ensureAccount(username, password, displayName) {
+  const login = await api("/api/auth/login", { username, password });
+  if (login.data.token) return login.data;
+
+  const reg = await api("/api/auth/register", { username, password, displayName });
+  if (!reg.data.user) throw new Error(`账号 ${username} 注册失败: ${JSON.stringify(reg.data)}`);
+
+  const retry = await api("/api/auth/login", { username, password });
+  if (!retry.data.token) throw new Error(`账号 ${username} 登录失败`);
+  return retry.data;
 }
 
 function connect(token) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`${WS_URL}?token=${token}`);
-    const state = { ws, received: [], presence: [], typing: [], keyExchange: [] };
+    const ws = new WebSocket(`${WS_BASE}/relay?token=${encodeURIComponent(token)}`);
+    const state = { ws, inbox: [] };
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`连接超时（${WS_BASE}/relay，已收到 ${state.inbox.length} 条消息）`));
+    }, 8000);
+
     ws.on("message", (raw) => {
-      const msg = JSON.parse(raw.toString());
-      if (msg.type === "hello") resolve(state);
-      if (msg.type === "message") state.received.push(msg);
-      if (msg.type === "presence") state.presence.push(msg);
-      if (msg.type === "typing") state.typing.push(msg);
-      if (msg.type === "key-exchange") state.keyExchange.push(msg);
+      let msg;
+      try { msg = JSON.parse(raw.toString()); } catch { return; }
+      state.inbox.push(msg);
+      if (msg.type === "hello" && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        state.hello = msg;
+        resolve(state);
+      }
     });
-    ws.on("error", reject);
-    setTimeout(() => reject(new Error("连接超时")), 5000);
+
+    ws.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    ws.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`连接被关闭，code=${code}`));
+    });
   });
 }
 
-function send(ws, data) {
-  ws.send(JSON.stringify(data));
-}
-
-async function loginOrRegister(username, password, displayName) {
-  const login = await api("/api/auth/login", { username, password });
-  if (login.token) return login;
-  const reg = await api("/api/auth/register", { username, password, displayName });
-  if (!reg.user) throw new Error(`${username} 登录/注册失败`);
-  return api("/api/auth/login", { username, password });
-}
+const send = (state, data) => state.ws.send(JSON.stringify(data));
+const of = (state, type) => state.inbox.filter((m) => m.type === type);
 
 (async () => {
-  console.log("── 栖息地中继服务 · 端到端测试 ──\n");
+  const stamp = Date.now().toString(36).slice(-6);
+  console.log(`\n═══ 栖息地 · 中转服务端到端测试 ═══\n目标: ${BASE}\n`);
 
-  // 1. 登录两个用户（首次运行会自动注册）
-  const zhixia = await loginOrRegister("zhixia", "1234", "林知夏");
-  const yan = await loginOrRegister("yan", "1234", "沈砚");
-  console.log("1. 登录成功:", zhixia.user.displayName, "+", yan.user.displayName);
+  /* ── 1. 健康检查 ── */
+  console.log("1. 健康检查");
+  const health = await api("/api/health");
+  check("健康检查返回 ok", health.data.status === "ok");
+  check("存活探针 /healthz", (await fetch(`${BASE}/healthz`)).status === 200);
 
-  // 2. 双方建立 WebSocket 连接
-  const [connA, connB] = await Promise.all([
-    connect(zhixia.token),
-    connect(yan.token),
-  ]);
-  console.log("2. WebSocket 连接建立，hello 握手完成");
+  /* ── 2. 注册与登录 ── */
+  console.log("\n2. 注册 / 登录 / 鉴权");
+  const userA = `t_a_${stamp}`;
+  const userB = `t_b_${stamp}`;
+  const password = "secret123";
 
-  // 等待 presence 广播送达
-  await new Promise((r) => setTimeout(r, 300));
+  const regA = await api("/api/auth/register", { username: userA, password, displayName: "测试甲" });
+  /* 连续跑测试会撞上登录接口的防风控限流（10 分钟 40 次）。
+     这是生产环境的正确行为，不是缺陷——此时应提示换端口而非报一堆假失败。 */
+  if (regA.status === 429) {
+    console.log("\n⚠ 登录接口触发限流（429）。这是预期的防爆破行为。");
+    console.log("  请等待约 10 分钟，或换一个端口重启服务端后重跑：");
+    console.log("    PORT=3011 node server.js");
+    console.log("    BASE=http://localhost:3011 node test-relay.js\n");
+    process.exit(2);
+  }
+  check("注册新用户返回 201", regA.status === 201 && !!regA.data.user);
+  check("注册响应带 wsUrl（动态推导，非硬编码）", typeof regA.data.wsUrl === "string" && regA.data.wsUrl.endsWith("/relay"), regA.data.wsUrl);
+  check("注册响应带 iceServers", Array.isArray(regA.data.iceServers));
 
-  // 3. 验证 presence 互相广播
-  const aSawYanOnline = connA.presence.some((p) => p.userId === yan.user.id && p.online);
-  console.log("3. 在线状态广播:", aSawYanOnline ? "通过 ✓" : "失败 ✗");
+  const dup = await api("/api/auth/register", { username: userA, password, displayName: "重复" });
+  check("重复用户名被拒（409）", dup.status === 409);
 
-  // 4. 沈砚 → 林知夏 发送加密消息（模拟密文）
-  const fakeCipher = { cipherText: "kJ8f3k2jF9...", iv: "AAAABBBBCCCC" };
-  send(connB.ws, { type: "message", to: zhixia.user.id, payload: fakeCipher });
+  const weak = await api("/api/auth/register", { username: `t_w_${stamp}`, password: "123" });
+  check("弱密码被拒（400）", weak.status === 400);
 
-  await new Promise((r) => setTimeout(r, 300));
+  check("非法用户名被拒（400）", (await api("/api/auth/register", { username: "a b!", password })).status === 400);
 
-  const gotMessage = connA.received.find((m) => m.from === yan.user.id);
-  const payloadMatch = gotMessage && JSON.stringify(gotMessage.payload) === JSON.stringify(fakeCipher);
-  console.log("4. 消息中继（密文转发）:", gotMessage ? `收到，payload 完整 ${payloadMatch ? "✓" : "✗"}` : "失败 ✗");
+  const loginA = await api("/api/auth/login", { username: userA, password });
+  check("已有账号登录成功", !!loginA.data.token);
 
-  // 5. 打字指示器
-  send(connB.ws, { type: "typing", to: zhixia.user.id });
-  await new Promise((r) => setTimeout(r, 300));
-  const gotTyping = connA.typing.some((t) => t.from === yan.user.id);
-  console.log("5. 打字状态转发:", gotTyping ? "通过 ✓" : "失败 ✗");
+  // 第二个账号：注册后登录（后续用于双端互发消息与通话）
+  await api("/api/auth/register", { username: userB, password, displayName: "测试乙" });
+  const loginB = await api("/api/auth/login", { username: userB, password });
+  check("第二账号登录成功", !!loginB.data.token);
 
-  // 6. 密钥交换信令
-  send(connB.ws, { type: "key-exchange", to: zhixia.user.id, payload: { publicKey: "BASE64KEY" } });
-  await new Promise((r) => setTimeout(r, 300));
-  const gotKey = connA.keyExchange.find((k) => k.from === yan.user.id && k.payload?.publicKey === "BASE64KEY");
-  console.log("6. 密钥交换信令:", gotKey ? "通过 ✓" : "失败 ✗");
+  const badLogin = await api("/api/auth/login", { username: userA, password: "wrong-password" });
+  check("错误密码被拒（401）", badLogin.status === 401);
 
-  // 7. 错误 token 应被拒绝
-  const badConn = await new Promise((resolve) => {
-    const ws = new WebSocket(`${WS_URL}?token=bad-token`);
+  const noAuth = await api("/api/users");
+  check("未带 token 访问受保护接口被拒（401）", noAuth.status === 401);
+
+  const tokenA = loginA.data.token;
+  const tokenB = loginB.data.token;
+
+  /* ── 3. 资料接口 ── */
+  console.log("\n3. 用户资料");
+  const me = await api("/api/me", null, tokenA);
+  check("获取当前用户", me.data.user?.username === userA);
+
+  const patched = await fetch(`${BASE}/api/me`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenA}` },
+    body: JSON.stringify({ displayName: "测试甲改", bio: "你好", avatarColor: "avatar-mint" }),
+  });
+  const patchedData = await patched.json();
+  check("更新资料成功", patchedData.user?.displayName === "测试甲改" && patchedData.user?.bio === "你好");
+
+  /* 修改密码：错误原密码必须被拒，正确原密码才能改，且改后旧密码立即失效 */
+  const wrongOld = await api("/api/me/password", { oldPassword: "definitely-wrong", newPassword: "newpass123" }, tokenA);
+  check("原密码错误时拒绝修改", wrongOld.status === 400);
+
+  const tooShort = await api("/api/me/password", { oldPassword: password, newPassword: "123" }, tokenA);
+  check("新密码过短被拒（400）", tooShort.status === 400);
+
+  const changed = await api("/api/me/password", { oldPassword: password, newPassword: "newpass123" }, tokenA);
+  check("原密码正确时修改成功", changed.status === 200 && changed.data.ok === true);
+
+  const oldPwdLogin = await api("/api/auth/login", { username: userA, password: password });
+  check("改密后旧密码无法登录（401）", oldPwdLogin.status === 401);
+
+  const newPwdLogin = await api("/api/auth/login", { username: userA, password: "newpass123" });
+  check("改密后新密码可登录", newPwdLogin.status === 200 && !!newPwdLogin.data.token);
+
+  /* 改密会使旧 token 失效（服务端按会话吊销），后续环节统一改用新 token */
+  const tokenA2 = newPwdLogin.data.token || tokenA;
+
+  /* 头像上传：前端压到 128px/JPEG 后以 base64 传输，base64 会膨胀约 33%。
+     服务端 MAX_JSON_BYTES 若仍是 64kb，正常头像会被 413 挡掉。 */
+  const avatarOk = await api(
+    "/api/me/avatar",
+    { avatar: "data:image/jpeg;base64," + "A".repeat(120_000) },
+    tokenA2
+  );
+  check("约 160KB 的头像可上传（JSON 体积上限已放宽）", avatarOk.status === 200 && !!avatarOk.data.user, `status=${avatarOk.status}`);
+
+  const avatarBadType = await api("/api/me/avatar", { avatar: "data:text/html;base64,PHNjcmlwdD4=" }, tokenA2);
+  check("非图片类型的 data URI 被拒（防 XSS）", avatarBadType.status === 400);
+
+  const avatarTooBig = await api(
+    "/api/me/avatar",
+    { avatar: "data:image/jpeg;base64," + "A".repeat(500_000) },
+    tokenA2
+  );
+  check("超大头像被拒（413）", avatarTooBig.status === 413);
+
+  /* ── 4. WebSocket 连接与握手 ── */
+  console.log("\n4. WebSocket 握手");
+  const connA = await connect(tokenA2);
+  const connB = await connect(tokenB);
+  check("双方连接建立并收到 hello", !!connA.hello && !!connB.hello);
+  check("hello 携带在线用户列表", Array.isArray(connA.hello.onlineUsers));
+  check("hello 下发 iceServers（供前端建通话）", Array.isArray(connA.hello.iceServers), JSON.stringify(connA.hello.iceServers));
+
+  await sleep(300);
+  const presenceSeen = connA.inbox.some((m) => m.type === "presence" && m.userId === loginB.data.user.id && m.online);
+  check("presence 广播对方上线", presenceSeen);
+
+  /* ── 5. 密文消息中继 ── */
+  console.log("\n5. 密文消息中继");
+  const cipher = { ct: "kJ8f3k2jF9", iv: "AAAABBBBCCCC" };
+  send(connB, { type: "message", to: loginA.data.user.id, payload: cipher });
+  await sleep(400);
+
+  const relayed = of(connA, "message").find((m) => m.from === loginB.data.user.id);
+  check("消息成功中继到对方", !!relayed);
+  check("密文 payload 原样透传（服务端不可读）", JSON.stringify(relayed?.payload) === JSON.stringify(cipher));
+  check("发送方收到 ack", of(connB, "ack").length > 0);
+
+  /* ── 6. 打字状态 ── */
+  console.log("\n6. 打字状态");
+  send(connB, { type: "typing", to: loginA.data.user.id });
+  await sleep(300);
+  check("typing 转发成功", of(connA, "typing").some((t) => t.from === loginB.data.user.id));
+
+  /* ── 7. 密钥交换 ── */
+  console.log("\n7. 密钥交换");
+  send(connB, { type: "key-exchange", to: loginA.data.user.id, payload: { publicKey: "BASE64_PUB_KEY" } });
+  await sleep(300);
+  check("key-exchange 转发成功", of(connA, "key-exchange").some((k) => k.payload?.publicKey === "BASE64_PUB_KEY"));
+
+  /* ── 8. 通话信令：核心回归 ── */
+  console.log("\n8. 通话信令（WebRTC）");
+
+  // 8.1 回归：发完消息立刻拨号，信令不得被限流丢弃
+  const errsBefore = of(connB, "error").length;
+  send(connB, { type: "message", to: loginA.data.user.id, payload: { ct: "x", iv: "y" } });
+  send(connB, { type: "call-offer", to: loginA.data.user.id, payload: { sdp: "OFFER_SDP", video: true } });
+  await sleep(500);
+  check(
+    "【回归】发消息后立即拨号，call-offer 未被限流丢弃",
+    of(connA, "call-offer").some((c) => c.from === loginB.data.user.id),
+  );
+  check("【回归】该场景无 RATE_LIMITED 报错", of(connB, "error").length === errsBefore);
+
+  // 8.2 完整握手：answer + ICE + end
+  send(connA, { type: "call-answer", to: loginB.data.user.id, payload: { sdp: "ANSWER_SDP" } });
+  for (let i = 0; i < 6; i += 1) {
+    send(connA, { type: "call-ice", to: loginB.data.user.id, payload: { candidate: { candidate: `cand-${i}` } } });
+  }
+  await sleep(500);
+  check("call-answer 转发到主叫方", of(connB, "call-answer").some((c) => c.payload?.sdp === "ANSWER_SDP"));
+  check("ICE 候选全部转发（6 条）", of(connB, "call-ice").length === 6, `实际 ${of(connB, "call-ice").length} 条`);
+
+  // 8.3 信令突发不误伤
+  const burstBefore = of(connB, "error").length;
+  for (let i = 0; i < 30; i += 1) {
+    send(connB, { type: "call-ice", to: loginA.data.user.id, payload: { candidate: { candidate: `burst-${i}` } } });
+  }
+  await sleep(500);
+  check("30 条信令连发不触发限流（网络抖动重传）", of(connB, "error").length === burstBefore);
+
+  // 8.4 挂断
+  send(connB, { type: "call-end", to: loginA.data.user.id, payload: { reason: "hangup" } });
+  await sleep(300);
+  check("call-end 转发成功", of(connA, "call-end").some((c) => c.payload?.reason === "hangup"));
+
+  /* ── 9. ping / pong 心跳 ── */
+  console.log("\n9. 心跳");
+  send(connA, { type: "ping" });
+  await sleep(300);
+  check("ping 返回 pong", of(connA, "pong").length > 0);
+
+  /* ── 10. 离线补投 ── */
+  console.log("\n10. 离线消息补投");
+  connB.ws.close();
+  await sleep(400);
+  send(connA, { type: "message", to: loginB.data.user.id, payload: { ct: "OFFLINE_CT", iv: "OFFLINE_IV" } });
+  await sleep(400);
+
+  const connB2 = await connect(tokenB);
+  await sleep(500);
+  const offlineMsg = of(connB2, "message").find((m) => m.payload?.ct === "OFFLINE_CT");
+  check("离线期间的密文消息在重连后补投", !!offlineMsg);
+  check("补投后发送 offline-delivered 通知", of(connB2, "offline-delivered").length > 0);
+
+  /* ── 11. 边界与安全 ── */
+  console.log("\n11. 边界与安全");
+
+  const badTokenCode = await new Promise((resolve) => {
+    const ws = new WebSocket(`${WS_BASE}/relay?token=bad-token-value`);
     ws.on("close", (code) => resolve(code));
     ws.on("error", () => resolve(-1));
-    setTimeout(() => resolve(-2), 3000);
+    setTimeout(() => resolve(-2), 4000);
   });
-  console.log("7. 无效 token 拒绝:", badConn === 4001 ? "通过 ✓ (code 4001)" : `失败 ✗ (code ${badConn})`);
+  check("无效 token 被拒绝（4001）", badTokenCode === 4001, `code=${badTokenCode}`);
 
-  // 8. 超大消息拒绝
-  send(connB.ws, { type: "message", to: zhixia.user.id, payload: "x".repeat(300 * 1024) });
-  await new Promise((r) => setTimeout(r, 300));
+  // 非法 JSON 与未知类型都只在协议层被拒，不影响连接存活
+  connA.ws.send("这不是 JSON{{{");
+  await sleep(400);
+  check("非法 JSON 被拒（BAD_JSON）", of(connA, "error").some((e) => e.code === "BAD_JSON"));
 
-  console.log("\n── 测试完成 ──");
+  const unknownErrBefore = of(connA, "error").length;
+  send(connA, { type: "totally-unknown-type", to: loginB.data.user.id });
+  await sleep(400);
+  check("未知消息类型被拒（UNKNOWN_TYPE）", of(connA, "error").slice(unknownErrBefore).some((e) => e.code === "UNKNOWN_TYPE"));
 
-  connA.ws.close();
-  connB.ws.close();
-  process.exit(0);
+  // 超大消息放在最后：即使连接被重置也不影响前面的断言。
+  // 体量取「业务上限 + 32KB」——足以触发业务层 TOO_LARGE，又低于协议层 maxPayload(2×上限)，
+  // 从而验证「被友好拒绝且连接保持可用」，而非被协议层直接掐断。
+  const oversized = "x".repeat(CONFIG_LIMIT + 32 * 1024);
+  const errsBeforeSize = of(connA, "error").length;
+  send(connA, { type: "message", to: loginB.data.user.id, payload: oversized });
+  await sleep(600);
+  const connAlive = connA.ws.readyState === 1;
+  check(
+    "超大消息被拒且连接保持可用（TOO_LARGE）",
+    connAlive && of(connA, "error").slice(errsBeforeSize).some((e) => e.code === "TOO_LARGE"),
+    connAlive ? "" : "连接被中断",
+  );
+
+  /* ── 12. 登出吊销 ── */
+  console.log("\n12. 会话吊销");
+  const logout = await api("/api/auth/logout", {}, tokenA2);
+  check("登出成功", logout.data.ok === true);
+  check("登出后 token 失效", (await api("/api/me", null, tokenA2)).status === 401);
+
+  /* ── 收尾 ── */
+  try { connA.ws.close(); } catch { /* ignore */ }
+  try { connB2.ws.close(); } catch { /* ignore */ }
+  try { connB.ws.close(); } catch { /* ignore */ }
+
+  console.log(`\n═══ 测试完成：通过 ${passed} 项，失败 ${failed} 项 ═══\n`);
+  process.exit(failed === 0 ? 0 : 1);
 })().catch((err) => {
-  console.error("测试失败:", err.message);
+  console.error("\n测试异常终止:", err.message);
   process.exit(1);
 });

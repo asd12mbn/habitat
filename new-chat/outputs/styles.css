@@ -38,7 +38,12 @@ body { position: relative; }
 .loader { animation: spin .9s linear infinite; border: 3px solid var(--line); border-top-color: var(--green); border-radius: 50%; height: 28px; width: 28px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .app-shell { display: none; }
-.app-shell.is-ready { display: grid; grid-template-columns: 286px minmax(440px, 1fr) 0px; grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden; transition: grid-template-columns .38s cubic-bezier(.33, 1, .38, 1); }
+/* 三态自适应布局：
+   ≥1181px  桌面三列（通讯录 / 聊天 / 会话详情）
+   721-1180 平板双列（通讯录 + 聊天，详情改为浮层抽屉）
+   ≤720px   手机单列页面栈（列表页 ↔ 聊天页，用 .is-chat-open 切换）
+   高度用 100dvh：移动端浏览器地址栏收起/展开时不会留白或溢出 */
+.app-shell.is-ready { display: grid; grid-template-columns: 286px minmax(440px, 1fr) 0px; grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; overflow: hidden; transition: grid-template-columns .38s cubic-bezier(.33, 1, .38, 1); }
 .app-shell.is-ready.is-info-open { grid-template-columns: 286px minmax(440px, 1fr) 330px; }
 body { font-size: 14px; }
 button, input, textarea, select { font: inherit; }
@@ -115,7 +120,7 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
 .preview-foot .primary-button { width: auto; }
 
 /* ── 音视频通话 ── */
-.call-overlay { align-items: center; background: #0c110f; display: flex; flex-direction: column; inset: 0; position: fixed; z-index: 60; }
+.call-overlay { align-items: center; background: #0c110f; display: flex; flex-direction: column; inset: 0; height: 100dvh; position: fixed; z-index: 60; }
 .call-overlay[hidden] { display: none; }
 #call-remote-video { height: 100%; inset: 0; object-fit: cover; position: absolute; width: 100%; }
 .call-center { align-items: center; display: flex; flex-direction: column; gap: 20px; left: 0; position: absolute; right: 0; top: 16vh; }
@@ -144,6 +149,22 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
 .incoming-actions button:hover { transform: translateY(-1px); }
 #incoming-decline { background: var(--danger-soft); color: var(--danger); }
 #incoming-accept { background: var(--green); color: #fff; }
+
+/* 通话界面 · 手机适配（安全区、触控尺寸、视频画中画位置） */
+@media (max-width: 720px) {
+  .call-center { top: 12vh; gap: 14px; }
+  .call-info strong { font-size: 17px; }
+  .call-actions { bottom: calc(28px + env(safe-area-inset-bottom)); gap: 22px; }
+  .call-actions button { height: 68px; width: 68px; font-size: 10px; }
+  .call-actions button .icon { height: 22px; width: 22px; }
+  .call-local-video { bottom: calc(126px + env(safe-area-inset-bottom)); height: 132px; right: 12px; width: 96px; }
+  .call-audio-avatar { height: 96px; width: 96px; font-size: 36px; }
+  /* 来电弹窗改为贴底卡片，符合手机来电使用习惯 */
+  .incoming-call { border-radius: 20px 20px 0 0; bottom: 0; left: 0; padding: 30px 24px calc(30px + env(safe-area-inset-bottom)); position: fixed; right: 0; width: 100%; }
+  .incoming-actions { gap: 16px; margin-top: 18px; width: 100%; }
+  .incoming-actions button { flex: 1; font-size: 15px; padding: 15px 0; }
+}
+
 kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 11px; padding: 1px 5px; }
 .filter-tabs { display: flex; gap: 18px; margin: 16px 4px 0; }
 .filter-tab { background: transparent; color: var(--muted); font-size: 12px; padding: 0 0 9px; position: relative; }
@@ -464,6 +485,8 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .avatar-swatch:hover { transform: scale(1.12); }
 .avatar-swatch.is-active { border-color: var(--green); transform: scale(1.08); }
 .setting-note { color: var(--muted); font-size: 10px; line-height: 1.6; margin: 12px 2px 0; }
+/* 分节小标题：在同一个 tab 内区分「开关设置」与「表单操作」两类内容 */
+.field-group-title { border-top: 1px solid var(--line); color: var(--ink); font-size: 12px; font-weight: 700; letter-spacing: .02em; margin: 20px 0 14px; padding-top: 18px; }
 .seg { background: var(--soft); border-radius: 8px; display: flex; gap: 3px; padding: 3px; }
 .seg button { background: transparent; border-radius: 6px; color: var(--muted); flex: 1; font-size: 11px; padding: 6px 0; transition: background-color .18s ease, color .18s ease, box-shadow .18s ease; }
 .seg button:hover { color: var(--ink); }
@@ -558,23 +581,88 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
 .info-empty p { font-size: 11px; line-height: 1.6; margin: 0; }
 .info-empty .primary-button { margin-top: 10px; padding: 8px 22px; width: auto; }
 
+/* =================== 自适应断点：平板双列 =================== */
 @media (max-width: 1180px) {
-  .app-shell { grid-template-columns: 260px minmax(460px, 1fr) 0px; }
-  .app-shell.is-info-open { grid-template-columns: 260px minmax(300px, 1fr) 300px; }
+  .app-shell.is-ready { grid-template-columns: 260px minmax(0, 1fr) 0px; }
+  .app-shell.is-ready.is-info-open { grid-template-columns: 260px minmax(0, 1fr) 300px; }
   .app-shell.is-info-open .info-panel { width: 300px; }
 }
+
+/* =================== 自适应断点：手机单列页面栈 =================== */
 @media (max-width: 720px) {
-  .app-shell { grid-template-columns: 1fr; }
-  .sidebar { display: none; }
-  .info-panel { display: none; }
-  .chat-header { min-height: 72px; padding: 12px 17px; }
-  .encryption-banner { padding: 10px 17px; }.encryption-banner div:nth-child(2) span { display: none; }.encryption-banner .text-button { font-size: 10px; }
-  .message-stage, .composer-wrap { padding-left: 17px; padding-right: 17px; }
-  .message-row { max-width: 88%; }.message-media { max-width: min(280px, 72vw); }
-  .chat-person p { font-size: 10px; }.secure-badge { display: none; }
-  .app-shell.is-info-open .info-panel { background: white; bottom: 0; box-shadow: -10px 0 30px rgba(29,38,34,.08); display: block; opacity: 1; position: fixed; right: 0; top: 0; width: min(330px, 92vw); z-index: 10; animation: drawerIn .25s ease; }
+  /* 单列：默认展示会话列表页，进入会话后切到聊天页 */
+  .app-shell.is-ready { display: block; height: 100dvh; }
+  .app-shell.is-ready .sidebar,
+  .app-shell.is-ready .info-panel { display: none !important; }
+
+  /* 会话列表页 = 侧栏内容铺满全屏。
+     需覆盖 .drawer 的 translateX(-100%)，否则列表页会被推到屏幕外。 */
+  .app-shell.is-ready .sidebar.mobile-list {
+    border-right: 0;
+    display: flex !important;
+    inset: 0;
+    overflow-y: auto;
+    padding-bottom: calc(72px + env(safe-area-inset-bottom));
+    padding-top: env(safe-area-inset-top);
+    position: fixed;
+    transform: none;
+    width: 100%;
+    z-index: 20;
+  }
+
+  /* 聊天页：默认隐藏，进入会话后显示 */
+  .app-shell.is-ready .chat-panel { display: none; }
+  .app-shell.is-ready.is-chat-open .chat-panel { display: flex; }
+  .app-shell.is-ready.is-chat-open .sidebar.mobile-list { display: none !important; }
+
+  .chat-panel { height: 100dvh; padding-bottom: calc(0px + env(safe-area-inset-bottom)); }
+  .chat-header { min-height: 64px; padding: 10px 14px; gap: 10px; }
+  .chat-header .header-actions .icon-button { height: 40px; width: 40px; }
+  .encryption-banner { padding: 10px 14px; }
+  .encryption-banner div:nth-child(2) span { display: none; }
+  .encryption-banner .text-button { font-size: 10px; }
+  .message-stage, .composer-wrap { padding-left: 14px; padding-right: 14px; }
+  .message-stage { padding-bottom: 8px; }
+  .message-row { max-width: 86%; }
+  .message-media { max-width: min(280px, 72vw); }
+  .chat-person p { font-size: 10px; }
+  .secure-badge { display: none; }
+
+  /* 手机端返回按钮：只在进入会话后显示 */
+  .mobile-back { display: none; align-items: center; background: var(--soft); border-radius: 9px; height: 38px; justify-content: center; width: 38px; flex: 0 0 auto; }
+  .app-shell.is-chat-open .mobile-back { display: inline-flex; }
+  .chat-person { min-width: 0; flex: 1; }
+  .chat-person h1 { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* 详情面板在手机上以抽屉形式覆盖全屏 */
+  .app-shell.is-info-open .info-panel {
+    animation: drawerIn .25s ease;
+    background: var(--panel);
+    bottom: 0; display: block !important; opacity: 1;
+    position: fixed; right: 0; top: 0;
+    width: min(340px, 92vw); z-index: 30;
+    box-shadow: -10px 0 30px rgba(29, 38, 34, .12);
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
   @keyframes drawerIn { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
+
+  /* 输入区在手机上的触控优化 */
+  .composer textarea { font-size: 16px; } /* ≥16px 防止 iOS 聚焦时自动放大 */
+  .composer-wrap { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .composer-tools .tool-hint { display: none; }
 }
+
+/* =================== 手机横屏：压缩纵向留白 =================== */
+@media (max-width: 900px) and (orientation: landscape) and (max-height: 500px) {
+  .chat-header { min-height: 52px; padding: 6px 12px; }
+  .encryption-banner { display: none; }
+  .message-stage { padding-top: 8px; }
+  .composer-tools { display: none; }
+  .call-overlay .call-actions { bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .call-overlay .call-center { top: 16px; transform: none; }
+}
+
 
 /* =================== 移动端优先：认证页、抽屉、底部导航 =================== */
 
@@ -633,15 +721,46 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
 .header-menu { display: none; }
 @media (max-width: 720px) { .header-menu { display: inline-flex; } }
 
-/* 聊天面板移动端内边距 */
+/* 移动端聊天面板内边距（底部导航只在列表页出现，聊天页不留底部空隙） */
 @media (max-width: 720px) {
-  .chat-panel { padding-bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .app-shell.is-chat-open .chat-panel { padding-bottom: env(safe-area-inset-bottom); }
   .mobile-nav { display: flex; }
-  .sidebar { display: none !important; }
-  .info-panel { display: none !important; }
-  .app-shell { display: block !important; height: auto; min-height: 100vh; }
-  .app-shell.is-ready { display: block; }
+  /* 列表页需要为底部导航预留空间 */
+  .app-shell:not(.is-chat-open) .mobile-nav { display: flex; }
+  .app-shell.is-chat-open .mobile-nav { display: none; }
 }
+
+/* 更窄的小屏（如 iPhone SE 375px）：进一步压缩 */
+@media (max-width: 400px) {
+  .chat-header { padding: 8px 10px; }
+  .message-stage, .composer-wrap { padding-left: 10px; padding-right: 10px; }
+  .message-row { max-width: 92%; }
+  .header-actions .icon-button:not(#info-toggle) { display: none; }
+  .nav-item { font-size: 9px; }
+}
+
+/* =================== 手机端会话列表页（原生 App 观感） =================== */
+@media (max-width: 720px) {
+  /* 品牌栏改为紧凑标题栏，省出纵向空间给会话列表 */
+  .sidebar.mobile-list .brand { padding: 14px 16px 10px; }
+  .sidebar.mobile-list .brand small { display: none; }
+  .sidebar.mobile-list .profile-row { padding: 8px 16px 12px; }
+  .sidebar.mobile-list .sidebar-section { padding-left: 14px; padding-right: 14px; }
+  .sidebar.mobile-list .friend-list { padding: 0 8px; }
+  .sidebar.mobile-list .friend-item { border-radius: 12px; margin-bottom: 2px; padding: 12px 10px; }
+  .sidebar.mobile-list .friend-name { font-size: 15px; }
+  .sidebar.mobile-list .sidebar-footer { padding: 10px 16px 4px; }
+
+  /* 列表页隐藏桌面端专用的「关闭」按钮 */
+  .sidebar.mobile-list .drawer-close { display: none !important; }
+
+  /* 搜索框加大触控高度 */
+  .sidebar.mobile-list .search-box input { padding: 12px 14px; }
+  .sidebar.mobile-list .filter-tab { padding: 8px 14px; }
+  .sidebar.mobile-list .section-heading button.icon-button { height: 38px; width: 38px; }
+}
+
+
 
 /* 触摸优化 */
 @media (hover: none) and (pointer: coarse) {

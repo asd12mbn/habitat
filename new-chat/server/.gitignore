@@ -1,3 +1,19 @@
+# 依赖
 node_modules/
+
+# 日志
 *.log
-server.err.log
+logs/
+
+# ── 敏感：绝不能进版本库 ──
+# .env 里含 TOKEN_SECRET，泄露即可伪造任意用户身份
+.env
+# data/ 是 SQLite 数据库，含全部账号与密文消息
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# 系统
+.DS_Store
+Thumbs.db

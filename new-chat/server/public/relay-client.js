@@ -1,36 +1,63 @@
 /**
  * 栖息地 · 中继客户端 SDK
- * 
- * 使用示例:
- *   const relay = new RelayClient("ws://192.168.21.1:3000/relay");
+ *
+ * 地址解析优先级（自动适配本地 / 内网 / 线上域名，无需改代码）：
+ *   1. 显式传入 wsUrl
+ *   2. URL 查询参数 ?server=wss://your-host/relay
+ *   3. localStorage 中的 habitat_ws_url
+ *   4. 当前页面的协议与主机自动推导（https → wss，http → ws）
+ *
+ * 用法示例:
+ *   const relay = new RelayClient();
  *   relay.onMessage((msg) => console.log("收到:", msg));
  *   relay.onPresence((uid, online) => console.log(uid, online ? "上线" : "下线"));
  *   await relay.connect(token);
- *   relay.sendMessage("recipient-id", { cipherText, iv });
+ *   relay.sendMessage("recipient-id", { ct, iv });
  */
 
+/** 按当前页面推导 WebSocket 地址，实现同源自动发现 */
+function resolveWsUrl(explicit) {
+  if (explicit) return explicit;
+
+  try {
+    const fromQuery = new URLSearchParams(location.search).get("server");
+    if (fromQuery) {
+      localStorage.setItem("habitat_ws_url", fromQuery);
+      return fromQuery;
+    }
+  } catch { /* 非浏览器环境忽略 */ }
+
+  try {
+    const saved = localStorage.getItem("habitat_ws_url");
+    if (saved) return saved;
+  } catch { /* 隐私模式下 localStorage 可能不可用 */ }
+
+  // 同源推导：与页面同域，天然复用同一个反向代理与证书
+  if (typeof location !== "undefined" && location.host) {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${location.host}/relay`;
+  }
+  return "ws://localhost:3000/relay";
+}
+
 class RelayClient {
-  constructor(wsUrl = "ws://192.168.21.1:3000/relay") {
-    this.wsUrl = wsUrl;
+  constructor(wsUrl) {
+    this.wsUrl = resolveWsUrl(wsUrl);
     this.ws = null;
     this.token = null;
     this.user = null;
+    this.iceServers = null;      // 由 hello 下发，前端据此建立 WebRTC 通话
     this.reconnectTimer = null;
-    this.reconnectDelay = 2000;
+    this.reconnectDelay = 1500;
     this.maxReconnectDelay = 30000;
     this.pingInterval = null;
-    this.messageId = 0;
+    this.manuallyClosed = false;
+    this.lastError = null;
 
-    // 回调
     this._handlers = {
-      message: [],
-      presence: [],
-      typing: [],
-      keyExchange: [],
-      error: [],
-      hello: [],
-      close: [],
-      open: [],
+      open: [], close: [], hello: [], message: [], presence: [], typing: [],
+      keyExchange: [], callOffer: [], callAnswer: [], callIce: [], callEnd: [],
+      ack: [], error: [], offlineDelivered: [],
     };
   }
 
@@ -42,7 +69,9 @@ class RelayClient {
   }
 
   _emit(event, ...args) {
-    (this._handlers[event] || []).forEach((fn) => { try { fn(...args); } catch (e) { console.warn("[relay] 回调异常", e); } });
+    for (const fn of this._handlers[event] || []) {
+      try { fn(...args); } catch (error) { console.warn("[relay] 回调异常", error); }
+    }
   }
 
   onMessage(fn) { return this.on("message", fn); }
@@ -53,22 +82,42 @@ class RelayClient {
   onCallAnswer(fn) { return this.on("callAnswer", fn); }
   onCallIce(fn) { return this.on("callIce", fn); }
   onCallEnd(fn) { return this.on("callEnd", fn); }
+  onAck(fn) { return this.on("ack", fn); }
   onError(fn) { return this.on("error", fn); }
   onHello(fn) { return this.on("hello", fn); }
   onClose(fn) { return this.on("close", fn); }
   onOpen(fn) { return this.on("open", fn); }
+  onOfflineDelivered(fn) { return this.on("offlineDelivered", fn); }
 
   /* ---- 连接 ---- */
 
   connect(token) {
-    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve();
 
     this.token = token;
+    this.manuallyClosed = false;
+
     return new Promise((resolve, reject) => {
       const url = `${this.wsUrl}?token=${encodeURIComponent(token)}`;
-      this.ws = new WebSocket(url);
+      let settled = false;
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error("连接超时，请检查服务器地址与网络"));
+      }, 12000);
+
+      try {
+        this.ws = new WebSocket(url);
+      } catch (error) {
+        clearTimeout(timer);
+        settled = true;
+        reject(new Error(`无法建立连接：${error.message}`));
+        return;
+      }
 
       this.ws.onopen = () => {
+        this.reconnectDelay = 1500; // 连接成功后重置退避
         this._startPing();
         this._emit("open");
       };
@@ -76,13 +125,19 @@ class RelayClient {
       this.ws.onmessage = (event) => {
         let envelope;
         try { envelope = JSON.parse(event.data); } catch { return; }
-        this._dispatch(envelope);
 
-        if (envelope.type === "hello" && !this.user) {
+        if (envelope.type === "hello" && !settled) {
+          settled = true;
+          clearTimeout(timer);
           this.user = envelope.user;
-          this._emit("hello", envelope);
+          this.iceServers = envelope.iceServers || null;
+          this._dispatch(envelope);
           resolve();
+          return;
         }
+
+        if (envelope.type === "error") this.lastError = envelope;
+        this._dispatch(envelope);
       };
 
       this.ws.onerror = () => {
@@ -91,19 +146,25 @@ class RelayClient {
 
       this.ws.onclose = ({ code, reason }) => {
         this._stopPing();
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          // 4001 = 身份验证失败，重连也不会成功，直接告知调用方
+          reject(new Error(code === 4001 ? "身份验证失败，请重新登录" : `连接被关闭（${code}）`));
+          return;
+        }
         this._emit("close", { code, reason });
-        if (code !== 1000 && code !== 4001) this._scheduleReconnect();
+        if (!this.manuallyClosed && code !== 1000 && code !== 4001) this._scheduleReconnect();
       };
-
-      setTimeout(() => { if (!this.user) reject(new Error("连接超时")); }, 10000);
     });
   }
 
   disconnect() {
+    this.manuallyClosed = true;
     this._clearReconnect();
     this._stopPing();
     if (this.ws && this.ws.readyState !== WebSocket.CLOSED) {
-      this.ws.close(1000, "客户端主动断开");
+      try { this.ws.close(1000, "客户端主动断开"); } catch { /* ignore */ }
     }
     this.ws = null;
     this.user = null;
@@ -115,68 +176,47 @@ class RelayClient {
 
   /* ---- 发送 ---- */
 
-  sendMessage(to, payload) {
-    return this._send({ type: "message", to, payload });
-  }
+  sendMessage(to, payload) { return this._send({ type: "message", to, payload }); }
 
-  /** 通用信令发送：call-offer / call-answer / call-ice / call-end / key-exchange 等 */
-  sendSignal(type, to, payload) {
-    return this._send({ type, to, payload });
-  }
+  /** 通用信令：call-offer / call-answer / call-ice / call-end / key-exchange */
+  sendSignal(type, to, payload) { return this._send({ type, to, payload }); }
 
-  sendTyping(to) {
-    return this._send({ type: "typing", to });
-  }
+  sendTyping(to) { return this._send({ type: "typing", to }); }
 
-  sendKeyExchange(to, payload) {
-    return this._send({ type: "key-exchange", to, payload });
-  }
+  sendKeyExchange(to, payload) { return this._send({ type: "key-exchange", to, payload }); }
 
   _send(data) {
     if (!this.isConnected()) {
       this._emit("error", { code: "NOT_CONNECTED", message: "未连接到中继服务" });
       return false;
     }
-    this.ws.send(JSON.stringify(data));
-    return true;
+    try {
+      this.ws.send(JSON.stringify(data));
+      return true;
+    } catch (error) {
+      this._emit("error", { code: "SEND_FAILED", message: `发送失败：${error.message}` });
+      return false;
+    }
   }
 
   /* ---- 内部分发 ---- */
 
   _dispatch(envelope) {
     switch (envelope.type) {
-      case "message":
-        this._emit("message", envelope);
-        break;
-      case "presence":
-        this._emit("presence", envelope.userId, envelope.online);
-        break;
-      case "typing":
-        this._emit("typing", envelope.from);
-        break;
-      case "key-exchange":
-        this._emit("keyExchange", envelope);
-        break;
-      case "ack":
-        // 消息已被中继——可用于 UI 已送达状态
-        break;
-      case "call-offer":
-        this._emit("callOffer", envelope);
-        break;
-      case "call-answer":
-        this._emit("callAnswer", envelope);
-        break;
-      case "call-ice":
-        this._emit("callIce", envelope);
-        break;
-      case "call-end":
-        this._emit("callEnd", envelope);
-        break;
-      case "error":
-        this._emit("error", envelope);
-        break;
-      case "pong":
-        break;
+      case "hello": this._emit("hello", envelope); break;
+      case "message": this._emit("message", envelope); break;
+      case "presence": this._emit("presence", envelope.userId, envelope.online); break;
+      case "typing": this._emit("typing", envelope.from); break;
+      case "key-exchange": this._emit("keyExchange", envelope); break;
+      case "ack": this._emit("ack", envelope); break;
+      case "offline-delivered": this._emit("offlineDelivered", envelope.count || 0); break;
+      case "call-offer": this._emit("callOffer", envelope); break;
+      case "call-answer": this._emit("callAnswer", envelope); break;
+      case "call-ice": this._emit("callIce", envelope); break;
+      case "call-end": this._emit("callEnd", envelope); break;
+      case "error": this._emit("error", envelope); break;
+      case "pong": break;
+      default: break;
     }
   }
 
@@ -185,7 +225,7 @@ class RelayClient {
   _startPing() {
     this._stopPing();
     this.pingInterval = setInterval(() => {
-      if (this.isConnected()) this.ws.send(JSON.stringify({ type: "ping" }));
+      if (this.isConnected()) this._send({ type: "ping" });
     }, 25000);
   }
 
@@ -193,15 +233,14 @@ class RelayClient {
     if (this.pingInterval) { clearInterval(this.pingInterval); this.pingInterval = null; }
   }
 
-  /* ---- 重连 ---- */
+  /* ---- 重连（指数退避） ---- */
 
   _scheduleReconnect() {
-    if (this.reconnectTimer) return;
+    if (this.reconnectTimer || this.manuallyClosed) return;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      console.log("[relay] 尝试重连...");
       this.connect(this.token).catch(() => {
-        this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, this.maxReconnectDelay);
+        this.reconnectDelay = Math.min(this.reconnectDelay * 1.6, this.maxReconnectDelay);
         this._scheduleReconnect();
       });
     }, this.reconnectDelay);
@@ -209,10 +248,10 @@ class RelayClient {
 
   _clearReconnect() {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
-    this.reconnectDelay = 2000;
+    this.reconnectDelay = 1500;
   }
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { RelayClient };
+  module.exports = { RelayClient, resolveWsUrl };
 }

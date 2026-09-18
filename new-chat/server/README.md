@@ -1,190 +1,331 @@
-# 栖息地 · 中转服务端
+# 栖息地 · 私密通讯中转服务
 
-私密聊天的消息中继服务。服务端只转发密文，不存储、不解读任何消息内容。
+端到端加密的私密聊天与通话应用。服务端**只做密文中转**，全程无法读取消息内容。
 
-## 启动
+前端已内置桌面端三列 / 平板双列 / 手机单列页面栈三套自适应布局，同一份代码在电脑和手机上都能正常使用。
+
+---
+
+## 目录
+
+- [架构速览](#架构速览)
+- [本地开发](#本地开发)
+- [部署到阿里云 ECS](#部署到阿里云-ecs)
+- [配置项说明](#配置项说明)
+- [跨运营商通话（TURN）](#跨运营商通话turn)
+- [接口一览](#接口一览)
+- [测试](#测试)
+- [常见故障排查](#常见故障排查)
+
+---
+
+## 架构速览
+
+```
+浏览器 A ──┐                        ┌── 浏览器 B
+           │  WSS /relay（密文）     │
+           └────►  Node.js 中转 ◄────┘
+                    │
+                    ├─ SQLite：账号 + 密文离线队列
+                    └─ WebRTC 信令：call-offer / answer / ice / end
+```
+
+**加密模型**
+
+| 环节 | 做法 |
+| --- | --- |
+| 消息内容 | 前端 ECDH P-256 协商密钥 → AES-GCM 加密，服务端只见 `{ct, iv}` |
+| 密码存储 | bcrypt 加盐哈希（历史明文密码在首次登录成功时自动升级） |
+| 登录令牌 | HMAC 签名，服务端可吊销；WebSocket 支持一次性票据 |
+| 离线消息 | 仅暂存密文信封，24 小时后过期 |
+
+**服务端不掌握的东西**：消息明文、通话内容、私钥。
+
+---
+
+## 本地开发
 
 ```bash
-cd server
+cd new-chat/server
 npm install
-npm start          # 或 npm run dev（文件变更自动重启）
+cp .env.example .env      # 首次；TOKEN_SECRET 随便填，开发环境不校验强度
+npm run dev               # 默认 http://localhost:3000
 ```
 
-- HTTP: http://192.168.21.1:3000
-- WebSocket: ws://192.168.21.1:3000/relay
+浏览器打开 `http://localhost:3000`，注册两个账号（可用两个浏览器或无痕窗口），
+互相发消息即可看到实时投递；点通话按钮可验证 WebRTC 信令。
 
-## REST API
+> 局域网内让手机访问：把电脑防火墙的 3000 端口放行，
+> 手机浏览器打开 `http://<电脑局域网IP>:3000`。前端会自动按当前域名推导 WebSocket 地址，无需改配置。
 
-| 方法 | 路径 | 说明 | 鉴权 |
-|------|------|------|------|
-| POST | /api/auth/register | 注册 `{ username, password, displayName }` | - |
-| POST | /api/auth/login | 登录，返回 `{ token, user, wsUrl }` | - |
-| GET  | /api/me | 当前用户信息 | Bearer token |
-| GET  | /api/users?q= | 用户列表（含在线状态） | Bearer token |
-| GET  | /api/health | 健康检查 | - |
+### 目录结构
 
-## WebSocket 协议
-
-连接：`ws://192.168.21.1:3000/relay?token=<登录token>`
-
-**客户端 → 服务端**
-
-```jsonc
-{ "type": "message", "to": "<userId>", "payload": { "cipherText": "...", "iv": "..." } }
-{ "type": "typing", "to": "<userId>" }
-{ "type": "key-exchange", "to": "<userId>", "payload": { "publicKey": "..." } }
-{ "type": "ping" }
+```
+new-chat/server/
+├─ server.js              入口：.env 加载、路由、优雅退出
+├─ src/
+│  ├─ config.js           全部配置集中在此（含环境变量解析）
+│  ├─ store.js            SQLite：用户、会话、离线队列（bcrypt + 轻量迁移）
+│  └─ relay.js            WebSocket 中转、限流、心跳、信令转发
+├─ public/                前端（部署即由此目录提供）
+│  ├─ index.html
+│  ├─ app.js              主逻辑（含三态响应式页面栈）
+│  ├─ styles.css
+│  └─ relay-client.js     WebSocket 客户端（同源自动发现地址）
+├─ test-relay.js          服务端端到端测试（46 项）
+├─ verify-frontend.js     前端运行时校验（jsdom，11 项）
+├─ ecosystem.config.js    pm2 配置
+├─ deploy.sh              阿里云一键部署
+└─ nginx.conf.example     nginx 反代模板（含 WebSocket 升级头）
 ```
 
-**服务端 → 客户端**
+---
 
-```jsonc
-{ "type": "hello", "user": {...}, "onlineUsers": [...] }   // 握手
-{ "type": "message", "id": "...", "from": "...", "payload": {...}, "ts": ... }
-{ "type": "presence", "userId": "...", "online": true }
-{ "type": "typing", "from": "..." }
-{ "type": "key-exchange", "from": "...", "payload": {...} }
-{ "type": "ack", "id": "...", "status": "relayed" }        // 消息已转发
-{ "type": "pong", "ts": ... }
-{ "type": "error", "code": "...", "message": "..." }
+## 部署到阿里云 ECS
+
+### 1. 准备服务器
+
+在阿里云控制台创建 ECS 实例，推荐配置：
+
+| 项目 | 建议 |
+| --- | --- |
+| 系统 | Alibaba Cloud Linux 3 / Ubuntu 22.04 |
+| 规格 | 1 核 2G 起（`better-sqlite3` 编译需要约 1G 内存，1 核 1G 可能失败） |
+| 带宽 | 1 Mbps 起；通话走 P2P，不占服务器带宽 |
+| 磁盘 | 40G 起；数据盘可选，用于挂载数据库 |
+
+**安全组放行规则：**
+
+| 端口 | 用途 | 是否必须 |
+| --- | --- | --- |
+| 22 | SSH | 必须 |
+| 80 | HTTP（证书校验 + 跳转） | 必须 |
+| 443 | HTTPS / WSS | 必须 |
+| 3000 | 直连试运行 | 仅调试期，套上 nginx 后请关闭 |
+
+### 2. 上传代码
+
+```bash
+# 本地执行：把 server 目录传到服务器
+scp -r new-chat/server root@<你的公网IP>:/root/habitat-server
 ```
+
+### 3. 一键部署
+
+```bash
+ssh root@<你的公网IP>
+cd /root/habitat-server
+sudo bash deploy.sh
+```
+
+脚本会自动完成：安装 Node.js 20 → 同步代码到 `/opt/habitat-relay` → 编译生产依赖 →
+生成带随机 `TOKEN_SECRET` 的 `.env` → pm2 启动并设置开机自启 → 健康检查。
+
+脚本是**幂等**的，重复执行只会更新代码并重载服务，不会重复安装或覆盖你的 `.env`。
+
+部署完成后可直接访问 `http://<公网IP>:3000` 验证。
+
+### 4. 配置域名与 HTTPS（强烈建议）
+
+**为什么必须上 HTTPS**：浏览器只在安全上下文中开放麦克风、摄像头和屏幕共享。
+用 `http://` 访问时通话功能会被浏览器直接拒绝。
+
+```bash
+# 安装 nginx 与 certbot
+sudo apt install -y nginx certbot python3-certbot-nginx   # Ubuntu
+# sudo dnf install -y nginx certbot python3-certbot-nginx # Alibaba Cloud Linux
+
+# 套用反代模板（务必替换 your-domain.com）
+sudo cp /opt/habitat-relay/nginx.conf.example /etc/nginx/conf.d/habitat.conf
+sudo sed -i 's/your-domain.com/你的域名/g' /etc/nginx/conf.d/habitat.conf
+
+# 先注释掉 443 那段（证书还没签发会启动失败），只留 80 做校验
+sudo nginx -t && sudo systemctl reload nginx
+
+# 签证书（certbot 会自动改写 nginx 配置并加上跳转）
+sudo certbot --nginx -d 你的域名
+```
+
+完成后访问 `https://你的域名`。前端会自动推导 `wss://` 地址，无需修改任何配置。
+
+最后回到阿里云控制台，**删除 3000 端口的安全组规则**，只保留 80 / 443。
+
+### 5. 日常运维
+
+```bash
+pm2 status                  # 查看状态
+pm2 logs habitat-relay      # 实时日志
+pm2 restart habitat-relay   # 重启
+pm2 monit                   # 资源监控
+```
+
+**备份数据库**（含全部账号与密文离线消息）：
+
+```bash
+# 建议加进 crontab 每天凌晨执行
+sqlite3 /opt/habitat-relay/data/habitat.db ".backup '/root/backup/habitat-$(date +%F).db'"
+```
+
+---
+
+## 配置项说明
+
+全部配置集中在 `src/config.js`，通过 `.env` 覆盖。常用项：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | `production` 时强制校验 `TOKEN_SECRET` 强度 |
+| `PORT` | `3000` | 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址 |
+| `TOKEN_SECRET` | — | **生产必改**。生成：`node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
+| `PUBLIC_URL` | 空 | 留空 = 按请求 Host 自动推导（推荐）。用了 CDN / 端口映射时才手动填 |
+| `DB_PATH` | `data/habitat.db` | SQLite 位置。阿里云建议指向数据盘，如 `/data/habitat/habitat.db` |
+| `TRUST_PROXY` | `1` | 反向代理层数。nginx 单层填 `1`，直连填 `0`。**不要填 `true`** |
+| `CORS_ORIGIN` | 空 | 留空 = 仅同源。前后端不同域时填前端地址，逗号分隔 |
+| `ALLOW_REGISTER` | `true` | 设为 `false` 可关闭新用户注册 |
+| `ICE_SERVERS` | Google STUN | STUN 列表，逗号分隔 |
+| `TURN_URLS` / `TURN_USERNAME` / `TURN_CREDENTIAL` | 空 | 跨运营商通话所需，见下节 |
+| `MAX_MESSAGE_BYTES` | `262144` | 单条密文上限（256KB） |
+| `MAX_JSON_BYTES` | `1mb` | 请求体上限（头像 base64 需 1mb；nginx 的 `client_max_body_size` 要 ≥ 此值） |
+| `RATE_LIMIT_MS` | `200` | 普通消息最小间隔。WebRTC 信令不参与此限流 |
+| `SIGNAL_BURST_LIMIT` / `SIGNAL_WINDOW_MS` | `120` / `10000` | 信令滑动窗口防刷（10 秒 120 条，正常通话远达不到） |
+| `OFFLINE_QUEUE_LIMIT` / `OFFLINE_QUEUE_TTL_MS` | `100` / `86400000` | 单用户离线暂存条数与保留时长（24h） |
+
+> **关于 `.env` 与系统环境变量**：`.env` 只填充**尚未设置**的键。
+> 这意味着 pm2 / Docker 注入的环境变量优先级更高，仓库里那份开发用 `.env` 不会在生产环境里生效。
+
+---
+
+## 跨运营商通话（TURN）
+
+默认只配了 Google STUN。**只有 STUN 时，两台设备若都在对称型 NAT（常见于 4G / 企业网）后面，通话会连不通** —— 表现为"对方响铃但接通后无画面/无声音"。
+
+生产环境建议补一个 TURN 中继：
+
+**方案 A：自建 coturn**
+
+```bash
+sudo apt install -y coturn
+# 编辑 /etc/default/coturn 取消注释 TURNSERVER_ENABLED=1
+# 编辑 /etc/turnserver.conf 至少配置：
+#   listening-port=3478
+#   realm=你的域名
+#   user=habitat:你的密码
+#   lt-cred-mech
+#   fingerprint
+sudo systemctl enable --now coturn
+```
+
+安全组放行 3478（UDP/TCP）与 49152-65535（UDP）。
+
+**方案 B：阿里云云通信 TURN**（按量付费，免运维）
+
+购买后在服务端 `.env` 填入：
+
+```env
+TURN_URLS=turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp
+TURN_USERNAME=your-username
+TURN_CREDENTIAL=your-password
+```
+
+重启服务即可，`hello` 消息会自动把完整 `iceServers` 下发给前端。
+
+验证是否生效：浏览器控制台执行 `chrome://webrtc-internals`，
+看候选地址里是否出现 `relay` 类型的候选。
+
+---
+
+## 接口一览
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/healthz` | 存活探针（不需鉴权，供负载均衡/监控用） |
+| `GET` | `/api/health` | 健康检查（含配置摘要） |
+| `POST` | `/api/auth/register` | 注册，返回 `token` + `wsUrl` + `iceServers` |
+| `POST` | `/api/auth/login` | 登录 |
+| `POST` | `/api/auth/logout` | 登出（吊销当前令牌） |
+| `GET` | `/api/me` | 当前用户资料 |
+| `PATCH` | `/api/me` | 更新昵称 / 签名 / 头像颜色 |
+| `POST` | `/api/me/avatar` | 上传头像（data URI，≤400KB） |
+| `POST` | `/api/me/password` | 修改密码（`{oldPassword, newPassword}`） |
+| `GET` | `/api/users` | 用户列表（支持 `?q=` 搜索） |
+| `POST` | `/api/ws-ticket` | 签发一次性 WebSocket 票据 |
+| `WS` | `/relay?token=xxx` | 消息与信令中转 |
+
+WebSocket 消息类型：`message`、`typing`、`key-exchange`、`call-offer`、
+`call-answer`、`call-ice`、`call-end`、`ping`。
+
+---
 
 ## 测试
 
 ```bash
-node test-relay.js   # 端到端测试：注册/登录/中继/presence/打字/密钥交换/鉴权
+cd new-chat/server
+
+# 启动一个测试实例
+PORT=3011 node server.js
+
+# 另开一个终端：跑服务端端到端测试（46 项）
+BASE=http://127.0.0.1:3011 node test-relay.js
+
+# 前端运行时校验（jsdom，11 项）
+node verify-frontend.js
 ```
 
-## 前端接入
+服务端测试覆盖：健康检查、注册登录鉴权、资料与改密、头像上传、WS 握手、
+密文透传、打字状态、密钥交换、**通话信令（含"发完消息立刻拨号"的回归项）**、
+心跳、离线补投、边界与安全、会话吊销。
 
-`../outputs/relay-client.js` 提供浏览器端 SDK：
+> 若测试输出 `⚠ 登录接口触发限流（429）`，是因为登录接口有防爆破限制
+> （10 分钟 40 次）。这是预期行为 —— 换个端口重启服务端再跑即可。
 
-```html
-<script src="./relay-client.js"></script>
-```
+---
 
-```js
-const relay = new RelayClient("ws://192.168.21.1:3000/relay");
-relay.onMessage((msg) => { /* 渲染收到的密文消息 */ });
-relay.onPresence((userId, online) => { /* 更新在线状态 */ });
-await relay.connect(token);
-relay.sendMessage(userId, { cipherText, iv });
-```
+## 常见故障排查
 
-## 目录结构
+**服务起不来，日志报 `EADDRINUSE`**
+端口被占用。`lsof -i:3000` 找到进程，或换 `PORT=3011`。
 
-```
-server/
-├── server.js        # 入口：Express REST + WebSocket
-├── test-relay.js    # 端到端测试
-└── src/
-    ├── config.js    # 端口、限流、消息大小上限等
-    ├── store.js     # 内存存储（用户/会话/在线状态）
-    └── relay.js     # WebSocket 中继核心
-```
+**手机能打开页面但消息发不出去**
+检查 WebSocket 是否被拦。浏览器 → F12 → Network → WS，
+看 `/relay` 连接是否 101 Switching Protocols。
+若连接被 400 关闭，多半是 nginx 漏了 `Upgrade` / `Connection` 头（见 `nginx.conf.example`）。
 
-## 生产环境注意
+**通话对方不响铃**
+1. 先确认 `/relay` 连接正常
+2. 看浏览器控制台有没有 `RATE_LIMITED` —— 若旧版本遗留此错误，说明信令被限流误伤，升级到当前版本即可（信令已独立于消息限流）
+3. 双方都在 4G / 企业网下且未配 TURN，需按上文补 TURN
 
-- 密码目前明文存储，需换 bcrypt
-- 内存存储，重启丢数据，需换数据库
-- CORS 全开，需收紧
-- Token 为随机 UUID，生产建议 JWT + 过期刷新
-- 需上 HTTPS/WSS（如 nginx 反代 + Let's Encrypt）
+**通话能接通但没有声音/画面**
+浏览器要求 HTTPS 才允许麦克风摄像头。确认访问的是 `https://`，而非 `http://`。
 
-## 部署到阿里云 ECS
+**改完密码后旧标签页突然掉线**
+这是预期行为 —— 改密会吊销该账号的现有令牌，属安全设计。
 
-### 1. 购买 ECS
+**登录接口报「尝试过于频繁」**
+防爆破限流（10 分钟 40 次），等待或重启服务端即可。生产环境不建议调高。
 
-- 登录阿里云控制台 → 搜索"云服务器 ECS"
-- 选择**共享标准型 s6**（1 核 2G，新用户免费试用）
-- 镜像：**Windows Server 2022 数据版**
-- 开放安全组端口：**3000**（TCP）
+**升级后登录报「用户名或密码错误」，但密码没错**
+若数据库来自早期版本（明文密码），首次登录成功会自动升级为 bcrypt。
+若仍失败，检查是否手动改过 `users` 表。
 
-### 2. 上传代码
+---
 
-**方式 A：直接上传文件**
-- 在阿里云 ECS 控制台 → 远程连接 → 上传 `server` 文件夹到 `C:\habitat-relay\`
+## 安全清单
 
-**方式 B：本地打包上传**
-- 本机打包 `server` 目录为 zip，上传到 `C:\habitat-relay\`
+上线前逐项确认：
 
-### 3. Windows 上安装运行
+- [ ] `TOKEN_SECRET` 已改为随机值，且未提交进版本库
+- [ ] `.env` 与 `data/` 已在 `.gitignore` 中（本仓库已配置）
+- [ ] 已配置 HTTPS，且访问时无证书警告
+- [ ] 阿里云安全组已关闭 3000 端口，只留 80 / 443
+- [ ] `TRUST_PROXY` 设置为实际代理层数（不是 `true`）
+- [ ] 数据库有定期备份
+- [ ] 若不需要开放注册，已设 `ALLOW_REGISTER=false`
+- [ ] 跨运营商通话场景已配置 TURN
 
-**步骤 1：安装 Node.js**
-- 在 ECS 上打开浏览器访问 https://nodejs.org 下载 Windows x64 安装包
-- 或在命令行执行：
-```powershell
-Invoke-WebRequest -Uri "https://nodejs.org/dist/v18.20.0/node-v18.20.0-x64.msi" -OutFile "$env:TEMP\node.msi"
-Start-Process msiexec -ArgumentList "/i $env:TEMP\node.msi /quiet" -Wait
-```
+---
 
-**步骤 2：安装依赖**
-```powershell
-cd C:\habitat-relay\server
-npm install
-```
+## 许可
 
-**步骤 3：配置环境**
-```powershell
-copy .env.example .env
-notepad .env
-```
-修改 `PUBLIC_URL` 和 `TOKEN_SECRET`。
-
-**步骤 4：启动服务**
-```powershell
-node server.js
-```
-或双击运行 `deploy.bat`。
-
-**后台常驻运行**（推荐）：
-```powershell
-# 使用 NSSM 将 Node.js 注册为 Windows 服务
-choco install nssm
-nssm install HabitatRelay "C:\Program Files\nodejs\node.exe" "C:\habitat-relay\server\server.js"
-nssm start HabitatRelay
-```
-
-### 4. 访问
-
-- 浏览器打开 `http://你的ECS公网IP:3000`
-- 手机在其他网络下也访问 `http://你的ECS公网IP:3000`
-
-### 5. 常用命令
-
-```powershell
-# 查看服务状态
-nssm status HabitatRelay
-
-# 重启
-nssm restart HabitatRelay
-
-# 查看日志
-nssm tail HabitatRelay
-
-# 停止
-nssm stop HabitatRelay
-```
-
-### 6. 注意事项
-
-- Windows 防火墙需放行 3000 端口：`netsh advfirewall firewall add rule name="Habitat" dir=in action=allow protocol=TCP localport=3000`
-- ECS 安全组也要放行 3000 端口
-- `.env` 中的 `PUBLIC_URL` 必须填公网 IP
-
-### Nginx 反代（可选，走 80/443 端口）
-
-如需用域名访问，可安装 nginx 反代：
-```nginx
-server {
-    listen 80;
-    server_name 你的域名.com;
-    location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-    }
-}
-```
+私有项目，未开源。
