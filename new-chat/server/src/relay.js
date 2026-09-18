@@ -384,7 +384,12 @@ function createRelayServer(httpServer) {
     });
     for (const [clientWs, meta] of clients) {
       if (meta.userId !== userId && clientWs.readyState === 1) {
-        try { clientWs.send(payload); } catch { /* 忽略 */ }
+        /* 广播失败不能一点痕迹都不留：丢一帧 presence，
+           对端就看不到这次上下线 —— 症状和「状态切换对方收不到」一模一样，
+           而空 catch 会让它彻底无从查起。 */
+        try { clientWs.send(payload); } catch (error) {
+          console.warn("[relay] presence 广播失败", meta.userId, error?.message || error);
+        }
       }
     }
   }
@@ -393,7 +398,9 @@ function createRelayServer(httpServer) {
     const payload = JSON.stringify({ type: "status", userId, status });
     for (const [clientWs, meta] of clients) {
       if (meta.userId !== userId && clientWs.readyState === 1) {
-        try { clientWs.send(payload); } catch { /* 忽略 */ }
+        try { clientWs.send(payload); } catch (error) {
+          console.warn("[relay] status 广播失败", meta.userId, error?.message || error);
+        }
       }
     }
   }

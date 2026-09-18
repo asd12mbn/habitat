@@ -3234,11 +3234,27 @@ async function connectRelay() {
     relay.onCallAnswer(async (envelope) => {
       if (!callSession || callSession.serverId !== envelope.from) return;
       setCallStatus("正在接通…");
-      try { await callSession.pc.setRemoteDescription({ type: "answer", sdp: envelope.payload?.sdp }); } catch {}
+      /* 这里不能空 catch：setRemoteDescription 失败后 pc 常常停在 connecting，
+         **不会**走到 failed —— 于是下面那个「连接失败」提示没有机会触发，
+         界面就永远停在「正在接通…」，既不报错也不超时。 */
+      try {
+        await callSession.pc.setRemoteDescription({ type: "answer", sdp: envelope.payload?.sdp });
+      } catch (error) {
+        console.warn("[call] 应用对端应答失败", error);
+        endCall(true);
+        showToast("通话接通失败，请重试");
+      }
     });
     relay.onCallIce(async (envelope) => {
       if (!callSession || callSession.serverId !== envelope.from) return;
-      try { await callSession.pc.addIceCandidate(envelope.payload?.candidate); } catch {}
+      try {
+        await callSession.pc.addIceCandidate(envelope.payload?.candidate);
+      } catch (error) {
+        /* remoteDescription 还没设好时加候选是常见且无害的（候选比应答先到），
+           静默即可。但**已经设过**还失败，说明这条候选是真出问题了 ——
+           一律静默会把「连不上却毫无提示」盖住，所以留一条日志。 */
+        if (callSession.pc.remoteDescription) console.warn("[call] addIceCandidate 失败", error);
+      }
     });
     relay.onCallEnd((envelope) => {
       if (incomingOffer && incomingOffer.from === envelope.from) {

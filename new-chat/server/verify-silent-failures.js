@@ -45,6 +45,7 @@ const jsRaw = ["public/app.js", "public/relay-client.js"].map(read).join("\n/* @
 const js = stripJs(jsRaw);
 const app = stripJs(read("public/app.js"));
 const css = read("public/styles.css");
+const relaySrv = stripJs(read("src/relay.js"));
 
 console.log("\n═══ 「不报错但功能失效」回归专项 ═══\n");
 
@@ -232,6 +233,44 @@ console.log("\n8. CSS 变量与函数（定义了没人用 / 用了没定义）"
   check("app.js 里没有定义了却从没被调用的函数", deadFns.length === 0,
     deadFns.map((f) => `${f}()`).join(", "));
   check("死函数扫描不是空跑", defs.size >= 100, `${defs.size} 个定义`);
+}
+
+/* ── 9. 静默吞异常 ── */
+console.log("\n9. catch 块不能在关键路径上什么都不做");
+{
+  /* 空 catch 是「不报错但功能失效」的直接机制。
+     多数空 catch 是合理的（隐私模式 localStorage、关 socket 这类尽力而为的操作），
+     但**关键路径**上吞掉异常就等于把故障藏起来。 */
+  const catchAfter = (src, marker, span = 400) => {
+    const i = src.indexOf(marker);
+    if (i < 0) return null;
+    const w = src.slice(i, i + span);
+    const c = w.indexOf("catch");
+    return c < 0 ? null : w.slice(c, c + 320);
+  };
+
+  /* 通话：setRemoteDescription 失败后 pc 常常停在 connecting 而不走 failed，
+     于是失败提示永远没机会触发 —— 界面停在「正在接通…」，不报错也不超时。 */
+  const srd = catchAfter(app, 'setRemoteDescription({ type: "answer"');
+  check("通话应用应答失败时会收场（不是空 catch）",
+    !!srd && /endCall\(/.test(srd) && /showToast\(/.test(srd),
+    srd ? "" : "没找到对应的 catch");
+
+  /* ICE：候选先于应答到达是常见且无害的，但已经设过 remoteDescription 还失败就是真问题 */
+  const ice = catchAfter(app, "addIceCandidate(");
+  check("addIceCandidate 的 catch 区分「候选先到」与真失败",
+    !!ice && /remoteDescription/.test(ice), "");
+  check("真失败时会留日志", !!ice && /console\.(warn|error)/.test(ice), "");
+
+  /* 中继：丢一帧 presence/status，对端就看不到这次上下线 */
+  const sendCatches = [...relaySrv.matchAll(/clientWs\.send\(payload\);\s*\}\s*catch[^{]*\{([\s\S]{0,220}?)\}/g)]
+    .map((m) => m[1]);
+  check("中继广播丢帧时会留痕（不是空 catch）",
+    sendCatches.length >= 2 && sendCatches.every((b) => /console\.(warn|error)/.test(b)),
+    `找到 ${sendCatches.length} 处`);
+
+  const catchCount = (app.match(/\bcatch\s*(\([^)]*\))?\s*\{/g) || []).length;
+  check("扫描不是空跑（确实扫到了大量 catch 块）", catchCount >= 30, `app.js ${catchCount} 处`);
 }
 
 /* ── 运行时：jsdom 里真的数一遍重复 id ── */
