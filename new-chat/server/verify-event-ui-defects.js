@@ -123,6 +123,32 @@ const DEFECTS = [
     `      lastCallError = "";`,
     "通话状态显示「通话中」",
   ],
+  [
+    /* 这两行删掉的话，全量断言照样全绿 ——
+       verify-prefs-features.js 验的是函数本身，没人验过调用点。 */
+    "D16 收到消息不响提示音（删掉调用点）",
+    `  playMessageSound();\n  notifyIncoming(friend?.name, text);`,
+    `  notifyIncoming(friend?.name, text);`,
+    "收到消息时真的响提示音",
+  ],
+  [
+    "D17 收到消息不弹通知（删掉调用点）",
+    `  playMessageSound();\n  notifyIncoming(friend?.name, text);`,
+    `  playMessageSound();`,
+    "切到后台后收到消息会弹通知",
+  ],
+  [
+    "D18 通知：不看 document.hidden（正看着页面也弹）",
+    `  if (!document.hidden) return;`,
+    `  /* DEFECT: 不看 hidden */`,
+    "正看着页面时不弹通知（纯打扰）",
+  ],
+  [
+    "D19 提示音：开关失效（关掉也照响）",
+    `  if (getPref("sound") === false) return;`,
+    `  /* DEFECT: 不看开关 */`,
+    "提示音关掉后收到消息不出声",
+  ],
 ];
 
 let caught = 0;

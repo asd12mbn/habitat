@@ -128,6 +128,40 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
           configurable: true, writable: true,
         });
       }
+
+      /* ── 提示音 / 桌面通知 的探针 ──
+         这两处的**函数本身** verify-prefs-features.js 验得很细，
+         但没人验过「收到消息时 app 真的去调它们」。这里记下真实调用。 */
+      window.__audio = { contexts: 0, oscillators: 0, started: 0, resumed: 0 };
+      window.__notes = [];
+      window.AudioContext = class {
+        constructor() { window.__audio.contexts += 1; this.state = "suspended"; this.currentTime = 0; this.destination = {}; }
+        resume() { this.state = "running"; window.__audio.resumed += 1; return Promise.resolve(); }
+        createOscillator() {
+          window.__audio.oscillators += 1;
+          return {
+            type: "", frequency: { value: 0 },
+            connect() {}, start() { window.__audio.started += 1; }, stop() {},
+          };
+        }
+        createGain() {
+          return {
+            gain: { value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+            connect() {},
+          };
+        }
+        close() { return Promise.resolve(); }
+      };
+      window.Notification = class {
+        constructor(title, options) { window.__notes.push({ title, options }); }
+        close() {}
+        static permission = "granted";
+        static requestPermission() { return Promise.resolve("granted"); }
+      };
+
+      /* document.hidden 得可控：通知只在后台弹，不控制它就没法验「正看着页面时不弹」 */
+      window.__hidden = false;
+      Object.defineProperty(window.document, "hidden", { configurable: true, get: () => window.__hidden });
     },
   });
   const { window } = dom;
@@ -194,6 +228,8 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     render: () => renderMessages(),
     startCall: (video) => startCall(friends.find((f) => f.id === activeId), video),
     session: () => callSession,
+    appendIncoming: (key, text) => appendIncoming(key, text),
+    setPref: (k, v) => setPref(k, v),
   };
 }); // DOMContentLoaded`;
   const anchor = "}); // DOMContentLoaded";
@@ -390,9 +426,46 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
       ringAfter === 0 ? "" : `还剩 ${ringAfter} 个 45 秒计时器在跑`);
     const callStatus = window.document.querySelector("#call-status")?.textContent || "";
     check("通话状态显示「通话中」", callStatus.includes("通话中"), `实际「${callStatus}」`);
+
+    /* 提示音 / 桌面通知的**函数本身**在 verify-prefs-features.js 里验得很细
+       （开关 / 截断 / 授权分支 / 复用 AudioContext……），
+       但**没人验过收到消息时 app 真的去调它们** —— appendIncoming 里那两行
+       删掉，全量断言照样全绿。这里补的正是「事件到达 → 副作用发生」这最后一跳。 */
+    console.log("\n11. 收到消息时真的响铃 / 弹通知");
+    window.__probe.setPref("sound", true);
+    window.__probe.setPref("notify", true);
+    window.Notification.permission = "granted";
+
+    /* 负例先行：正看着页面时不该弹通知（纯打扰），但提示音照响 */
+    window.__hidden = false;
+    window.__audio.started = 0;
+    window.__notes.length = 0;
+    await window.__probe.appendIncoming("bob", "第一条");
+    const sounded = window.__audio.started;
+    check("收到消息时真的响提示音", sounded === 1, `start() 调用了 ${sounded} 次`);
+    const noNote = window.__notes.length;
+    check("正看着页面时不弹通知（纯打扰）", noNote === 0, `弹了 ${noNote} 条`);
+
+    window.__hidden = true;
+    window.__notes.length = 0;
+    await window.__probe.appendIncoming("bob", "第二条");
+    const noted = window.__notes.length;
+    check("切到后台后收到消息会弹通知", noted === 1, `弹了 ${noted} 条`);
+    const note = window.__notes[0] || {};
+    const noteOk = note.title === "鲍勃" && note.options?.body === "第二条";
+    check("通知标题是好友名、正文是消息内容", noteOk, JSON.stringify(note));
+
+    /* 负例：提示音开关关掉后，收到消息不该出声 */
+    window.__probe.setPref("sound", false);
+    window.__audio.started = 0;
+    await window.__probe.appendIncoming("bob", "第三条");
+    const muted = window.__audio.started;
+    check("提示音关掉后收到消息不出声", muted === 0, `start() 仍调用了 ${muted} 次`);
+    window.__probe.setPref("sound", true);
+    window.__hidden = false;
   }
 
-  console.log("\n11. 运行时错误");
+  console.log("\n12. 运行时错误");
   const realErrors = jsErrors.filter((e) => !/Not implemented|Could not parse CSS|Not implemented: HTMLFormElement/i.test(e));
   check("无脚本运行时错误", realErrors.length === 0, realErrors.slice(0, 2).join(" | ") || "无");
 
