@@ -425,6 +425,18 @@ function backToList(popHistory = true) {
   if (!appShell.classList.contains("is-chat-open")) return;
   appShell.classList.remove("is-chat-open");
   appShell.classList.remove("is-info-open");
+  /* ★ 必须同时清掉 activeId。
+     手机上「会话列表」和「聊天」是两块独立屏幕，返回列表后你**并没有在看**那个会话；
+     但 activeId 留着的话，新消息进来时
+         const activelyViewing = key === activeId && !document.hidden;
+     会判定成「正盯着聊天」，于是**既不加未读气泡、也不弹提示**。
+     这就是「电脑端有、手机端没有」的根源 —— 桌面端列表与聊天同屏，
+     压根没有「返回列表」这个动作，所以那个判断一直是成立的。
+
+     这里只是解除「正在查看」的状态，不清空会话数据本身。 */
+  activeId = null;
+  $("#info-toggle")?.classList.remove("is-active");
+  renderFriends($("#friend-search")?.value || "");
   closeDrawers();
   if (popHistory) {
     try { if (history.state?.habitatChat) history.back(); } catch {}

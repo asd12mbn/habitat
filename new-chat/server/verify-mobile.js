@@ -301,6 +301,26 @@ const MOBILE_W = 390;
     check("点侧栏头像打开个人主页", profileBackdrop.hidden === false, "");
   }
 
+  /* —— 返回列表必须解除「正在查看」状态 ——
+     这是「电脑端有、手机端没有」的一个根因：
+     手机上「列表」和「聊天」是两块独立屏幕，返回列表后你并没有在看那个会话；
+     但 activeId 留着的话，新消息进来时
+         const activelyViewing = key === activeId && !document.hidden;
+     会判定成「正盯着聊天」，于是**既不加未读气泡、也不弹提示**。
+     桌面端列表与聊天同屏、压根没有「返回列表」这个动作，所以那边一直是对的。
+
+     activeId 是 IIFE 内部的 let，外部拿不到，所以这里退一步做源码级断言 ——
+     它能挡住「有人把这一行删掉」，而那正是这个修复最可能被回退的方式。 */
+  const backToListBody = (appSrc.match(/function backToList[\s\S]*?\n\}/) || [])[0] || "";
+  check("能定位到 backToList 的实现", backToListBody.length > 0, "");
+  check("backToList 会清空 activeId（否则手机端返回列表后不计未读、不提示）",
+    /activeId\s*=\s*null/.test(backToListBody),
+    /activeId\s*=\s*null/.test(backToListBody) ? "" : "没找到 activeId = null");
+  /* 两边要配套：判定「是否正在查看」用的仍然是 activeId，
+     否则清了 activeId 也白搭（或反过来，判定换了变量而这里没跟上）。 */
+  check("新消息的「是否正在查看」判定依赖 activeId",
+    /const activelyViewing\s*=\s*key === activeId/.test(appSrc), "");
+
   console.log(`\n═══ 验证完成：通过 ${pass} 项，失败 ${fail} 项 ═══\n`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => {
