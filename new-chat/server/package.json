@@ -12,6 +12,7 @@
     "dev": "node --watch server.js",
     "test": "node test-relay.js",
     "test:frontend": "node verify-frontend.js",
+    "demo": "node demo-chat.js",
     "pm2:start": "pm2 start ecosystem.config.js --env production",
     "pm2:stop": "pm2 stop habitat-relay",
     "pm2:restart": "pm2 restart habitat-relay",

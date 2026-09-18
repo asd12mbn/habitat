@@ -188,11 +188,16 @@ async function handleLogin(username, password) {
 async function handleRegister(username, displayName, password) {
   try {
     const reg = await api("/api/auth/register", { username, password, displayName });
-    if (reg.user) {
-      applyServerConfig(reg);
-      return handleLogin(username, password);
+    if (!reg.user) {
+      showToast(reg.error || "注册失败");
+      return null;
     }
-    showToast(reg.error || "注册失败");
+    applyServerConfig(reg);
+    /* 服务端注册后直接签发令牌，省掉再登录一次的往返。
+       兼容更老的服务端：若没返回令牌，则回退到手动登录。 */
+    if (!reg.token) return handleLogin(username, password);
+    setToken(reg.token);
+    return reg.user;
   } catch (e) {
     showToast("网络错误，请检查连接");
   }

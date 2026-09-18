@@ -167,7 +167,20 @@ app.post("/api/auth/register", authLimiter, (req, res) => {
 
   const result = store.register(name, password, (displayName || "").toString().trim().slice(0, 32));
   if (!result.ok) return res.status(409).json({ error: result.reason });
-  res.status(201).json({ user: result.user, wsUrl: resolveWsUrl(req), iceServers: CONFIG.ICE_SERVERS });
+
+  /* 注册后直接签发令牌：省掉前端「注册成功再登录一次」的往返。
+     密码刚由用户提供且已通过校验，这里不必再走一遍 bcrypt 比对。 */
+  const session = store.login(name, password);
+  if (!session.ok) {
+    // 理论上不会发生；真出现则仅返回用户信息，让前端回退到手动登录
+    return res.status(201).json({ user: result.user, wsUrl: resolveWsUrl(req), iceServers: CONFIG.ICE_SERVERS });
+  }
+  res.status(201).json({
+    token: session.token,
+    user: session.user,
+    wsUrl: resolveWsUrl(req),
+    iceServers: CONFIG.ICE_SERVERS,
+  });
 });
 
 /* --- 登录 --- */

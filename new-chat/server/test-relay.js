@@ -129,6 +129,14 @@ const of = (state, type) => state.inbox.filter((m) => m.type === type);
   check("注册响应带 wsUrl（动态推导，非硬编码）", typeof regA.data.wsUrl === "string" && regA.data.wsUrl.endsWith("/relay"), regA.data.wsUrl);
   check("注册响应带 iceServers", Array.isArray(regA.data.iceServers));
 
+  /* 注册即签发令牌，前端无需再登录一次。
+     同时用该令牌直接调受保护接口，确认它真的可用而非只是个字段。 */
+  check("注册响应直接带 token（省掉一次登录往返）", typeof regA.data.token === "string" && regA.data.token.length > 10);
+  if (regA.data.token) {
+    const meViaRegToken = await api("/api/me", null, regA.data.token);
+    check("注册下发的 token 可直接访问受保护接口", meViaRegToken.status === 200 && meViaRegToken.data.user?.username === userA);
+  }
+
   const dup = await api("/api/auth/register", { username: userA, password, displayName: "重复" });
   check("重复用户名被拒（409）", dup.status === 409);
 
