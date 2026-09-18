@@ -71,9 +71,12 @@ console.log("\n2. 同名 action 分支（两次 toggle 互相抵消）");
     dup.map(([i, n]) => `${i}×${n}`).join(", "));
 
   /* document 上的委托越多，「同一点击被多处命中」的风险越大。
-     这里不硬性限制数量（历史包袱），而是钉住基线 —— 新增一个必须知道后果。 */
+     这里不硬性限制数量（历史包袱），而是钉住基线 —— 新增一个必须知道后果。
+     基线 3 → 4（2026-09）：新增的第 4 个是「+」面板的点外收起 —— 它必须独立存在，
+     因为两个旧委托对没有 data-action 的点击都会提前 return，收不到「点空白」。
+     它只做 hideAttachPanel 一件事、无状态、不与其他分支冲突。 */
   const delegates = (app.match(/document\.addEventListener\(\s*["']click["']/g) || []).length;
-  check("document 级 click 委托数量没有悄悄变多（基线 3）", delegates <= 3, `实际 ${delegates}`);
+  check("document 级 click 委托数量没有悄悄变多（基线 4）", delegates <= 4, `实际 ${delegates}`);
 }
 
 /* ── 3. localStorage 地址缓存 ── */

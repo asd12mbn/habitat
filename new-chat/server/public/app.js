@@ -71,7 +71,6 @@ function chibiSVG(styleIndex, pose) {
 
 document.addEventListener("DOMContentLoaded", () => {
 
-
 const iconPaths = {
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -118,6 +117,8 @@ const iconPaths = {
   share: '<path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M12 15V3"/><path d="m8 7 4-4 4 4"/>',
   undo: '<path d="M3 7v6h6"/><path d="M3.5 13a9 9 0 1 0 2.1-5.4L3 10"/>',
   download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
+  play: '<path d="M8 5.5v13l10.5-6.5Z" stroke-linejoin="round"/>',
+  pause: '<path d="M9.5 5.5v13M14.5 5.5v13"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>'
 };
 
@@ -249,7 +250,8 @@ function applyServerConfig(res) {
   }
 }
 
-async function handleLogin(username, password) {
+async function handleLogin(username, password, onError) {
+  const fail = (msg) => { showToast(msg); onError?.(msg); };
   try {
     const res = await api("/api/auth/login", { username, password });
     if (res.token) {
@@ -263,29 +265,31 @@ async function handleLogin(username, password) {
       applyServerConfig(res);
       return res.user;
     }
-    showToast(res.error || "登录失败");
+    fail(res.error || "登录失败");
   } catch (e) {
-    showToast("网络错误，请检查连接");
+    fail("网络错误，请检查连接");
   }
   return null;
 }
 
-async function handleRegister(username, displayName, password) {
+async function handleRegister(username, displayName, password, onError) {
+  const fail = (msg) => { showToast(msg); onError?.(msg); };
   try {
     const reg = await api("/api/auth/register", { username, password, displayName });
     if (!reg.user) {
-      showToast(reg.error || "注册失败");
+      fail(reg.error || "注册失败");
       return null;
     }
     applyServerConfig(reg);
     /* 服务端注册后直接签发令牌，省掉再登录一次的往返。
        兼容更老的服务端：若没返回令牌，则回退到手动登录。 */
-    if (!reg.token) return handleLogin(username, password);
+    if (!reg.token) return handleLogin(username, password, onError);
     currentUser = reg.user;   // 同 handleLogin：手动路径也要赋值，否则 initAfterAuth 直接 return
     setToken(reg.token);
     return reg.user;
   } catch (e) {
     showToast("网络错误，请检查连接");
+    onError?.("网络错误，请检查连接");
   }
   return null;
 }
@@ -339,21 +343,30 @@ async function doLogout() {
 document.addEventListener("submit", async (e) => {  const form = e.target.closest(".auth-form");
   if (!form) return;
   e.preventDefault();
+  /* 认证页的反馈必须「看得见」：以前 toast 的 z-index 低于认证页整层，
+     所有失败提示都被盖住，用户看到的就是「点了没反应」。
+     现在双保险 —— 表单下方的内联提示 + 已提到最上层的 toast。 */
+  const hint = form.querySelector(".auth-hint");
+  const fail = (msg) => {
+    if (hint) { hint.textContent = msg; hint.hidden = false; }
+    showToast(msg);
+  };
+  if (hint) { hint.hidden = true; hint.textContent = ""; }
   if (form.id === "auth-form-login") {
     const username = $("#login-username").value.trim();
     const password = $("#login-password").value;
-    if (!username || !password) return showToast("请填写完整");
-    const user = await handleLogin(username, password);
+    if (!username || !password) return fail("请填写用户名和密码");
+    const user = await handleLogin(username, password, fail);
     if (user) await showApp({ name: user.displayName || username });
   } else if (form.id === "auth-form-register") {
     const username = $("#reg-username").value.trim();
     const displayName = $("#reg-displayName").value.trim();
     const password = $("#reg-password").value;
     const confirm = $("#reg-confirm").value;
-    if (!username || !displayName || !password) return showToast("请填写完整");
-    if (password !== confirm) return showToast("两次密码不一致");
-    if (password.length < 4) return showToast("密码至少 4 字符");
-    const user = await handleRegister(username, displayName, password);
+    if (!username || !displayName || !password) return fail("请填写完整");
+    if (password !== confirm) return fail("两次密码不一致");
+    if (password.length < 4) return fail("密码至少 4 字符");
+    const user = await handleRegister(username, displayName, password, fail);
     if (user) await showApp({ name: user.displayName || displayName, isRegister: true });
   }
 });
@@ -768,8 +781,12 @@ async function readVaultFile(id) {
 function serializableConversations() {
   return Object.fromEntries(Object.entries(conversations).map(([id, conversation]) => [id, {
     messages: conversation.messages.map((message) => {
-      if (!message.media) return message;
-      return { ...message, media: { fileId: message.media.fileId, type: message.media.type } };
+      if (!message.media && !message.voice) return message;
+      return {
+        ...message,
+        media: message.media ? { fileId: message.media.fileId, type: message.media.type } : undefined,
+        voice: message.voice ? { fileId: message.voice.fileId, duration: message.voice.duration, transcript: message.voice.transcript } : undefined,
+      };
     }),
     media: conversation.media.map((media) => ({ fileId: media.fileId, src: media.fileId ? undefined : media.src, type: media.type })),
     files: conversation.files
@@ -863,6 +880,8 @@ async function hydrateStoredMedia() {
     conversation.messages.forEach((message) => {
       if (!message.media?.fileId) return;
       jobs.push(createObjectUrl(message.media.fileId).then((src) => { message.media.src = src; }));
+      if (!message.voice?.fileId) return;
+      jobs.push(createObjectUrl(message.voice.fileId).then((vsrc) => { message.voice.src = vsrc; }));
     });
   });
   await Promise.all(jobs);
@@ -996,6 +1015,17 @@ function renderMessages() {
         ? `<button class="media-save" data-save-media="${index}" title="保存到本机" aria-label="保存图片到本机"><span class="icon icon-download"></span></button>`
         : "";
       body = `${quoteMarkup}<div class="message-media-wrap${message.media.type === "image" ? " clickable" : ""}"${message.media.type === "image" ? ` data-preview data-preview-file-id="${escapeHtml(message.media.fileId || "")}" data-preview-src="${escapeHtml(message.media.src || "")}" data-preview-name="图片消息" data-preview-kind="image" title="点击查看大图"` : ""}>${mediaMarkup}${saveBtn}</div>`;
+    } else if (message.voice) {
+      /* 语音气泡：播放键 + 声波条 + 时长；转写文字放气泡内部下方，气泡随之自适应 */
+      const playing = voicePlayingId === message.id;
+      const transcript = message.voice.transcript
+        ? `<div class="voice-transcript">${escapeHtml(message.voice.transcript)}</div>`
+        : "";
+      body = `${quoteMarkup}<div class="voice-message${playing ? " is-playing" : ""}" data-voice-play="${index}" title="点击${playing ? "暂停" : "播放"}">
+          <button class="voice-play" aria-label="${playing ? "暂停" : "播放"}" type="button"><span class="icon icon-${playing ? "pause" : "play"}"></span></button>
+          <span class="voice-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="voice-duration">${formatVoiceDuration(message.voice.duration)}</span>
+        </div>${transcript}`;
     } else {
       body = `${quoteMarkup}<div class="message-text">${highlightText(message.text, needle)}</div>`;
     }
@@ -1083,8 +1113,6 @@ function selectFriend(id) {
   /* 切换会话要丢掉上一段的引用状态。
      否则「引用 A 的消息 → 切到 B 的会话 → 发送」会把 A 的引用块发给 B。 */
   clearReply();
-  /* 记住选中的是谁，下次进来直接落回这个会话 */
-  try { localStorage.setItem("habitat_active", id); } catch { /* 隐私模式忽略 */ }
   friend.unread = 0;
   renderFriends($("#friend-search").value);
   renderMessages();
@@ -1872,12 +1900,20 @@ async function appendIncoming(key, text, remoteId, quote) {
   if (quote) entry.quote = quote;
   conversation.messages.push(entry);
   const friend = friends.find((f) => f.id === key);
-  if (key === activeId) {
-    renderMessages();
-  } else if (friend) {
-    friend.unread = (friend.unread || 0) + 1;
+  if (friend) {
+    /* 预览与时间无论是否正在看都刷新 —— 列表停在旧摘要是「消息没到」的假象 */
     friend.preview = text;
     friend.time = nowTime();
+  }
+  const activelyViewing = key === activeId && !document.hidden;
+  if (!activelyViewing) {
+    /* 不正看着这个会话才累计未读并提示。
+       正盯着聊天的消息直接算已读，不数未读、不打扰。 */
+    if (friend) friend.unread = (friend.unread || 0) + 1;
+    showToast(`${friend?.name || "新消息"}：${truncateText(text, 22)}`);
+  }
+  if (key === activeId) {
+    renderMessages();
   }
   renderFriends(searchQuery);
   persistConversations();
@@ -1886,7 +1922,7 @@ async function appendIncoming(key, text, remoteId, quote) {
   notifyIncoming(friend?.name, text);
   /* 正看着这个会话才算「已读」。页面在后台时不能回执 ——
      那样对方会看到你明明没看却显示已读。 */
-  if (key === activeId && !document.hidden) sendReadReceipts(key);
+  if (activelyViewing) sendReadReceipts(key);
 }
 
 /* ── 提示音 ──────────────────────────────────────────────
@@ -1966,6 +2002,12 @@ function sendReadReceipts(friendId) {
   relay.sendSignal("read", friend.serverId, { ids: [...sent] });
   persistConversations();
 }
+
+/* 切回页面 = 真的看了一眼：把当前会话攒着的回执补发出去。
+   没有这一步的话，后台期间收到的消息要等下一条消息到来才有机会标已读。 */
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && activeId) sendReadReceipts(activeId);
+});
 
 /* ── 音视频通话（WebRTC，信令经中继转发） ── */
 
@@ -2222,7 +2264,10 @@ function pruneStaleTransfers() {
  * 失败时一律如实告知 —— 附件「显示已发送但对方收不到」是最难排查的一类故障，
  * 宁可弹一句提示，也不要假装成功。
  */
-async function transferFileTo(friend, file) {
+/**
+ * @param {object} [extra] 附加进加密 meta 的字段（语音消息带 voice: { duration, transcript }）
+ */
+async function transferFileTo(friend, file, extra = {}) {
   if (!relay || !relay.isConnected()) { showToast("当前离线，文件仅保存在本机"); return; }
   if (!hasWebCrypto()) { showToast(cryptoUnavailableMessage()); return; }
   if (!file) return;
@@ -2252,6 +2297,7 @@ async function transferFileTo(friend, file) {
     const meta = {
       id: transferId, name: file.name, size: file.size,
       rawType: file.type || "", type: fileKind(file), n: total, iv,
+      ...extra,
     };
     const envelope = await encryptFor(friend.serverId, JSON.stringify(meta));
     relay.sendFileChunk(friend.serverId, { k: "meta", ct: envelope.ct, iv: envelope.iv, spk: envelope.spk });
@@ -2265,7 +2311,7 @@ async function transferFileTo(friend, file) {
     showToast(`文件发送失败：${error?.message || "未知错误"}`);
     return;
   }
-  showToast(`文件已发送（${payload.total} 个分片）`);
+  showToast(`${extra.voice ? "语音" : "文件"}已发送（${payload.total} 个分片）`);
 }
 
 /** 收到一个分片：meta 建档，chunk 累积，齐了就装配 */
@@ -2343,7 +2389,14 @@ async function assembleIncomingFile(transfer) {
   const isVisual = record.type === "image" || record.type === "video";
   const src = URL.createObjectURL(blob);
   const message = { id: newMessageId(), from: "them", time: nowTime(), status: "已送达" };
-  if (isVisual) {
+  if (meta.voice) {
+    /* 语音消息：独立成语音气泡（播放键 + 时长 + 转写文字），不进「共享文件」列表 */
+    message.voice = {
+      fileId, src,
+      duration: Number(meta.voice.duration) || 0,
+      transcript: String(meta.voice.transcript || ""),
+    };
+  } else if (isVisual) {
     conversation.media.unshift({ fileId, src, type: record.type });
     message.media = { fileId, src, type: record.type };
   } else {
@@ -2355,12 +2408,303 @@ async function assembleIncomingFile(transfer) {
   renderInfo();
   if (friend && key !== activeId) {
     friend.unread = (friend.unread || 0) + 1;
-    friend.preview = isVisual ? `[${record.type === "video" ? "视频" : "图片"}]` : record.name;
+    friend.preview = meta.voice ? "[语音]" : isVisual ? `[${record.type === "video" ? "视频" : "图片"}]` : record.name;
     friend.time = nowTime();
   }
   renderFriends(searchQuery);
   persistConversations();
-  showToast(`收到文件：${record.name}`);
+  showToast(meta.voice ? "收到一条语音消息" : `收到文件：${record.name}`);
+}
+
+/* ══ 语音消息 ══════════════════════════════════════════════
+   录音走 MediaRecorder；转文字走浏览器的 Web Speech API（zh-CN）。
+   两者独立降级：拿不到麦克风就如实提示；转文字不可用（常见于无外网）只录不转。
+   语音本体是与附件同一条 E2EE 分片通道的音频文件，转写文字随加密 meta 一起送达。 */
+
+const VOICE_MAX_SECONDS = 60;
+let voiceSession = null;   // 正在进行的录制
+let voiceAudio = null;     // 正在播放的 Audio
+let voicePlayingId = null; // 正在播放的消息 id
+
+const formatVoiceDuration = (seconds) => {
+  const n = Math.max(0, Math.round(Number(seconds) || 0));
+  return n < 60 ? `${n}"` : `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}"`;
+};
+
+/** 点击语音气泡：播放 / 暂停。同一时间只允许一条在响。 */
+async function toggleVoicePlay(index) {
+  const message = conversations[activeId]?.messages[index];
+  if (!message?.voice) return;
+  if (voiceAudio) {
+    const wasSame = voicePlayingId === message.id;
+    voiceAudio.pause();
+    const stoppedId = voicePlayingId;
+    voiceAudio = null;
+    voicePlayingId = null;
+    setVoicePlayingUI(stoppedId, false);
+    if (wasSame) return;   // 再点一次正在播的 = 停止
+  }
+  let src = message.voice.src;
+  if (!src && message.voice.fileId) {
+    src = await createObjectUrl(message.voice.fileId);
+    if (src) message.voice.src = src;
+  }
+  if (!src) { showToast("这条语音不在本机，无法播放"); return; }
+  const audio = new Audio(src);
+  voiceAudio = audio;
+  voicePlayingId = message.id;
+  audio.onended = () => {
+    if (voiceAudio === audio) {
+      voiceAudio = null;
+      voicePlayingId = null;
+      setVoicePlayingUI(message.id, false);
+    }
+  };
+  try {
+    await audio.play();
+    setVoicePlayingUI(message.id, true);
+  } catch {
+    voiceAudio = null;
+    voicePlayingId = null;
+    showToast("语音播放失败");
+  }
+}
+
+/** 不整页重绘，只切换那条气泡的图标与动画（整页重绘会把滚动位置拽到底部） */
+function setVoicePlayingUI(messageId, playing) {
+  if (!messageId) return;
+  const row = document.querySelector(`[data-msg-id="${CSS.escape(messageId)}"]`);
+  const bubble = row?.querySelector(".voice-message");
+  if (!bubble) return;
+  bubble.classList.toggle("is-playing", playing);
+  const icon = bubble.querySelector(".voice-play .icon");
+  if (icon) {
+    icon.classList.toggle("icon-pause", playing);
+    icon.classList.toggle("icon-play", !playing);
+    hydrateIcons(bubble.querySelector(".voice-play"));
+  }
+}
+
+/* ── 录音 ── */
+function startVoiceRecording() {
+  if (!activeId) { showToast("请先在左侧选择一位联系人"); return; }
+  if (voiceSession) return;
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    showToast("当前浏览器不支持录音");
+    return;
+  }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+    if (voiceSession) { stream.getTracks().forEach((t) => t.stop()); return; }  // 连点竞态兜底
+    const mimes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+    const mimeType = mimes.find((m) => MediaRecorder.isTypeSupported?.(m)) || "";
+    const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    const session = voiceSession = {
+      stream, recorder, chunks: [], startedAt: Date.now(),
+      timer: null, autoStop: null, recognition: null, transcript: "", cancelled: false,
+    };
+    recorder.ondataavailable = (event) => { if (event.data?.size) session.chunks.push(event.data); };
+    recorder.onstop = () => finalizeVoiceRecording(session);
+    recorder.start(250);
+    /* 录音期间收起功能面板，亮出录制条 */
+    hideAttachPanel();
+    $("#voice-recording").hidden = false;
+    setRecHint("正在录音，点右侧发送；识别到的文字会一并保存");
+    updateRecTime();
+    session.timer = setInterval(updateRecTime, 200);
+    session.autoStop = setTimeout(() => { if (voiceSession === session) stopVoiceRecording(); }, VOICE_MAX_SECONDS * 1000);
+  }).catch(() => showToast("拿不到麦克风：请检查系统与浏览器的麦克风权限"));
+}
+
+function updateRecTime() {
+  if (!voiceSession) return;
+  const el = $("#voice-rec-time");
+  if (el) el.textContent = formatVoiceDuration((Date.now() - voiceSession.startedAt) / 1000);
+}
+
+/* ── 语音转文字（服务端识别，客户端零下载）──
+   录音 blob 在浏览器里转成 16kHz 单声道 WAV，POST 给本服务器 /api/stt，
+   由服务端的本地 Whisper（src/stt.js）识别出文字。
+   客户端不再加载任何模型 —— 代价是语音内容会经过本服务器（用户拍板的取舍）。
+   繁→简转换仍在本机做（OpenCC 字典仅 70KB，随应用自带）。 */
+
+const ASR_TIMEOUT_MS = 45_000;   // 转写超时后只发语音，不让用户干等
+
+function audioRms(samples) {
+  let sum = 0;
+  for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i];
+  return Math.sqrt(sum / (samples.length || 1));
+}
+
+function resampleTo16k(samples, fromRate) {
+  if (fromRate === 16000) return samples;
+  const ratio = fromRate / 16000;
+  const outLen = Math.max(1, Math.floor(samples.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i += 1) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    out[i] = samples[idx] * (1 - frac) + (samples[idx + 1] ?? samples[idx]) * frac;
+  }
+  return out;
+}
+
+/** Float32 单声道样本 → 16kHz PCM16 WAV 字节 */
+function encodeWav16k(samples) {
+  const pcm = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i += 1) {
+    const v = Math.max(-1, Math.min(1, samples[i]));
+    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const view = new DataView(buf);
+  const write = (offset, str) => { for (let i = 0; i < str.length; i += 1) view.setUint8(offset + i, str.charCodeAt(i)); };
+  write(0, "RIFF"); view.setUint32(4, 36 + pcm.length * 2, true); write(8, "WAVE");
+  write(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true); view.setUint32(28, 16000 * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  write(36, "data"); view.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return buf;
+}
+
+const withTimeout = (promise, ms, label) => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error(label || "超时")), ms);
+  promise.then(
+    (value) => { clearTimeout(timer); resolve(value); },
+    (error) => { clearTimeout(timer); reject(error); },
+  );
+});
+
+function setRecHint(text) {
+  const hint = $("#voice-rec-hint");
+  if (hint) hint.textContent = text;
+}
+
+/** 录音 blob → 16kHz WAV → 交给本服务器识别 → 文本（静音返回空串） */
+async function transcribeVoiceBlob(blob) {
+  const bytes = await blob.arrayBuffer();
+  let samples;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+    const decoded = await ctx.decodeAudioData(bytes);
+    samples = decoded.getChannelData(0);
+    if (decoded.sampleRate !== 16000) samples = resampleTo16k(samples, decoded.sampleRate);
+    ctx.close?.();
+  } catch {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const decoded = await ctx.decodeAudioData(bytes);
+    samples = resampleTo16k(decoded.getChannelData(0), decoded.sampleRate);
+    ctx.close?.();
+  }
+  /* 静音守卫：纯静音直接跳过（省上传，也避免服务端幻觉出无关文字） */
+  if (audioRms(samples) < 0.004) return "";
+  const token = getToken();
+  const res = await fetch("/api/stt", {
+    method: "POST",
+    headers: { "Content-Type": "audio/wav", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: encodeWav16k(samples),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `识别失败（${res.status}）`);
+  return await toSimplified(String(data.text || "").trim());
+}
+
+/* Whisper 的中文输出经常是繁体；用 OpenCC 的 t→cn 本地字典转成简体（70KB，随服务自托管）。
+   转换器懒加载 + 复用；失败就保留原文，不影响语音本身。 */
+let t2cnConverter = null;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("加载失败：" + src));
+    document.head.appendChild(s);
+  });
+}
+async function toSimplified(text) {
+  if (!text || !/\p{Script=Han}/u.test(text)) return text;
+  if (!t2cnConverter) {
+    try {
+      if (typeof window.OpenCC === "undefined") await loadScript("/vendor/opencc-t2cn.js");
+      t2cnConverter = window.OpenCC.Converter({ from: "t", to: "cn" });
+    } catch { return text; }
+  }
+  try { return t2cnConverter(text); } catch { return text; }
+}
+
+function stopVoiceRecording() {
+  if (!voiceSession) return;
+  try { if (voiceSession.recorder.state !== "inactive") voiceSession.recorder.stop(); } catch { /* ignore */ }
+}
+
+function cancelVoiceRecording() {
+  if (!voiceSession) return;
+  voiceSession.cancelled = true;
+  stopVoiceRecording();
+}
+
+function teardownVoiceSession(session, { keepBar = false } = {}) {
+  clearInterval(session.timer);
+  clearTimeout(session.autoStop);
+  try { session.stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+  if (!keepBar) $("#voice-recording").hidden = true;
+  if (voiceSession === session) voiceSession = null;
+}
+
+async function finalizeVoiceRecording(session) {
+  const duration = Math.round((Date.now() - session.startedAt) / 1000);
+  const blob = new Blob(session.chunks, { type: session.recorder.mimeType || "audio/webm" });
+  teardownVoiceSession(session, { keepBar: true });   // 条子留着显示「识别中」
+  if (session.cancelled) { $("#voice-recording").hidden = true; return; }
+  if (duration < 1 || !blob.size) {
+    $("#voice-recording").hidden = true;
+    showToast("太短了，没录上 —— 再试一次");
+    return;
+  }
+  /* 转写放**发送前**本地完成：语言是中文（zh），失败或超时只发语音不阻塞 */
+  const bar = $("#voice-recording");
+  bar?.classList.add("is-transcribing");
+  setRecHint("正在识别语音内容…");
+  let transcript = "";
+  try {
+    transcript = await withTimeout(transcribeVoiceBlob(blob), ASR_TIMEOUT_MS, "转写超时");
+  } catch (error) {
+    console.warn("[voice] 本地转写失败（仅发送语音）", error);
+    showToast("转文字不可用，仅发送语音");
+  }
+  bar?.classList.remove("is-transcribing");
+  if (bar) bar.hidden = true;
+  sendVoiceMessage(blob, duration, transcript);
+}
+
+async function sendVoiceMessage(blob, duration, transcript) {
+  const friend = friends.find((f) => f.id === activeId);
+  if (!friend) { showToast("找不到该联系人"); return; }
+  const conversation = conversations[activeId] || (conversations[activeId] = { messages: [], media: [], files: [] });
+  const ext = /mp4/.test(blob.type) ? "m4a" : "webm";
+  const file = new File([blob], `语音_${Date.now()}.${ext}`, { type: blob.type || "audio/webm" });
+  const item = { id: crypto.randomUUID(), name: file.name, size: formatBytes(file.size), type: "audio", rawType: file.type };
+  let fileId = null;
+  try {
+    const encrypted = await encryptFile(file);
+    if (encrypted && await writeVaultFile({ ...item, cipher: encrypted.cipher, iv: encrypted.iv })) fileId = item.id;
+  } catch (error) {
+    console.warn("[voice] 本机保存失败", error);
+  }
+  const message = {
+    id: newMessageId(), from: "me", time: nowTime(), status: "已发送",
+    voice: { fileId, src: URL.createObjectURL(blob), duration, transcript: transcript || "" },
+  };
+  conversation.messages.push(message);
+  renderMessages();
+  persistConversations();
+  /* 语音本体走与附件相同的加密分片通道；转写文字随加密 meta 一起送达 */
+  if (relay && relay.isConnected()) {
+    if (!hasWebCrypto()) { showToast(cryptoUnavailableMessage()); return; }
+    await transferFileTo(friend, file, { voice: { duration, transcript: transcript || "" } });
+  } else {
+    showToast("当前离线，语音仅保存在本机");
+  }
 }
 
 let previewState = null;
@@ -2503,6 +2847,62 @@ async function downloadStoredFile(fileId) {
   }
 }
 
+/* ══ 「+」功能入口 ══════════════════════════════════════════
+   输入区只留一个「+」，所有发送类功能都收进面板。
+   面板条目完全由这份**数据**驱动：以后要加位置 / 名片 / 投票……
+   往 COMPOSER_ACTIONS 里加一项即可（enabled: false 会渲染成
+   「即将上线」的占位，位置留好、不写死任何实现）。 */
+const COMPOSER_ACTIONS = [
+  { id: "file", label: "文件", icon: "paperclip", run: () => $("#file-input").click() },
+  { id: "media", label: "图片 / 视频", icon: "image", run: () => $("#media-input").click() },
+  { id: "voice", label: "语音消息", icon: "mic", run: () => startVoiceRecording() },
+  /* ── 以下为预留位： coming-soon ── */
+  { id: "location", label: "位置", icon: "info", enabled: false },
+  { id: "contact", label: "名片", icon: "users", enabled: false },
+];
+
+function renderAttachPanel() {
+  const panel = $("#attach-panel");
+  if (!panel) return;
+  panel.innerHTML = COMPOSER_ACTIONS.map((action) => `
+    <button class="attach-item${action.enabled === false ? " is-disabled" : ""}" data-attach-id="${action.id}" ${action.enabled === false ? "disabled" : ""} type="button">
+      <span class="attach-icon"><span class="icon icon-${action.icon}"></span></span>
+      <span class="attach-label">${escapeHtml(action.label)}${action.enabled === false ? "<small>即将上线</small>" : ""}</span>
+    </button>`).join("");
+  hydrateIcons(panel);   // 动态插入的图标需要手动补渲染
+  panel.querySelectorAll("[data-attach-id]:not(.is-disabled)").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      hideAttachPanel();
+      COMPOSER_ACTIONS.find((a) => a.id === btn.dataset.attachId)?.run();
+    });
+  });
+}
+function toggleAttachPanel() {
+  const panel = $("#attach-panel");
+  const btn = $(".plus-toggle");
+  if (!panel || !btn) return;
+  const willOpen = panel.hidden;
+  panel.hidden = !willOpen;
+  btn.classList.toggle("is-open", willOpen);
+  btn.setAttribute("aria-expanded", String(willOpen));
+  if (willOpen) renderAttachPanel();
+}
+function hideAttachPanel() {
+  const panel = $("#attach-panel");
+  const btn = $(".plus-toggle");
+  if (panel) panel.hidden = true;
+  if (btn) { btn.classList.remove("is-open"); btn.setAttribute("aria-expanded", "false"); }
+}
+
+/* 点面板与「+」之外任意位置收起 —— 必须是独立监听：
+   主 action 委托对没有 data-action 的点击会提前 return，收不到这类点击 */
+document.addEventListener("click", (event) => {
+  const panel = $("#attach-panel");
+  if (!panel || panel.hidden) return;
+  if (event.target.closest("#attach-panel") || event.target.closest(".plus-toggle")) return;
+  hideAttachPanel();
+});
+
 function openSecurityModal() { $("#modal-backdrop").hidden = false; }
 function closeSecurityModal() { $("#modal-backdrop").hidden = true; }
 
@@ -2638,6 +3038,13 @@ document.addEventListener("click", (event) => {
     return;
   }
 
+  /* ── 语音气泡：点击播放 / 暂停 ── */
+  const voiceTarget = event.target.closest("[data-voice-play]");
+  if (voiceTarget) {
+    toggleVoicePlay(Number(voiceTarget.dataset.voicePlay));
+    return;
+  }
+
   /* ── 引用：把被引用消息的摘要放进输入区上方 ── */
   const replyTarget = event.target.closest("[data-reply-message]");
   if (replyTarget) {
@@ -2758,8 +3165,7 @@ document.addEventListener("click", (event) => {
   const actionTarget = event.target.closest("[data-action]");
   if (!actionTarget) return;
   const action = actionTarget.dataset.action;
-  if (action === "upload") $("#file-input").click();
-  if (action === "upload-media") $("#media-input").click();
+  if (action === "attach-menu") toggleAttachPanel();
   if (action === "security") openSecurityModal();
   if (action === "close-modal") closeSecurityModal();
   if (action === "open-profile") openProfileModal("profile");
@@ -2882,7 +3288,8 @@ document.addEventListener("click", (event) => {
     const friend = friends.find((f) => f.id === activeId);
     startCall(friend, true);
   }
-  if (action === "voice") showToast("按住说话功能将在麦克风权限接入后开放");
+  if (action === "voice-cancel") cancelVoiceRecording();
+  if (action === "voice-stop") stopVoiceRecording();
   if (action === "view-all-media") showToast("当前会话共有 3 个共享媒体");
 });
 
@@ -2970,6 +3377,7 @@ $("#forward-backdrop").addEventListener("click", (event) => { if (event.target.i
 $("#preview-download").addEventListener("click", () => { if (previewState?.fileId) downloadStoredFile(previewState.fileId); });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
+    hideAttachPanel();
     hideContextMenu();
     hideFloatingMenus();
     const profileBackdrop = document.getElementById("profile-backdrop");
@@ -3076,14 +3484,9 @@ const initAfterAuth = async () => {
   connectRelay();
   await friendsReady;
 
-  /* 选中默认会话：优先上次打开的那位，否则选列表第一位。
-     必须在拉到好友列表之后做——activeId 为 null 时界面要有个落点，
-     否则用户进来看到空会话，还得自己点一下才能开始打字。 */
-  if (!activeId || !friends.some((f) => f.id === activeId)) {
-    const remembered = (() => { try { return localStorage.getItem("habitat_active"); } catch { return null; } })();
-    const target = friends.find((f) => f.id === remembered) || friends[0];
-    if (target) selectFriend(target.id);
-  }
+  /* 登录后**不**自动选中任何会话：手机上会直接跳进聊天页，
+     桌面上也会把别人的消息提前标成已读 —— 用户要的是停在列表页，
+     自己点谁就聊谁。（habitat_active 的记忆逻辑随之退役。） */
 
   renderFriends();
   renderMessages();
@@ -3449,6 +3852,9 @@ async function connectRelay() {
       pending: [...pendingOutbound.entries()].map(([k, v]) => [k, v.length]),
       sentTo: [...keySentTo],
     });
+    /* 调试探针：语音链路排障 / 自动化验证用（IAB 与部分远控环境没有麦克风，
+       直接调 sendVoiceMessage 喂一段音频就能走完加密 → 传输 → 渲染全链路） */
+    window.__voiceDebug = { send: sendVoiceMessage, transcribe: transcribeVoiceBlob };
   } catch (error) {
     console.warn("[relay] 初始化失败", error);
   }

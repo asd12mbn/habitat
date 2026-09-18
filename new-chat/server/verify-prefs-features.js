@@ -65,11 +65,11 @@ check("设置项里存在 sound / notify / readReceipt 三项",
 check("提示音：读 sound 开关", /getPref\("sound"\) === false/.test(app), "");
 check("提示音：在收到消息时被调用",
   /playMessageSound\(\);/.test(app) &&
-  /async function appendIncoming\([\s\S]{0,900}?playMessageSound\(\);/.test(app), "");
+  /async function appendIncoming\([\s\S]{0,1400}?playMessageSound\(\);/.test(app), "");
 
 check("桌面通知：读 notify 开关", /getPref\("notify"\) === false/.test(app), "");
 check("桌面通知：在收到消息时被调用",
-  /async function appendIncoming\([\s\S]{0,900}?notifyIncoming\(/.test(app), "");
+  /async function appendIncoming\([\s\S]{0,1400}?notifyIncoming\(/.test(app), "");
 check("开启通知时借点击手势申请权限（否则会被浏览器永久拒绝）",
   /key === "notify" && on\) requestNotifyPermission\(\);/.test(app), "");
 
@@ -78,9 +78,13 @@ check("已读回执：切到会话时补发", /sendReadReceipts\(id\);/.test(app
 check("已读回执：页面切回前台时补发",
   /addEventListener\("visibilitychange"[\s\S]{0,200}?sendReadReceipts\(activeId\)/.test(app), "");
 check("已读回执：收到新消息且正看着这个会话时发",
-  /async function appendIncoming\([\s\S]{0,900}?sendReadReceipts\(key\)/.test(app), "");
+  /async function appendIncoming\([\s\S]{0,1400}?sendReadReceipts\(key\)/.test(app), "");
+/* 2026-09：判断收敛成 activelyViewing 一个变量（正看着 = 会话打开 + 页面可见）。
+   未看着时不止不回执，还要累计未读并给应用内提示 —— 这三件事同源。 */
 check("后台时不回执（没看就不能说已读）",
-  /!document\.hidden\) sendReadReceipts\(key\)/.test(app), "");
+  /const activelyViewing = key === activeId && !document\.hidden;/.test(app) &&
+  /if \(activelyViewing\) sendReadReceipts\(key\);/.test(app) &&
+  /if \(!activelyViewing\) \{[\s\S]{0,240}?unread = \(friend\.unread \|\| 0\) \+ 1/.test(app), "");
 
 check("客户端注册了 onRead 处理器", /relay\.onRead\(async \(envelope\)/.test(app), "");
 check("客户端监听送达回执（否则状态永远停在「已发送」）",

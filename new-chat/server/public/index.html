@@ -49,6 +49,7 @@
               <input id="login-password" type="password" autocomplete="current-password" required placeholder="密码" />
             </div>
             <button type="submit" class="auth-submit primary-button">登录</button>
+            <p class="auth-hint" id="auth-hint-login" role="alert" hidden></p>
           </form>
           <p class="auth-switch">没有账号？<a href="#" data-action="show-register">立即注册</a></p>
         </main>
@@ -88,6 +89,7 @@
               <input id="reg-confirm" type="password" autocomplete="new-password" required placeholder="再次输入密码" />
             </div>
             <button type="submit" class="auth-submit primary-button">创建账号</button>
+            <p class="auth-hint" id="auth-hint-register" role="alert" hidden></p>
           </form>
           <p class="auth-switch">已有账号？<a href="#" data-action="show-login">去登录</a></p>
         </main>
@@ -242,27 +244,28 @@
         </section>
 
         <footer class="composer-wrap">
-          <div class="composer-tools">
-            <button class="tool-button" title="上传附件" aria-label="上传附件" data-action="upload">
-              <span class="icon icon-paperclip"></span>
-            </button>
-            <button class="tool-button" title="添加图片或视频" aria-label="添加图片或视频" data-action="upload-media">
-              <span class="icon icon-image"></span>
-            </button>
-            <button class="tool-button" title="发送语音" aria-label="发送语音" data-action="voice">
-              <span class="icon icon-mic"></span>
-            </button>
-            <span class="tool-hint">拖入文件即可加密发送</span>
+          <!-- 「+」功能面板：条目由 app.js 的 COMPOSER_ACTIONS 数据驱动渲染，
+               以后新增功能只要往数组里加一项，不需要改这里的结构。 -->
+          <div class="attach-panel" id="attach-panel" hidden></div>
+          <!-- 语音录制条：点「语音消息」后替换输入区出现 -->
+          <div class="voice-recording" id="voice-recording" hidden>
+            <button class="voice-rec-btn is-cancel" data-action="voice-cancel" type="button">取消</button>
+            <div class="voice-rec-main">
+              <div class="voice-rec-status"><i class="rec-dot"></i><span id="voice-rec-time">0&quot;</span></div>
+              <div class="voice-rec-hint" id="voice-rec-hint">正在录音，点右侧发送；识别到的文字会一并保存</div>
+              <div class="voice-rec-transcript" id="voice-rec-transcript" hidden></div>
+            </div>
+            <button class="voice-rec-btn is-send" data-action="voice-stop" type="button" aria-label="结束并发送语音"><span class="icon icon-send"></span></button>
           </div>
           <div class="composer">
+            <button class="plus-toggle" data-action="attach-menu" type="button" aria-label="更多功能" aria-expanded="false" title="更多功能">
+              <span class="icon icon-plus"></span>
+            </button>
             <div class="quote-preview" id="quote-preview" aria-live="polite"></div>
             <textarea id="message-input" rows="1" placeholder="写下只属于你们的消息..." aria-label="消息输入框"></textarea>
-            <div class="composer-bottom">
-              <span class="draft-status"><span class="icon icon-lock"></span>草稿仅保存在本机</span>
-              <button class="send-button" id="send-button" title="发送消息">
-                <span>发送</span><span class="icon icon-send"></span>
-              </button>
-            </div>
+            <button class="send-button" id="send-button" title="发送消息" aria-label="发送消息">
+              <span class="icon icon-send"></span>
+            </button>
           </div>
           <input id="file-input" type="file" hidden multiple />
           <input id="media-input" type="file" hidden multiple accept="image/*,video/*,audio/*" />
