@@ -23,7 +23,9 @@
 set -euo pipefail
 
 APP_NAME="habitat-relay"
-APP_DIR="/opt/habitat-relay"
+# 部署位置。可用环境变量改（例如挂载了数据盘、或想和别的服务分开放）：
+#   APP_DIR=/data/habitat-relay sudo bash scripts/deploy.sh
+APP_DIR="${APP_DIR:-/opt/habitat-relay}"
 NODE_MAJOR=20
 PORT=3101                       # 必须与 .env、config/nginx.conf 一致
 USE_SYSTEMD=0
@@ -132,7 +134,7 @@ if [[ ! -f "$APP_DIR/.env" ]]; then
     info "生成 .env（含随机 TOKEN_SECRET）..."
     SECRET="$(node -e 'console.log(require("crypto").randomBytes(48).toString("base64url"))')"
     cat > "$APP_DIR/.env" <<EOF
-# 由 deploy.sh 生成于 \$(date -Iseconds 2>/dev/null || date)
+# 由 deploy.sh 生成于 $(date -Iseconds 2>/dev/null || date)
 # 详细说明见 .env.example
 NODE_ENV=production
 HOST=0.0.0.0
