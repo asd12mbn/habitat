@@ -250,6 +250,29 @@ for (const f of shFiles) {
   }
 }
 
+/* 换行符必须是 LF。
+   Windows 上 core.autocrlf=true 会把 .sh 签出成 CRLF，而带 CRLF 的脚本
+   在 Linux 上会报 `$'\r': command not found` —— 报错位置常指向第一行，
+   看着像脚本本身写坏了，排查很容易跑偏。
+   仓库根部的 .gitattributes 已强制 `*.sh text eol=lf`，这里再钉一道：
+   万一有人改了 .gitattributes 或本地绕过，至少回归会红。
+   注意必须读**原始**内容 —— 上面的 read() 会把 \r\n 规整掉，用它会永远查不出来。 */
+const crlf = [];
+for (const f of shFiles) {
+  if (!exists(f)) continue;
+  if (fs.readFileSync(f, "utf8").includes("\r\n")) crlf.push(path.basename(f));
+}
+check("shell 脚本都是 LF 换行（CRLF 在 Linux 上跑不起来）", crlf.length === 0,
+  crlf.length ? `这些是 CRLF：${crlf.join(", ")}` : `${shFiles.length} 个脚本均为 LF`);
+
+/* .gitattributes 必须还在守着 —— 它才是让「刚 clone 下来就是 LF」成立的东西。
+   只靠这一条断言不够：断言跑在已经签出之后，而 .gitattributes 管的是签出那一刻。 */
+const ga = exists(path.join(__dirname, "..", "..", ".gitattributes"))
+  ? read(path.join(__dirname, "..", "..", ".gitattributes")) : "";
+check(".gitattributes 强制 *.sh 用 LF 签出",
+  /^\*\.sh\s+text\s+eol=lf\s*$/m.test(ga),
+  /^\*\.sh\s+text\s+eol=lf\s*$/m.test(ga) ? "" : "没找到 `*.sh text eol=lf`");
+
 /* ─────────────────────────────────────────────────────────
    6. 部署包结构完整
    ───────────────────────────────────────────────────────── */
