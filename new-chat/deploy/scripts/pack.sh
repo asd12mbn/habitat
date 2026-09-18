@@ -87,11 +87,11 @@ info "config/ ← nginx.conf + ecosystem.config.js + habitat-relay.service"
 
 # ── 5. 运维脚本 ────────────────────────────────────────────
 step "脚本 → scripts/"
-for s in deploy.sh backup-db.sh restore-db.sh healthcheck.sh config-query.js; do
+for s in deploy.sh backup-db.sh restore-db.sh healthcheck.sh; do
     cp "$DEPLOY/scripts/$s" "$OUT/scripts/$s"
-    [[ "$s" == *.sh ]] && chmod +x "$OUT/scripts/$s"
+    chmod +x "$OUT/scripts/$s"
 done
-info "scripts/ ← deploy.sh + backup-db.sh + restore-db.sh + healthcheck.sh + config-query.js"
+info "scripts/ ← deploy.sh + backup-db.sh + restore-db.sh + healthcheck.sh"
 
 # ── 6. 顶层文档与模板 ──────────────────────────────────────
 cp "$DEPLOY/README.md" "$OUT/README.md"

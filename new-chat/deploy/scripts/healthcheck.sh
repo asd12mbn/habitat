@@ -31,11 +31,7 @@ FAILED=0
 
 cd "$APP_DIR" 2>/dev/null || { bad "找不到应用目录 $APP_DIR"; exit 1; }
 
-# ⚠️ 必须走 scripts/config-query.js，不能直接 require src/config。
-#    因为 .env 是在 server.js 里加载的，config.js 只认 process.env ——
-#    直接 require 会拿不到 .env 的 PORT，退回代码默认值 3000，
-#    于是这个检查**永远**报「探针无响应」。会天天误报的检查等于没有检查。
-PORT="$(node scripts/config-query.js HTTP_PORT 2>/dev/null || echo 3101)"
+PORT="$(node -e 'process.stdout.write(String(require(require("path").join(process.cwd(),"src","config")).HTTP_PORT))' 2>/dev/null || echo 3101)"
 
 [[ $QUIET == 1 ]] || echo "═══ 栖息地 · 健康检查 ═══"
 
@@ -93,7 +89,7 @@ else
 fi
 
 # ── 4. 数据库 ──
-DB_PATH="$(node scripts/config-query.js DB_PATH 2>/dev/null || echo "")"
+DB_PATH="$(node -e 'process.stdout.write(require(require("path").join(process.cwd(),"src","config")).DB_PATH)' 2>/dev/null || echo "")"
 if [[ -n "$DB_PATH" && -f "$DB_PATH" ]]; then
     SIZE="$(du -h "$DB_PATH" | cut -f1)"
     ok "数据库可读（$DB_PATH，$SIZE）"

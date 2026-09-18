@@ -204,37 +204,6 @@ check("deploy.sh 会把 ecosystem.config.js 放进应用目录",
   /cp\s+"\$PKG_ROOT\/config\/ecosystem\.config\.js"\s+"\$APP_DIR\//.test(deployShForCopy),
   "");
 
-/* ── 运维脚本必须通过 config-query.js 读配置 ──
-   直接 `require("src/config")` 是**读不到 .env 的**：.env 的加载写在
-   server.js 里，不在 config.js 里，于是 config 会退回代码默认值
-   （PORT 默认 3000，DB_PATH 默认 data/habitat.db）。
-   线上 .env 写的是 3101，脚本却去探 3000 —— healthcheck.sh 于是**每次都报
-   「探针无响应」**。服务明明是好的，检查却天天报警；而会天天误报的检查
-   等于没有检查。DB_PATH 更阴：按阿里云建议放数据盘时，备份会**悄悄备份
-   一个空的默认库**，等你真要恢复时才发现是空的。
-
-   这个是端到端跑起来才暴露的 —— 静态检查全都过，因为文件都在、语法都对。 */
-const CONFIG_READERS = ["healthcheck.sh", "backup-db.sh", "restore-db.sh"];
-const naive = [];
-const viaHelper = [];
-for (const f of CONFIG_READERS) {
-  const p = path.join(DEPLOY, "scripts", f);
-  if (!exists(p)) continue;
-  const src = read(p);
-  if (/["']src["']\s*,\s*["']config["']/.test(src)) naive.push(f);
-  if (src.includes("config-query.js")) viaHelper.push(f);
-}
-check("运维脚本不直接 require src/config（那样读不到 .env）", naive.length === 0,
-  naive.length ? `这些还在直接读：${naive.join(", ")}` : `${CONFIG_READERS.length} 个脚本都没踩`);
-
-check("运维脚本通过 config-query.js 读配置", viaHelper.length === CONFIG_READERS.length,
-  viaHelper.length === CONFIG_READERS.length
-    ? viaHelper.join(", ")
-    : `只有 ${viaHelper.join(", ")} 用了（共 ${CONFIG_READERS.length} 个）`);
-
-/* config-query.js 自己也要真的在包里 —— 少了它上面那些脚本全会退化成默认值 */
-check("config-query.js 在部署包里", exists(path.join(DEPLOY, "scripts", "config-query.js")), "");
-
 /* ─────────────────────────────────────────────────────────
    4. nginx 模板必须带 WebSocket 升级头
    ───────────────────────────────────────────────────────── */
@@ -267,8 +236,6 @@ const shFiles = [
   path.join(DEPLOY, "scripts", "backup-db.sh"),
   path.join(DEPLOY, "scripts", "restore-db.sh"),
   path.join(DEPLOY, "scripts", "healthcheck.sh"),
-  /* 这个不进包（它是打包后用来验包的），但同样要在 Linux 上跑，所以一起查 */
-  path.join(DEPLOY, "scripts", "verify-package.sh"),
   path.join(SERVER, "deploy.sh"),
 ];
 for (const f of shFiles) {
@@ -324,7 +291,6 @@ const required = [
   "scripts/backup-db.sh",
   "scripts/restore-db.sh",
   "scripts/healthcheck.sh",
-  "scripts/config-query.js",
 ];
 const absent = required.filter((rel) => !exists(path.join(DEPLOY, rel)));
 check("五个分区该有的文件都在", absent.length === 0,

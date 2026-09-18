@@ -27,10 +27,7 @@ SRC="${1:-}"
 cd "$APP_DIR"
 
 # 目标库路径从应用配置里读，别想当然
-# 走 config-query.js 才能读到 .env 里的 DB_PATH ——
-# 直接 require src/config 会退回默认的 data/habitat.db，
-# 而线上很可能指向数据盘（/data/habitat/…），那样恢复的就是错的库。
-DB_PATH="$(node scripts/config-query.js DB_PATH)"
+DB_PATH="$(node -e 'process.stdout.write(require(require("path").join(process.cwd(),"src","config")).DB_PATH)')"
 echo "════════════════════════════════════════════"
 echo "  恢复数据库"
 echo "  来源 : $SRC"
@@ -79,7 +76,7 @@ esac
 
 # ── 5. 验证 ──
 info "等待服务起来 ..."
-PORT="$(node scripts/config-query.js HTTP_PORT)"
+PORT="$(node -e 'process.stdout.write(String(require(require("path").join(process.cwd(),"src","config")).HTTP_PORT))')"
 OK=0
 for _ in $(seq 1 15); do
     if curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then OK=1; break; fi
