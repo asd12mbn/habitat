@@ -5,24 +5,31 @@
  * 这正是用户反馈「同一个局域网也做不到实时对话、显示当前离线」的场景。
  *
  * 用法：
- *   HOST=10.16.89.12 PORT=3090 node verify-lan.js
- *   node verify-lan.js                     # 默认自动探测本机局域网 IP
+ *   HOST=10.16.89.12 PORT=3101 node verify-lan.js
+ *   node verify-lan.js                     # 默认自动探测本机局域网 IP 与端口
  */
-const os = require("os");
 const WebSocket = require("ws");
+const { resolveTarget } = require("./lib-resolve-target");
 
-const PORT = process.env.PORT || 3090;
-const HOST = process.env.HOST || (() => {
-  for (const addrs of Object.values(os.networkInterfaces())) {
-    for (const a of addrs || []) {
-      if (a.family === "IPv4" && !a.internal && !/^192\.168\.(21|222)\./.test(a.address)) return a.address;
-    }
-  }
-  return "127.0.0.1";
-})();
+/*
+ * 目标地址交给 lib-resolve-target 统一解析：
+ * 优先环境变量，其次自动探测本机正在监听的 3xxx 端口（需通过 /healthz 探针）。
+ *
+ * 为什么必须自动探测：这个脚本原先写死 3090，测试脚本又写死 3000，
+ * 服务端实际跑在 3101。于是「脚本端口过期」被伪装成「局域网不通」，
+ * 白白排查了半天防火墙。
+ *
+ * 注意：HOST 默认取本机局域网 IP 而非 localhost——本测试的意义就在于
+ * 验证「别的设备能不能通过局域网地址连上」，走回环地址证明不了这件事。
+ */
+let HOST = process.env.HOST || "";
+let PORT = process.env.PORT || "";
 
-const LAN = `http://${HOST}:${PORT}`;
-const WS = `ws://${HOST}:${PORT}/relay`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let LAN = "";
+let WS = "";
+let SCHEME = "http";
 
 let pass = 0, fail = 0;
 const check = (n, ok, d) => {
@@ -39,12 +46,21 @@ const login = async (username, password) => {
   return res.json();
 };
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-console.log(`\n═══ 局域网连通性验证 ═══`);
-console.log(`目标：${LAN}\n`);
-
 (async () => {
+  // 先解析目标，再打印横幅——否则横幅里 HOST/PORT 还是空的
+  const target = await resolveTarget();
+  HOST = process.env.HOST || target.host;
+  PORT = process.env.PORT || target.port;
+  /* 协议必须跟随解析结果：服务端启用 TLS 后仍是 http 会直接被拒，
+     表现为「fetch failed」，很容易被误读成「局域网不通 / 服务没绑网卡」。
+     这是本脚本历史上最误导人的一条错误信息。 */
+  SCHEME = target.scheme || "http";
+  LAN = `${SCHEME}://${HOST}:${PORT}`;
+  WS = `${SCHEME === "https" ? "wss" : "ws"}://${HOST}:${PORT}/relay`;
+
+  console.log(`\n═══ 局域网连通性验证 ═══`);
+  console.log(`目标：${LAN}  (来源: ${target.source})\n`);
+
   console.log("1. 通过局域网地址登录");
   const a = await login("alice", "chat123456");
   const b = await login("bob", "chat123456");

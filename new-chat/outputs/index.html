@@ -123,7 +123,9 @@
         <div class="profile-row">
           <div class="avatar avatar-self" data-action="open-profile" title="打开个人主页">林</div>
           <div class="profile-copy">
-            <strong>林知夏</strong>
+            <!-- 手机上头像只有 40px，单点头像很难点准；这里让「昵称 + 状态」
+                 整块也能打开个人主页，扩大触控热区（宽屏行为不变）。 -->
+            <strong data-action="open-profile" title="打开个人主页">林知夏</strong>
             <button class="status-switcher" id="self-status" title="切换在线状态" data-action="self-status" aria-haspopup="menu">
               <i class="status-dot is-online" id="self-status-dot"></i><span id="self-status-text">在线</span><span class="icon icon-chevron-down"></span>
             </button>
@@ -253,6 +255,7 @@
             <span class="tool-hint">拖入文件即可加密发送</span>
           </div>
           <div class="composer">
+            <div class="quote-preview" id="quote-preview" aria-live="polite"></div>
             <textarea id="message-input" rows="1" placeholder="写下只属于你们的消息..." aria-label="消息输入框"></textarea>
             <div class="composer-bottom">
               <span class="draft-status"><span class="icon icon-lock"></span>草稿仅保存在本机</span>
@@ -559,6 +562,19 @@
         <div class="preview-foot">
           <span class="preview-note"><span class="icon icon-lock"></span>本机解密预览，不会上传服务器</span>
           <button class="primary-button" id="preview-download">下载到本机</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="forward-backdrop" hidden>
+      <div class="forward-modal" role="dialog" aria-modal="true" aria-labelledby="forward-title">
+        <div class="preview-head">
+          <strong id="forward-title">转发给…</strong>
+          <button class="icon-button" title="关闭" aria-label="关闭转发面板" data-action="close-forward"><span class="icon icon-x"></span></button>
+        </div>
+        <div class="forward-preview" id="forward-preview"></div>
+        <div class="forward-list" id="forward-list"></div>
+        <div class="preview-foot">
+          <span class="preview-note"><span class="icon icon-lock"></span>转发内容将重新端到端加密</span>
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-@echo off
+﻿@echo off
 REM ─────────────────────────────────────────────────
 REM  栖息地 · Windows 本地开发启动脚本
 REM  用法：在本目录下双击，或在终端执行 start.bat
@@ -32,8 +32,11 @@ echo.
 echo ========================================
 echo   栖息地 · 中转服务（本地开发）
 echo ========================================
-echo   本机访问 : http://localhost:3000
-echo   局域网   : http://本机IP:3000
+echo   端口     : 3101（改 .env 里的 PORT）
+echo   本机访问 : http://localhost:3101
+echo   局域网   : https://本机IP:3101
+echo              （必须启用 TLS，否则手机端加密不可用；
+echo                首次运行本脚本前先执行 npm run gen:cert）
 echo   停止服务 : 按 Ctrl+C
 echo ========================================
 echo.

@@ -1,8 +1,9 @@
 /**
  * 为浏览器体验预建两个账号
- * 用法：BASE=http://127.0.0.1:3060 node prep-accounts.js
+ * 用法：node prep-accounts.js
+ *       BASE=http://127.0.0.1:3101 node prep-accounts.js   # 手动指定地址
  */
-const BASE = (process.env.BASE || "http://127.0.0.1:3060").replace(/\/$/, "");
+const { resolveTarget } = require("./lib-resolve-target");
 
 const ACCOUNTS = [
   { username: "alice", password: "chat123456", displayName: "爱丽丝" },
@@ -18,8 +19,16 @@ async function post(path, body) {
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 
+let BASE = "";
+
 (async () => {
-  console.log("\n为浏览器体验准备账号…\n");
+  /* 地址自动探测：别再写死端口了（历史上这里写的是 3060，
+     而服务实际跑在 3101，结果脚本报「连接被拒绝」）。
+     lib-resolve-target 会用 /healthz 探针确认确实是本项目服务。 */
+  const target = await resolveTarget();
+  BASE = target.base.replace(/\/$/, "");
+
+  console.log(`\n为浏览器体验准备账号…\n目标：${BASE}  (来源: ${target.source})\n`);
   for (const acc of ACCOUNTS) {
     const reg = await post("/api/auth/register", acc);
     if (reg.status === 201) {

@@ -13,6 +13,11 @@ data/
 *.db
 *.db-wal
 *.db-shm
+# TLS 私钥：泄露即可解密全部流量、冒充服务端（比 .env 更危险）
+# certs/cert.pem 是证书（公开信息），但 key.pem 绝不能提交 —— 整体忽略最省事
+certs/
+*.pem
+*.key
 
 # 系统
 .DS_Store

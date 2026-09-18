@@ -121,6 +121,32 @@ const CONFIG = {
 
   ICE_SERVERS: buildIceServers(),
   ALLOW_REGISTER: bool(process.env.ALLOW_REGISTER, true),
+
+  /* ---------- HTTPS ----------
+     为什么必须有：WebCrypto 的 crypto.subtle 只在**安全上下文**下可用。
+     浏览器把安全上下文限定为 https:// 或 localhost ——
+     用局域网 IP 走 http://（例如 http://10.16.89.12:3101）时，
+     crypto.subtle 是 undefined，而本应用的端到端加密完全依赖它。
+     症状极具迷惑性：页面能开、好友显示在线、消息也能发出去（明文草稿已渲染），
+     但控制台报 `Cannot read properties of undefined (reading 'generateKey')`，
+     对方永远收不到 —— 因为加密这一步根本没跑起来。
+
+     用法：在 .env 里设 TLS_CERT / TLS_KEY 指向证书与私钥，
+     服务端会自动从 http 切到 https（WebSocket 同步升级为 wss）。
+     留空则维持 http，仅适用于 localhost 开发。 */
+  TLS_CERT: unquote(process.env.TLS_CERT) || "",
+  TLS_KEY: unquote(process.env.TLS_KEY) || "",
 };
+
+/* 证书与私钥必须成对提供，只给一个多半是配置写漏了 —— 明确报错好过静默降级成 http，
+   因为静默降级会让加密功能在局域网下失效，而症状要过很久才暴露。 */
+CONFIG.TLS_ENABLED = Boolean(CONFIG.TLS_CERT && CONFIG.TLS_KEY);
+if ((CONFIG.TLS_CERT && !CONFIG.TLS_KEY) || (!CONFIG.TLS_CERT && CONFIG.TLS_KEY)) {
+  console.error(
+    "\n[config] TLS_CERT 与 TLS_KEY 必须同时配置（只配了一个）。\n" +
+    "         生成自签证书：npm run gen:cert\n"
+  );
+  process.exit(1);
+}
 
 module.exports = CONFIG;

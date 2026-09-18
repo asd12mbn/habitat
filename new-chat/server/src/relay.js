@@ -4,8 +4,13 @@ const CONFIG = require("./config");
 const store = require("./store");
 
 /* WebRTC 信令类型：属于连接建立的必需握手，不能参与普通消息限流，
-   否则「发完消息立刻拨号」这类场景会因 200ms 间隔被丢弃，导致对方不响铃。 */
-const SIGNAL_TYPES = new Set(["call-offer", "call-answer", "call-ice", "call-end", "key-exchange"]);
+   否则「发完消息立刻拨号」这类场景会因 200ms 间隔被丢弃，导致对方不响铃。
+
+   recall（撤回）也归入信令：它必须紧跟用户点击立刻送达。
+   放在普通消息通道里会被 200ms 间隔卡住，对端看到「消息还在」的窗口期
+   就会拉长；而且它本身不携带任何内容（只有一个消息 id），
+   和 call-* 一样属于控制面而非数据面。 */
+const SIGNAL_TYPES = new Set(["call-offer", "call-answer", "call-ice", "call-end", "key-exchange", "recall"]);
 
 function createRelayServer(httpServer) {
   // maxPayload 略高于业务上限：让超大消息能进入业务层，从而返回友好的 TOO_LARGE 错误，
@@ -169,10 +174,16 @@ function createRelayServer(httpServer) {
       if (!envelope.to) return;
 
       switch (envelope.type) {
-        case "key-exchange":
-          if (!envelope.payload) return;
-          relayMessage(userId, envelope.to, { type: "key-exchange", from: userId, payload: envelope.payload });
+        case "key-exchange": {
+          /* 密钥交换信令必须能穿透：它承载的是公钥（不是密文内容），
+             且首条消息、重连、对端换密钥后都需要它。
+             之前若对方已离线，信令会被静默丢弃 —— 双方都在等对方先发，
+             永久卡死；现在改为入离线队列，等对端上线一并送达。 */
+          const payload = envelope.payload;
+          if (!payload || (!payload.publicKey && !payload.needKey)) return;
+          relayMessage(userId, envelope.to, { type: "key-exchange", from: userId, payload });
           return;
+        }
         case "call-ice":
           if (!envelope.payload) return;
           relayMessage(userId, envelope.to, { type: "call-ice", from: userId, payload: envelope.payload });
@@ -180,6 +191,14 @@ function createRelayServer(httpServer) {
         case "call-end":
           relayMessage(userId, envelope.to, { type: "call-end", from: userId, payload: envelope.payload || { reason: "hangup" } });
           return;
+        case "recall": {
+          /* 撤回信令：只带消息 id，不含任何明文，服务端无从读取内容。
+             必须校验 id 存在 —— 空的 recall 会让对端去「撤回」一条
+             根本不存在的消息，属于纯粹的无意义广播。 */
+          if (!envelope.payload?.id) return;
+          relayMessage(userId, envelope.to, { type: "recall", from: userId, payload: { id: String(envelope.payload.id) } });
+          return;
+        }
         case "call-offer":
         case "call-answer":
           if (!envelope.payload) return;

@@ -10,9 +10,17 @@
  */
 
 const WebSocket = require("ws");
+const { resolveTarget } = require("./lib-resolve-target");
 
-const BASE = (process.env.BASE || "http://localhost:3000").replace(/\/$/, "");
-const WS_BASE = BASE.replace(/^http/, "ws");
+/*
+ * BASE 的解析交给 lib-resolve-target 统一处理：
+ *   优先环境变量 BASE，其次自动探测本机正在监听的 3xxx 端口，
+ *   并且必须能通过 /healthz 探针，避免误连 3000 端口上的无关站点。
+ * 之前这里写死 localhost:3000，服务一换端口就会对着别的网站做断言，
+ * 报出一堆假失败。真正的 BASE 在下面异步解析后赋值。
+ */
+let BASE = "";
+let WS_BASE = "";
 // 与服务端 MAX_MESSAGE_BYTES 默认值保持一致（仅用于构造超限测试数据）
 const CONFIG_LIMIT = Number.parseInt(process.env.MAX_MESSAGE_BYTES, 10) || 256 * 1024;
 
@@ -101,13 +109,28 @@ const of = (state, type) => state.inbox.filter((m) => m.type === type);
 
 (async () => {
   const stamp = Date.now().toString(36).slice(-6);
-  console.log(`\n═══ 栖息地 · 中转服务端到端测试 ═══\n目标: ${BASE}\n`);
+
+  // 先解析目标地址，再打印横幅（否则横幅里会是空的）
+  const target = await resolveTarget();
+  BASE = target.base;
+  WS_BASE = BASE.replace(/^http/, "ws");
+  console.log(`\n═══ 栖息地 · 中转服务端到端测试 ═══\n目标: ${BASE}  (来源: ${target.source})\n`);
 
   /* ── 1. 健康检查 ── */
   console.log("1. 健康检查");
   const health = await api("/api/health");
   check("健康检查返回 ok", health.data.status === "ok");
   check("存活探针 /healthz", (await fetch(`${BASE}/healthz`)).status === 200);
+
+  /* 开跑前先重置限流配额。
+     本测试每轮会故意发 2 次错误密码来验证 401 分支，
+     连跑十几轮就会耗尽 40 次配额，之后只能干等 10 分钟。
+     这个端点仅开发环境存在，生产环境返回 404，
+     所以拿不到就静默跳过 —— 生产环境下本来也不该跑这个测试。 */
+  try {
+    const reset = await fetch(`${BASE}/api/testing/reset-limits`, { method: "POST" });
+    if (reset.ok) console.log("   （已重置限流配额）");
+  } catch { /* 端点不存在就算了，下面撞上限流有兜底提示 */ }
 
   /* ── 2. 注册与登录 ── */
   console.log("\n2. 注册 / 登录 / 鉴权");
@@ -121,8 +144,9 @@ const of = (state, type) => state.inbox.filter((m) => m.type === type);
   if (regA.status === 429) {
     console.log("\n⚠ 登录接口触发限流（429）。这是预期的防爆破行为。");
     console.log("  请等待约 10 分钟，或换一个端口重启服务端后重跑：");
-    console.log("    PORT=3011 node server.js");
-    console.log("    BASE=http://localhost:3011 node test-relay.js\n");
+    console.log("    PORT=3102 node server.js              # 换端口（原 3101 被占用时）"); // port-check: fixture (提示文案)
+    console.log("    BASE=http://localhost:3102 node test-relay.js"); // port-check: fixture (提示文案)
+    console.log("  （启用 TLS 时把 http 换成 https）\n");
     process.exit(2);
   }
   check("注册新用户返回 201", regA.status === 201 && !!regA.data.user);
@@ -364,15 +388,20 @@ const of = (state, type) => state.inbox.filter((m) => m.type === type);
 
 /**
  * 删除本次测试创建的两个账号。
- * 仅在 BASE 指向本机、且数据库文件可访问时才执行；
+ * 仅在「本机能打开这个数据库文件」时才执行 —— 这比判断 BASE 是不是
+ * localhost 更可靠：测试完全可以用局域网 IP 连本机服务（我们就是这么做的），
+ * 那时 BASE 是 10.x.x.x，用 hostname 判断会误判成「远端」而跳过清理，
+ * 结果每跑一次测试就攒两个脏账号。
  * 任何失败都静默忽略 —— 清理是尽力而为，不该影响测试结论。
  */
 function cleanupTestUsers(...usernames) {
   try {
-    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(BASE);
-    if (!isLocal) return;
     const Database = require("better-sqlite3");
     const CONFIG = require("./src/config");
+    const fs = require("fs");
+    /* 服务在远端时本地没有这个库文件，直接跳过，避免误删本地同名库 */
+    if (!CONFIG.DB_PATH || !fs.existsSync(CONFIG.DB_PATH)) return;
+
     const db = new Database(CONFIG.DB_PATH);
     const del = db.prepare("DELETE FROM users WHERE username = ?");
     let n = 0;

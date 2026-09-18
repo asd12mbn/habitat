@@ -64,7 +64,9 @@ function resolveWsUrl(explicit) {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     return `${proto}//${location.host}/relay`;
   }
-  return "ws://localhost:3000/relay";
+  /* 非浏览器环境（如单元测试）的兜底。不要再写死 3000，
+     本项目统一 3101，写错端口会让人以为服务没起来。 */
+  return "ws://localhost:3101/relay";
 }
 
 
@@ -85,7 +87,7 @@ class RelayClient {
     this._handlers = {
       open: [], close: [], hello: [], message: [], presence: [], typing: [],
       keyExchange: [], callOffer: [], callAnswer: [], callIce: [], callEnd: [],
-      ack: [], error: [], offlineDelivered: [],
+      ack: [], error: [], offlineDelivered: [], recall: [],
     };
   }
 
@@ -116,17 +118,54 @@ class RelayClient {
   onClose(fn) { return this.on("close", fn); }
   onOpen(fn) { return this.on("open", fn); }
   onOfflineDelivered(fn) { return this.on("offlineDelivered", fn); }
+  onRecall(fn) { return this.on("recall", fn); }
 
   /* ---- 连接 ---- */
 
+  /**
+   * 换取一次性 WS 票据。
+   *
+   * 服务端既支持「长期 token」也支持「一次性票据」，但票据才是正确姿势：
+   *   · 长期 token 会出现在 URL、浏览器历史、反向代理日志里，泄露即为长期风险；
+   *   · 票据 60 秒过期且**用一次即作废**（服务端 consumeTicket 里 delete）。
+   *
+   * 失败的几种情况都必须退回 token，绝不能因为取票失败就干脆不连：
+   * 没有 /api/ws-ticket 端点（老服务端）、网络抖动、离线状态。
+   * 退回 token 的代价只是安全性略降，而不连的代价是「首次进入一直显示未连接」。
+   */
+  async _fetchCredential(token) {
+    try {
+      const res = await fetch("/api/ws-ticket", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data.ticket === "string" && data.ticket) {
+          return { key: "ticket", value: data.ticket };
+        }
+      }
+    } catch { /* 端点不存在 / 网络不可达 → 退回 token */ }
+    return { key: "token", value: token };
+  }
+
+  /**
+   * 建立连接。
+   *
+   * 注意 token 参数只作为「凭据来源」保存，真正的连接凭据每次都会重新换取。
+   * 这一点对**重连**至关重要：票据是一次性的，把上次那张票存下来重用，
+   * 第二次连接必定 4001 被拒 —— 症状正是「首次能连、刷新后就连不上」。
+   */
   connect(token) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve();
+    /* 与 isConnected() 同理，这里也避免依赖全局 WebSocket.OPEN */
+    if (this.ws && this.ws.readyState === 1) return Promise.resolve();
 
     this.token = token;
     this.manuallyClosed = false;
 
-    return new Promise((resolve, reject) => {
-      const url = `${this.wsUrl}?token=${encodeURIComponent(token)}`;
+    return this._fetchCredential(token).then((cred) => new Promise((resolve, reject) => {
+      const url = `${this.wsUrl}?${cred.key}=${encodeURIComponent(cred.value)}`;
       let settled = false;
 
       const timer = setTimeout(() => {
@@ -184,14 +223,15 @@ class RelayClient {
         this._emit("close", { code, reason });
         if (!this.manuallyClosed && code !== 1000 && code !== 4001) this._scheduleReconnect();
       };
-    });
+    }));
   }
 
   disconnect() {
     this.manuallyClosed = true;
     this._clearReconnect();
     this._stopPing();
-    if (this.ws && this.ws.readyState !== WebSocket.CLOSED) {
+    /* 3 = CLOSED，同样用字面量避免依赖全局构造器 */
+    if (this.ws && this.ws.readyState !== 3) {
       try { this.ws.close(1000, "客户端主动断开"); } catch { /* ignore */ }
     }
     this.ws = null;
@@ -199,7 +239,14 @@ class RelayClient {
   }
 
   isConnected() {
-    return this.ws?.readyState === WebSocket.OPEN;
+    /* 用字面量 1（OPEN）而不是 WebSocket.OPEN。
+       后者依赖「全局 WebSocket 构造器」，一旦它被替换或尚未就绪
+       （测试环境、被 polyfill 覆盖、某些内嵌 WebView），
+       WebSocket.OPEN 会是 undefined，于是 `1 === undefined` 恒为 false——
+       isConnected() 永远返回 false，消息一条也发不出去，
+       但界面上好友依旧显示在线，正是「看得到在线却聊不了」。
+       服务端一直用的是字面量 1，这里对齐。 */
+    return this.ws?.readyState === 1;
   }
 
   /* ---- 发送 ---- */
@@ -242,6 +289,7 @@ class RelayClient {
       case "call-answer": this._emit("callAnswer", envelope); break;
       case "call-ice": this._emit("callIce", envelope); break;
       case "call-end": this._emit("callEnd", envelope); break;
+      case "recall": this._emit("recall", envelope); break;
       case "error": this._emit("error", envelope); break;
       case "pong": break;
       default: break;
@@ -263,11 +311,21 @@ class RelayClient {
 
   /* ---- 重连（指数退避） ---- */
 
+  /**
+   * 断线后自动重连。
+   *
+   * this.token 存的是**长期 token**（凭据来源），不是上次用的那张票据。
+   * connect() 内部会重新调 _fetchCredential 换一张新鲜的票 ——
+   * 票据一次性，复用旧票必然被 4001 拒掉，那就会表现为
+   * 「能连上一次，之后再也连不上，只能刷新页面」。
+   */
   _scheduleReconnect() {
     if (this.reconnectTimer || this.manuallyClosed) return;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect(this.token).catch(() => {
+      this.connect(this.token).then(() => {
+        this.reconnectDelay = 1500; // 成功后重置，下次断线重新从 1.5s 起退避
+      }).catch(() => {
         this.reconnectDelay = Math.min(this.reconnectDelay * 1.6, this.maxReconnectDelay);
         this._scheduleReconnect();
       });

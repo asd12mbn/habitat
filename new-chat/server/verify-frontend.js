@@ -12,7 +12,13 @@ const path = require("path");
 const { JSDOM, VirtualConsole } = require("jsdom");
 
 const PUBLIC_DIR = path.join(__dirname, "public");
-const BASE_URL = process.env.BASE || "http://localhost:3010";
+
+/*
+ * 这个脚本不联网，BASE_URL 只作为 jsdom 的 document URL。
+ * 但端口仍要与实际服务一致，否则将来有人照它去连就会连错门
+ * （历史上这里写的是 3010，而服务跑在 3101）。
+ */
+const BASE_URL = process.env.BASE || "http://localhost:3101"; // port-check: fixture
 
 let passed = 0;
 let failed = 0;

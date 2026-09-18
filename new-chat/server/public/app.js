@@ -114,7 +114,12 @@ const iconPaths = {
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h13M21 18h-1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="19" cy="18" r="2"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
   camera: '<path d="M14.5 4h-5L7.5 6.5H5a2 2 0 0 0-2 2V17a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a2 2 0 0 0-2-2h-2.5L14.5 4Z"/><circle cx="12" cy="12.5" r="3.5"/>',
-  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  reply: '<path d="m9 17-5-5 5-5"/><path d="M4 12h11a5 5 0 0 1 5 5v2"/>',
+  share: '<path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M12 15V3"/><path d="m8 7 4-4 4 4"/>',
+  undo: '<path d="M3 7v6h6"/><path d="M3.5 13a9 9 0 1 0 2.1-5.4L3 10"/>',
+  download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>'
 };
 
 const demoMedia = [
@@ -363,8 +368,22 @@ function backToList(popHistory = true) {
   }
 }
 
-/* 浏览器/手机返回键：优先关闭浮层，其次返回列表 */
+/* 浏览器/手机返回键：优先关闭浮层，其次返回列表。
+   顺序很重要 —— 全屏弹窗（个人主页 / 隐私 / 关于）在视觉上完全盖住了列表，
+   这时按返回键却把底下的会话列表「返回」了，用户会觉得返回键失灵。 */
 window.addEventListener("popstate", () => {
+  /* 第一优先：关掉全屏弹窗 */
+  const openModal = ["profile-backdrop", "privacy-backdrop", "about-backdrop", "modal-backdrop", "preview-backdrop", "forward-backdrop", "incoming-backdrop"]
+    .map((id) => document.getElementById(id))
+    .find((el) => el && !el.hidden);
+  if (openModal) {
+    /* 转发面板有自己的收尾动作（清掉 forwardingMessage），
+       直接 hidden = true 会留下悬空状态。 */
+    if (openModal.id === "forward-backdrop") closeForwardPicker();
+    else openModal.hidden = true;
+    return;
+  }
+
   if (infoPanel.classList.contains("is-open")) { closeDrawers(); return; }
   if (appShell.classList.contains("is-chat-open")) backToList(false);
 });
@@ -385,14 +404,33 @@ sidebarClose?.addEventListener("click", closeDrawers);
 infoPanelClose?.addEventListener("click", closeDrawers);
 mobileBackBtn?.addEventListener("click", () => backToList());
 
-/* 手机端底部导航：消息=会话列表，通讯录=打开侧栏抽屉，设置/我=打开详情抽屉 */
+/* 手机端底部导航。
+ *
+ * 这里曾经把「设置」和「我」都接到 info-panel 上 ——
+ * 而 info-panel 是**当前会话的联系人详情面板**（标题写着「会话详情 / 隐私与共享」，
+ * 展示的是对方的头像、昵称、以及「删除好友」这类针对好友的操作）。
+ * 于是用户在手机上点「我」，看到的是好友的资料；点「设置」，看到的还是同一块面板。
+ * 两个 tab 指向同一个对象，从用户视角就是「点了没反应」——因为屏幕内容根本没变。
+ *
+ * 正确的落点：
+ *   设置 → 偏好 / 通知 / 隐私等本机设置（openProfileModal 的 prefs 分区）
+ *   我   → 自己的个人主页（openProfileModal 的 profile 分区）
+ * info-panel 只留给「当前会话详情」，仍旧从聊天页右上角「⋯」或好友项进入。 */
 mobileNav?.addEventListener("click", (e) => {
   const btn = e.target.closest(".nav-item");
   if (!btn) return;
   const tab = btn.dataset.tab;
   if (!tab) return;
 
-  mobileNav.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("is-active", b === btn));
+  /* 只有真正的「页面级」tab 才做高亮。
+     「我」和「设置」打开的是覆盖全屏的弹窗，弹窗关掉后不应留下高亮态，
+     否则用户会以为还停留在那一页。 */
+  const isPageTab = tab === "chats" || tab === "contacts";
+  if (isPageTab) {
+    mobileNav.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("is-active", b === btn));
+  } else {
+    mobileNav.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("is-active"));
+  }
 
   if (tab === "chats") {
     // 回到会话列表页（关闭聊天页与所有浮层）
@@ -402,8 +440,23 @@ mobileNav?.addEventListener("click", (e) => {
     return;
   }
   if (tab === "contacts") { closeDrawers(); openDrawer(sidebar); return; }
-  if (tab === "settings" || tab === "profile") { closeDrawers(); openDrawer(infoPanel); }
+  /* 设置 / 我：关闭所有抽屉后打开对应的全屏弹窗，
+     并把当前 tab 记为「来源」，这样手机返回键能回到列表页而不是直接退出。 */
+  if (tab === "settings") { closeDrawers(); openProfileModal("prefs"); rememberMobileOrigin(); return; }
+  if (tab === "profile") { closeDrawers(); openProfileModal("profile"); rememberMobileOrigin(); return; }
 });
+
+/**
+ * 记录「弹窗是从底部导航打开的」。
+ * 手机上弹窗是覆盖全屏的，此时物理返回键 / 手势返回应当先关掉弹窗，
+ * 而不是把整个应用退出。popstate 里会消费这个标记。
+ */
+function rememberMobileOrigin() {
+  if (!isMobileView()) return;
+  try {
+    if (!history.state?.habitatModal) history.pushState({ habitatModal: true }, "");
+  } catch { /* 隐私模式 / 无 history 权限时忽略 */ }
+}
 
 /* 移动端检测：≤720px 显示底部导航、菜单按钮与返回按钮 */
 function updateMobileUI() {
@@ -467,13 +520,20 @@ const conversations = {
   studio: { messages: [{ from: "them", text: "周五下午见，大家记得把各自的素材带上。", time: "周日" }], media: [], files: [] }
 };
 
-let activeId = "yan";
+/* 当前打开的会话。初值必须是 null：
+   曾经写死成 "yan"（早期示例数据），而真实好友的 id 是用户名，
+   没有任何好友叫 yan。于是首屏进入一个不存在的会话，
+   在用户点选好友之前，收发都落在一个虚构的键上 —— 表现为「聊不了」。 */
+let activeId = null;
 let activeFilter = "all";
 let searchMode = "friends";
 let searchQuery = "";
 let relay = null;
 let contextFriendId = null;
 let sessionKey;
+/* 本机保存过的会话键。示例数据清理时用它区分「真实记录」与「内置样例」——
+   恢复动作发生在好友列表拉取之前，不能依赖 friends。 */
+let restoredConversationIds = new Set();
 let toastTimer;
 let vaultDb;
 const DB_NAME = "habitat-private-vault";
@@ -494,6 +554,89 @@ const formatBytes = (bytes) => {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
+/** 截断长文本用于引用摘要（超长引用会把气泡撑破） */
+function truncateText(text, max) {
+  const value = String(text ?? "").replace(/\s+/g, " ").trim();
+  return value.length > max ? `${value.slice(0, max)}…` : value;
+}
+/** 生成消息唯一 id，供引用 / 撤回定位使用 */
+const newMessageId = () => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+
+const MEDIA_LABEL = { image: "图片", video: "视频", audio: "音频" };
+
+/* 待发送的引用。点「引用」时写入，发送后清空。
+   只存 id / 发送者名 / 摘要三样：
+   · id    —— 供对端或本机点击引用块时跳回原消息；
+   · name  —— 引用块上方那行「谁说的」；
+   · text  —— 摘要是发送那一刻的快照。刻意不存原消息引用，
+              否则原消息被撤回/删除后，引用块会指着一个空对象。 */
+let pendingQuote = null;
+
+/** 进入引用态：把被引用消息的摘要挂到输入区上方 */
+function startReply(message) {
+  if (!message || message.recalled) {
+    showToast("已撤回的消息无法引用");
+    return;
+  }
+  /* 被引用的原消息若本身也是引用，只取它自己的文本，不嵌套展开 ——
+     引用链越滚越长会把气泡撑得没法看 */
+  const summary = message.text || message.file?.name || (message.media ? `[${MEDIA_LABEL[message.media.type] || "媒体"}]` : "");
+  pendingQuote = {
+    id: message.id || "",
+    name: message.from === "me" ? "我" : (friends.find((f) => f.id === activeId)?.name || "对方"),
+    text: truncateText(summary, 60),
+  };
+  renderQuotePreview();
+  const input = $("#message-input");
+  if (input) input.focus();
+}
+
+/** 退出引用态 */
+function clearReply() {
+  pendingQuote = null;
+  renderQuotePreview();
+}
+
+/** 渲染输入区上方的引用预览条（不存在时自动隐藏） */
+function renderQuotePreview() {
+  const bar = $("#quote-preview");
+  if (!bar) return;
+  if (!pendingQuote) {
+    bar.classList.remove("is-visible");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.innerHTML = `
+    <div class="quote-preview-body">
+      <strong>引用 ${escapeHtml(pendingQuote.name)}</strong>
+      <span>${escapeHtml(pendingQuote.text)}</span>
+    </div>
+    <button class="quote-preview-close" data-cancel-reply title="取消引用" aria-label="取消引用">
+      <span class="icon icon-close"></span>
+    </button>`;
+  bar.classList.add("is-visible");
+}
+
+/**
+ * 把媒体存到本机。
+ *
+ * media.src 是内存里的 objectURL（blob:），只有**当前页面**有效，
+ * 直接右键另存往往得到 0 字节或直接失败；必须自己触发一次下载。
+ * 另外 objectURL 一旦被 revoke 就取不到了，所以这里用 <a download> 立即触发。
+ */
+function saveMediaToDevice(media) {
+  const src = media?.src;
+  if (!src) { showToast("这张图片已失效，无法保存"); return; }
+  const fallbackExt = media.type === "video" ? "mp4" : media.type === "audio" ? "mp3" : "png";
+  const anchor = document.createElement("a");
+  anchor.href = src;
+  anchor.download = media.name || `图片-${Date.now()}.${fallbackExt}`;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  showToast("已开始保存到本机");
+}
 const fileKind = (file) => file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "file";
 const fileIcon = (type) => type === "image" ? "image" : type === "video" ? "film" : type === "audio" ? "music" : "file";
 const nowTime = () => new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
@@ -593,6 +736,19 @@ async function persistConversations() {
   }
 }
 
+/**
+ * 从本机保险库恢复会话记录。
+ *
+ * ⚠️ 这里曾经有一句 `if (!conversations[id]) return;`，意图是「不认识的人就跳过」。
+ *   但 conversations 的初值是**早期示例数据**（键名 yan/nora/moss…），
+ *   而真实好友的键是**用户名**（alice/bob）。两者永远不会重合，
+ *   于是每一个真实会话都在恢复时被这一句丢掉 ——
+ *   表现正是「收到的消息刷新后全部不见」。
+ *
+ *   现在改为：以保存下来的数据为准，直接建档。
+ *   只要本机存过，就应该能读回来（本来就只存在本机）。
+ *   同时把示例数据清掉，避免「一进来就有陌生人的聊天记录」。
+ */
 async function restoreConversations() {
   if (!sessionKey) return;
   try {
@@ -600,10 +756,34 @@ async function restoreConversations() {
     if (!stored) return;
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(stored.iv) }, sessionKey, stored.cipher);
     const saved = JSON.parse(new TextDecoder().decode(plain));
+
+    /* 把曾经保存过的键记为「真实会话」，示例数据永远不该出现在这里。
+       注意：本函数在 friends 拉取**之前**执行，所以这里不能依赖
+       friends 名单来判断真伪 —— 初版就是这么写的，结果 knownIds 恒为空，
+       反而会把真实会话当示例删掉。改成只认「保存过的键」。 */
+    const savedIds = new Set(Object.keys(saved));
+
     Object.entries(saved).forEach(([id, conversation]) => {
-      if (!conversations[id]) return;
-      conversations[id] = conversation;
+      /* 好友列表里没有的键也照常恢复：
+         可能是对方还没出现在 /api/users（新注册）、或本地已删过好友，
+         丢掉的话又会变成「记录凭空消失」。 */
+      if (!conversation || !Array.isArray(conversation.messages)) return;
+      conversations[id] = {
+        messages: conversation.messages,
+        media: Array.isArray(conversation.media) ? conversation.media : [],
+        files: Array.isArray(conversation.files) ? conversation.files : [],
+      };
     });
+
+    /* 清掉纯示例数据：既没被保存过、又不是当前好友的键。
+       示例键是 yan/nora/moss… 这类固定名字，真实会话一旦保存过就会进 savedIds，
+       因此这个清理不会误伤任何真实记录。 */
+    Object.keys(conversations).forEach((id) => {
+      if (savedIds.has(id)) return;
+      if (friends.some((f) => f.id === id)) return;
+      delete conversations[id];
+    });
+    restoredConversationIds = savedIds;
   } catch (error) {
     console.warn("Unable to restore conversations", error);
   }
@@ -725,25 +905,55 @@ function renderMessages() {
   list.innerHTML = matched.map(({ message, index }) => {
     const isMe = message.from === "me";
     let body = "";
+    /* 撤回后的消息：保留一个占位气泡，而不是直接消失 ——
+       直接消失会让对话记录「凭空少一条」，双方看到的条数还对不上。 */
+    if (message.recalled) {
+      return `<div class="message-row ${isMe ? "is-me" : ""} is-recalled">
+        ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
+        <div class="message-bubble"><div class="message-text is-recalled-text"><span class="icon icon-undo"></span>${isMe ? "你撤回了一条消息" : `${escapeHtml(activeFriend?.name || "对方")}撤回了一条消息`}</div><div class="message-meta"><span>${escapeHtml(message.time)}</span></div></div>
+      </div>`;
+    }
+    /* 引用块：显示被引用消息的摘要 + 发送者，点可跳到原消息 */
+    const quoteMarkup = message.quote
+      ? `<div class="message-quote" data-jump-to="${escapeHtml(message.quote.id)}" title="点击定位原消息">
+           <strong>${escapeHtml(message.quote.name || "引用")}</strong>
+           <span>${escapeHtml(truncateText(message.quote.text || "", 60))}</span>
+         </div>`
+      : "";
     if (message.file) {
       const kind = message.file.type;
       const canPreview = ["image", "audio", "video"].includes(kind);
       const attrs = canPreview
         ? `data-preview data-preview-file-id="${escapeHtml(message.file.id || "")}" data-preview-name="${escapeHtml(message.file.name)}" data-preview-kind="${kind}"${message.file.id ? "" : " data-preview-no-file"}`
         : (message.file.id ? `data-file-id="${escapeHtml(message.file.id)}"` : "");
-      body = `<div class="message-file${attrs ? " clickable" : ""}" ${attrs}${attrs ? ` title="${canPreview ? "点击打开预览" : "点击下载到本机"}"` : ""}><span class="file-icon"><span class="icon icon-${fileIcon(kind)}"></span></span><div><strong>${highlightText(message.file.name, needle)}</strong><span>${escapeHtml(message.file.size)} · <span class="icon icon-lock"></span> 已加密</span></div></div>`;
+      body = `${quoteMarkup}<div class="message-file${attrs ? " clickable" : ""}" ${attrs}${attrs ? ` title="${canPreview ? "点击打开预览" : "点击下载到本机"}"` : ""}><span class="file-icon"><span class="icon icon-${fileIcon(kind)}"></span></span><div><strong>${highlightText(message.file.name, needle)}</strong><span>${escapeHtml(message.file.size)} · <span class="icon icon-lock"></span> 已加密</span></div></div>`;
     } else if (message.media) {
       const mediaMarkup = message.media.type === "video"
         ? `<video class="message-media" src="${escapeHtml(message.media.src || "")}" controls preload="metadata"></video>`
         : `<img class="message-media" src="${escapeHtml(message.media.src || demoMedia[0])}" alt="共享图片" />`;
-      body = `<div class="message-media-wrap${message.media.type === "image" ? " clickable" : ""}"${message.media.type === "image" ? ` data-preview data-preview-file-id="${escapeHtml(message.media.fileId || "")}" data-preview-src="${escapeHtml(message.media.src || "")}" data-preview-name="图片消息" data-preview-kind="image" title="点击查看大图"` : ""}>${mediaMarkup}<span class="media-lock"><span class="icon icon-lock"></span>本机加密</span></div>`;
+      /* 图片消息额外挂一个「保存」按钮：手机上长按图片只会弹出系统菜单，
+         给一个明确的落点比让用户猜怎么存更可靠。 */
+      const saveBtn = message.media.type === "image"
+        ? `<button class="media-save" data-save-media="${index}" title="保存到本机" aria-label="保存图片到本机"><span class="icon icon-download"></span></button>`
+        : "";
+      body = `${quoteMarkup}<div class="message-media-wrap${message.media.type === "image" ? " clickable" : ""}"${message.media.type === "image" ? ` data-preview data-preview-file-id="${escapeHtml(message.media.fileId || "")}" data-preview-src="${escapeHtml(message.media.src || "")}" data-preview-name="图片消息" data-preview-kind="image" title="点击查看大图"` : ""}>${mediaMarkup}${saveBtn}<span class="media-lock"><span class="icon icon-lock"></span>本机加密</span></div>`;
     } else {
-      body = `<div class="message-text">${highlightText(message.text, needle)}</div>`;
+      body = `${quoteMarkup}<div class="message-text">${highlightText(message.text, needle)}</div>`;
     }
-    return `<div class="message-row ${isMe ? "is-me" : ""}">
+    /* 消息操作条：默认隐藏，悬停 / 长按出现。
+       撤回只对自己发出的消息开放（别人的消息你无权撤）。 */
+    const msgId = escapeHtml(message.id || `i${index}`);
+    const actions = `
+      <div class="msg-actions">
+        <button class="msg-action" data-reply-message="${index}" title="引用" aria-label="引用这条消息"><span class="icon icon-reply"></span></button>
+        <button class="msg-action" data-forward-message="${index}" title="转发" aria-label="转发这条消息"><span class="icon icon-share"></span></button>
+        ${isMe ? `<button class="msg-action is-danger" data-recall-message="${index}" title="撤回" aria-label="撤回这条消息"><span class="icon icon-undo"></span></button>` : ""}
+        <button class="msg-action is-danger" data-delete-message="${index}" title="删除（仅本机）" aria-label="删除这条消息"><span class="icon icon-trash"></span></button>
+      </div>`;
+    return `<div class="message-row ${isMe ? "is-me" : ""}" data-msg-id="${msgId}">
       ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
       <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status">${escapeHtml(message.status || "已加密")} <span class="icon icon-check-double"></span></span>` : ""}</div></div>
-      <button class="message-delete" data-delete-message="${index}" title="删除这条消息" aria-label="删除这条消息"><span class="icon icon-x"></span></button>
+      ${actions}
     </div>`;
   }).join("");
   hydrateIcons(list);
@@ -806,9 +1016,14 @@ function hydrateIcons(root = document) {
 }
 
 function selectFriend(id) {
-  activeId = id;
   const friend = friends.find((item) => item.id === id);
   if (!friend) return;
+  activeId = id;
+  /* 切换会话要丢掉上一段的引用状态。
+     否则「引用 A 的消息 → 切到 B 的会话 → 发送」会把 A 的引用块发给 B。 */
+  clearReply();
+  /* 记住选中的是谁，下次进来直接落回这个会话 */
+  try { localStorage.setItem("habitat_active", id); } catch { /* 隐私模式忽略 */ }
   friend.unread = 0;
   renderFriends($("#friend-search").value);
   renderMessages();
@@ -1168,61 +1383,235 @@ async function sendMessage() {
   const input = $("#message-input");
   const text = input.value.trim();
   if (!text) return;
+  /* 没选中会话时要说清楚，不能静默吞掉用户输入 */
+  if (!activeId) { showToast("请先在左侧选择一位联系人"); return; }
   const friend = friends.find((f) => f.id === activeId);
+  if (!friend) { showToast("找不到该联系人，请刷新后重试"); return; }
   if (!conversations[activeId]) conversations[activeId] = { messages: [], media: [], files: [] };
-  conversations[activeId].messages.push({ from: "me", text, time: nowTime(), status: "已加密" });
+  /* 引用信息随消息一起入库。注意引用是**本地快照**，不进加密载荷 ——
+     对端渲染的是它自己那条原消息，把摘要再传一遍反而会让两边显示不一致。 */
+  const outgoing = { id: newMessageId(), from: "me", text, time: nowTime(), status: "已加密" };
+  if (pendingQuote) outgoing.quote = { ...pendingQuote };
+  conversations[activeId].messages.push(outgoing);
   input.value = "";
   input.style.height = "auto";
+  /* 引用只对当前这一条生效，发完必须清掉，
+     否则后面每条消息都会莫名其妙带上一段引用。 */
+  clearReply();
   renderMessages();
   persistConversations();
   if (relay && relay.isConnected() && friend) {
-    const sent = await sendRemoteText(friend.serverId, text);
-    if (!sent) showToast("正在与对方交换加密密钥，消息稍后自动送达");
+    /* 非安全上下文（http + 局域网 IP）下 crypto.subtle 不存在，加密根本无法进行。
+       这是**唯一**一类要在发送前就拦下来的情况：
+       其余失败还有重试余地，这个不换协议就永远不会成功，
+       继续把消息塞进待发队列只会让它无声堆积。 */
+    if (!hasWebCrypto()) {
+      showToast(cryptoUnavailableMessage());
+      return;
+    }
+    /* 加密或发送失败必须让用户看见。
+       否则表现为「消息显示已加密、但对方永远收不到」，
+       而控制台之外没有任何提示 —— 这正是最难排查的一类故障。 */
+    try {
+      const sent = await sendRemoteText(friend.serverId, text);
+      if (!sent) showToast("正在与对方交换加密密钥，消息稍后自动送达");
+    } catch (error) {
+      console.warn("[send] 发送失败", error);
+      /* error.message 里已经是人能看懂的原因（见 ensureMyKeys），优先用它 */
+      showToast(error?.message || "消息发送失败，已保存在本机");
+    }
   } else {
     showToast("当前离线，消息仅保存在本机");
   }
 }
 
-/* ── 远程端到端加密（ECDH P-256 密钥交换 + AES-GCM） ── */
-const ecdhMyKeys = new Map();      // serverId -> { priv, pubRaw }
+/* ── 远程端到端加密（ECDH P-256 密钥交换 + AES-GCM） ──
+ *
+ * 为什么 ecdhPeerPub 必须存在（这是「对方收到的是加密消息、解不开」的病根）：
+ *   AES-GCM 的解密对密钥极其敏感 —— 只要收发双方派生出**不同**的会话密钥，
+ *   decrypt 必然抛 OperationError。而会话密钥 = f(我的私钥, 对方公钥)，
+ *   所以「对方公钥是谁」这件事必须能被复核。
+ *
+ *   旧实现只缓存派生**结果**（ecdhSecrets），不记它是用谁的公钥派生的，于是：
+ *     · 只要缓存里已有值，后续收到的公钥一律被忽略（handleKeyExchange 里
+ *       一句 `if (payload?.publicKey && !hadKey)` 就把新公钥挡在门外）；
+ *     · 一旦某次派生用错了素材（时序错位、对端重新生成密钥对、清缓存后
+ *       本地私钥换了但对方还拿着旧的），这把错密钥会**永久滞留**，
+ *       之后每一条消息都解不开 —— 用户看到的就是「一条加密消息，无法解密」。
+ *
+ *   现在把「公钥指纹」一并存下来。收到公钥时先比对：
+ *     · 没有记录 / 指纹不同 → 重新派生（自愈）；
+ *     · 指纹相同 → 直接复用，不做无谓的重复派生。
+ *   ecdhPeerPub 只在 ecdhSecrets 被删除时一并删除，两者始终同生共死。
+ */
 const ecdhSecrets = new Map();     // serverId -> CryptoKey(会话密钥)
+const ecdhPeerPub = new Map();     // serverId -> string(派生该密钥所用的对方公钥)
 const pendingOutbound = new Map(); // serverId -> 等待密钥交换的消息
 const keySentTo = new Set();       // 本次会话已发送过公钥的联系人
+/* 本轮连接里「已经回执过对方公钥」的联系人。
+   存在的唯一目的是给密钥交换的**回执**加一个终止条件 ——
+   没有它，双方会互相回执形成无限乒乓，几秒内打满信令限流，
+   之后连消息都发不出去（详见 handleKeyExchange 的注释）。 */
+const replySentTo = new Set();
 const b64encode = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
 const b64decode = (value) => Uint8Array.from(atob(value), (ch) => ch.charCodeAt(0));
 
-async function ensureMyKeys(serverId) {
-  if (ecdhMyKeys.has(serverId)) return ecdhMyKeys.get(serverId);
-  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey"]);
-  const pubRaw = await crypto.subtle.exportKey("raw", pair.publicKey);
-  const keys = { priv: pair.privateKey, pubRaw: b64encode(pubRaw) };
-  ecdhMyKeys.set(serverId, keys);
-  return keys;
+/**
+ * WebCrypto 是否可用。
+ *
+ * crypto.subtle **只在安全上下文**下存在：https:// 或 localhost。
+ * 用局域网 IP 走 http://（如 http://10.16.89.12:3101）访问时它是 undefined ——
+ * 而本应用的端到端加密完全建立在它之上。
+ *
+ * 以前这里没有检查，于是 ensureMyKeys 直接抛
+ * `Cannot read properties of undefined (reading 'generateKey')`，
+ * 用户的观感是「页面正常、好友在线、消息也显示发出去了，但对方永远收不到」。
+ * 现在改为提前判定并给出可操作的提示，而不是把一个 TypeError 丢进控制台。
+ */
+function hasWebCrypto() {
+  return typeof crypto !== "undefined" && !!crypto.subtle;
 }
+
+/** 当前页面是否为「非安全上下文」——用于把失败原因讲清楚 */
+function isInsecureContext() {
+  if (typeof window === "undefined") return false;
+  if (window.isSecureContext === false) return true;
+  /* 兜底判断：http 且非 localhost 一律算不安全（覆盖 isSecureContext 缺失的老浏览器） */
+  const { protocol, hostname } = location;
+  return protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+
+/** 给出这个环境下能直接照做的修复办法，而不是笼统的「发送失败」 */
+function cryptoUnavailableMessage() {
+  return isInsecureContext()
+    ? "当前页面非 HTTPS，浏览器禁用了加密接口。请改用 https:// 访问（自签证书需点「继续访问」）"
+    : "当前浏览器不支持加密接口（WebCrypto），无法加密发送";
+}
+
+/**
+ * 取得「本机身份密钥对」——**全局唯一一份**，与联系人无关。
+ *
+ * ⚠️ 这里曾经是按联系人（serverId）各生成一份的，那是个致命设计错误：
+ *   ECDH 的语义是「我的私钥 + 对方公钥 = 共享密钥」，配对的双方必须
+ *   用**同一对自己**的密钥。按联系人生成的话，同一个人在不同调用路径
+ *   （hello 广播、presence 补发、发消息兜底）下如果传进来的 id 不同，
+ *   就会生成出**完全不同的密钥对**，于是：
+ *     · A 用 P1 广播却用 P2 加密 —— 对方拿 P1 派生的密钥当然解不开 P2 的密文；
+ *     · 每次「以为在补发公钥」其实是在换身份，把已经谈好的密钥作废。
+ *   现象正是「两端都在线、消息发出去却全是无法解密」。
+ *
+ *   正确做法：一台设备一对身份密钥，所有联系人都用它。
+ *   共享密钥的差异性由**对方的**公钥提供，不需要我方也各不相同。
+ *
+ * 该密钥缓存在内存里（每次打开页面重新生成）。
+ * 这是刻意的：它不做持久化，所以刷新页面等于换了一把新锁，
+ * 由密钥交换协议负责把新公钥同步给对方（见 handleKeyExchange）。
+ */
+let ecdhIdentity = null;           // { priv, pubRaw } —— 本机唯一身份密钥
+let ecdhIdentityPromise = null;    // 防止并发调用时生成出两把
+
+async function ensureMyKeys() {
+  if (ecdhIdentity) return ecdhIdentity;
+  if (ecdhIdentityPromise) return ecdhIdentityPromise;
+  if (!hasWebCrypto()) throw new Error(cryptoUnavailableMessage());
+  ecdhIdentityPromise = (async () => {
+    const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey"]);
+    const pubRaw = await crypto.subtle.exportKey("raw", pair.publicKey);
+    ecdhIdentity = { priv: pair.privateKey, pubRaw: b64encode(pubRaw) };
+    return ecdhIdentity;
+  })();
+  try {
+    return await ecdhIdentityPromise;
+  } finally {
+    ecdhIdentityPromise = null;
+  }
+}
+/**
+ * 用「我的私钥 + 对方公钥」派生 AES-GCM 会话密钥。
+ *
+ * 关键改动：把传入的公钥和缓存里记录的指纹做比对。
+ *   · 指纹不同（或没有旧记录）→ 必须**重新派生**并覆盖旧值；
+ *   · 指纹相同 → 复用已有密钥，避免每次收消息都重跑一次 ECDH。
+ *
+ * 旧实现是 `if (ecdhSecrets.has(serverId)) return ...` 直接返回，
+ * 于是公钥换了也照样用旧密钥，解密永远失败。
+ */
 async function derivePeerSecret(serverId, peerPubRawB64) {
-  if (ecdhSecrets.has(serverId)) return ecdhSecrets.get(serverId);
-  const my = await ensureMyKeys(serverId);
+  const cached = ecdhSecrets.get(serverId);
+  if (cached && ecdhPeerPub.get(serverId) === peerPubRawB64) return cached;
+
+  const my = await ensureMyKeys();
   const peerPub = await crypto.subtle.importKey("raw", b64decode(peerPubRawB64), { name: "ECDH", namedCurve: "P-256" }, false, []);
   const secret = await crypto.subtle.deriveKey({ name: "ECDH", public: peerPub }, my.priv, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
   ecdhSecrets.set(serverId, secret);
+  ecdhPeerPub.set(serverId, peerPubRawB64);
   return secret;
+}
+
+/** 丢弃某个联系人的会话密钥（连同公钥指纹），下次收发时会重新派生 */
+function forgetPeerSecret(serverId) {
+  ecdhSecrets.delete(serverId);
+  ecdhPeerPub.delete(serverId);
 }
 async function encryptFor(serverId, text) {
   const secret = ecdhSecrets.get(serverId);
+  if (!secret) throw new Error("no-key");
+  /* spk 带上本机身份公钥：对方即使还没收到过我们的公钥，
+     也能靠它当场派生出正确的会话密钥（这是收端自愈的最后一环）。 */
+  const my = await ensureMyKeys();
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, new TextEncoder().encode(text));
-  return { iv: b64encode(iv), ct: b64encode(cipher), spk: ecdhMyKeys.get(serverId).pubRaw };
+  return { iv: b64encode(iv), ct: b64encode(cipher), spk: my.pubRaw };
 }
+/**
+ * 解密一条远程消息。
+ *
+ * 失败时**必须**把会话密钥丢掉：能走到这里说明「手里这把密钥解不开对方的密文」，
+ * 继续留着它只会让后面每一条消息都撞同一堵墙（这正是用户看到的
+ * 「对方发来的全是加密消息、一条都读不了」）。丢弃之后，下一条消息会带着
+ * spk（发送方公钥）重新派生，从而自愈。
+ *
+ * 同时补一次「主动要公钥」：如果这条密文没带 spk，我们连重派生的素材都没有，
+ * 只丢密钥是不够的，得让对端把公钥再发一遍。
+ */
 async function decryptFrom(serverId, payload) {
   let secret = ecdhSecrets.get(serverId);
   if (!secret && payload?.spk) secret = await derivePeerSecret(serverId, payload.spk);
-  if (!secret) throw new Error("no-key");
-  const plain = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: new Uint8Array(b64decode(payload.iv)) },
-    secret,
-    b64decode(payload.ct),
-  );
-  return new TextDecoder().decode(plain);
+  if (!secret) {
+    /* 没有任何素材可用：主动发起一次密钥交换，让对端把公钥推过来。
+       不这样做的话，双方会一直互相等待（都在等对方先开口）。 */
+    requestPeerKey(serverId);
+    throw new Error("no-key");
+  }
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: new Uint8Array(b64decode(payload.iv)) },
+      secret,
+      b64decode(payload.ct),
+    );
+    return new TextDecoder().decode(plain);
+  } catch (error) {
+    /* 密钥已失效（对端换了密钥对 / 本地私钥被重建 / 早期错配的残留）。
+       丢掉它并立刻索要一份新鲜公钥，下一条消息就能正常解开。 */
+    forgetPeerSecret(serverId);
+    requestPeerKey(serverId);
+    throw error;
+  }
+}
+
+/** 主动向对方索取公钥（同时把自己的公钥递过去，一次往返即可完成交换） */
+function requestPeerKey(serverId) {
+  if (!relay || !relay.isConnected()) return;
+  /* 清掉去重标记 —— 否则「已经发过一次」会拦住这次必要的重发。
+     同时允许本次再回执一次：对方给公钥后我们要把新密钥确认回去。 */
+  keySentTo.delete(serverId);
+  replySentTo.delete(serverId);
+  ensureMyKeys()
+    .then((my) => {
+      keySentTo.add(serverId);
+      relay.sendSignal("key-exchange", serverId, { publicKey: my.pubRaw, needKey: true });
+    })
+    .catch(() => {});
 }
 async function sendEncryptedTo(serverId, text) {
   relay.sendMessage(serverId, await encryptFor(serverId, text));
@@ -1233,33 +1622,84 @@ async function sendRemoteText(serverId, text) {
     const queue = pendingOutbound.get(serverId) || [];
     queue.push(text);
     pendingOutbound.set(serverId, queue);
-    const my = await ensureMyKeys(serverId);
-    relay.sendSignal("key-exchange", serverId, { publicKey: my.pubRaw });
+    const my = await ensureMyKeys();
+    /* 清掉去重标记再发，保证这次「求密钥」不会被历史记录挡住 */
+    keySentTo.add(serverId);
+    relay.sendSignal("key-exchange", serverId, { publicKey: my.pubRaw, needKey: true });
     return false;
   }
   await sendEncryptedTo(serverId, text);
   return true;
 }
+/**
+ * 处理对方发来的密钥交换信令。
+ *
+ * ⚠️ 这里最重要的性质是**必须终止**，否则会形成无限乒乓：
+ *   A 发公钥 → B 回执 → A 收到新「信令」也回执 → B 又回执 → ……
+ * 两端会在不到一秒内互发几十上百条信令，直接把服务端的
+ * 信令限流窗口（10 秒 120 条）打满，随后所有 key-exchange 与
+ * call-* 信令全被 RATE_LIMITED 拒掉。
+ * 而密钥交换一旦被拒就再也换不齐，于是**消息一条也发不出去** ——
+ * 用户看到的现象正是「两端都显示在线，但都发不了消息」。
+ *
+ * 终止条件（三个，缺一不可）：
+ *   1. 只有当「收到的公钥和本地已有的**不一样**」时才需要回执。
+ *      指纹相同说明双方已经换齐，此时回执毫无意义，纯属制造流量。
+ *   2. 对端明确索要（needKey）时才无条件回执 —— 那是它解密失败、
+ *      确实需要一份新公钥的真实信号。
+ *   3. 每对联系人每轮连接最多回执一次（replySentTo），
+ *      兜住任何我没想到的循环场景。
+ */
 async function handleKeyExchange(fromId, payload) {
-  const hadKey = ecdhSecrets.has(fromId);
-  if (payload?.publicKey && !hadKey) {
-    await derivePeerSecret(fromId, payload.publicKey);
-    // 首次收到对方公钥时回执自己的公钥，确保双向都能解密
-    const my = await ensureMyKeys(fromId);
+  if (!payload?.publicKey) {
+    /* 对端在索要公钥（它那边解密失败 / 手里没有我们的公钥）→ 给一份 */
+    if (payload?.needKey) {
+      const my = await ensureMyKeys();
+      keySentTo.add(fromId);
+      relay.sendSignal("key-exchange", fromId, { publicKey: my.pubRaw });
+    }
+    /* 顺带把可能积压的待发消息补送一次 */
+    await flushPendingOutbound(fromId);
+    return;
+  }
+
+  const known = ecdhPeerPub.get(fromId);
+  const isNewPeerKey = known !== payload.publicKey;
+
+  await derivePeerSecret(fromId, payload.publicKey);
+
+  /* 只在「这是一份以前没见过的公钥」时才回执。
+     双方互相回执会把网络打成死循环（见上方注释），
+     而指纹比对天然让乒乓在第一步就停下来：
+     A 先发 P_A；B 收到后回执 P_B；A 收到 P_B（新）→ 回执 P_A；
+     B 收到 P_A 时本地已记着 P_A，判定「不新」→ 不再回执。到此终止。 */
+  const shouldReply = isNewPeerKey || payload?.needKey === true;
+  if (shouldReply && !replySentTo.has(fromId)) {
+    const my = await ensureMyKeys();
+    keySentTo.add(fromId);
+    replySentTo.add(fromId);
     relay.sendSignal("key-exchange", fromId, { publicKey: my.pubRaw });
   }
-  const queue = pendingOutbound.get(fromId);
-  if (!queue?.length) return;
-  pendingOutbound.delete(fromId);
+
+  await flushPendingOutbound(fromId);
+}
+
+/** 把积压在待发队列里的消息发出去（密钥就绪后调用） */
+async function flushPendingOutbound(serverId) {
+  const queue = pendingOutbound.get(serverId);
+  if (!queue?.length || !ecdhSecrets.has(serverId)) return;
+  pendingOutbound.delete(serverId);
   for (const text of queue) {
-    await sendEncryptedTo(fromId, text);
+    try {
+      await sendEncryptedTo(serverId, text);
+    } catch { /* 单条失败不影响其余 */ }
     await new Promise((r) => setTimeout(r, 250));
   }
 }
 async function appendIncoming(key, text) {
   if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };
   const conversation = conversations[key];
-  conversation.messages.push({ from: "them", text, time: nowTime(), status: "已送达" });
+  conversation.messages.push({ id: newMessageId(), from: "them", text, time: nowTime(), status: "已送达" });
   const friend = friends.find((f) => f.id === key);
   if (key === activeId) {
     renderMessages();
@@ -1424,9 +1864,9 @@ async function handleFiles(files) {
     if (kind === "image" || kind === "video") {
       const src = URL.createObjectURL(file);
       conversation.media.unshift({ fileId: item.id, src, type: kind });
-      conversation.messages.push({ from: "me", media: { fileId: item.id, src, type: kind }, time: nowTime(), status: encrypted ? "已加密" : "已发送" });
+      conversation.messages.push({ id: newMessageId(), from: "me", media: { fileId: item.id, src, type: kind }, time: nowTime(), status: encrypted ? "已加密" : "已发送" });
     } else {
-      conversation.messages.push({ from: "me", file: item, time: nowTime(), status: encrypted ? "已加密" : "已发送" });
+      conversation.messages.push({ id: newMessageId(), from: "me", file: item, time: nowTime(), status: encrypted ? "已加密" : "已发送" });
     }
     renderMessages();
     renderInfo();
@@ -1471,6 +1911,91 @@ function closePreview() {
   previewState = null;
   body.innerHTML = "";
   $("#preview-backdrop").hidden = true;
+}
+
+/* ── 转发 ── */
+
+/* 正在转发的消息。为避免「转发一条引用」时把整条链路也复制过去，
+   这里只取内容本身（文本 / 文件 / 媒体），丢掉原消息的 quote。 */
+let forwardingMessage = null;
+
+function openForwardPicker(message) {
+  if (!message || message.recalled) { showToast("已撤回的消息无法转发"); return; }
+  if (!friends.length) { showToast("还没有可以转发的好友"); return; }
+  forwardingMessage = message;
+
+  const preview = $("#forward-preview");
+  const summary = message.text
+    || message.file?.name
+    || (message.media ? `[${MEDIA_LABEL[message.media.type] || "媒体"}]` : "");
+  preview.innerHTML = `
+    <div class="forward-quote">
+      <strong>${escapeHtml(message.from === "me" ? "我" : (friends.find((f) => f.id === activeId)?.name || "对方"))}</strong>
+      <span>${escapeHtml(truncateText(summary, 80))}</span>
+    </div>`;
+
+  /* 转发目标排除当前会话 —— 转给自己正在看的会话没有意义，
+     而且会让人误以为「没发出去」（消息本来就在这个列表里）。 */
+  const targets = friends.filter((f) => f.id !== activeId);
+  $("#forward-list").innerHTML = targets.length
+    ? targets.map((f) => `<button class="forward-item" data-forward-to="${escapeHtml(f.id)}">
+        <span class="avatar avatar-mint avatar-xs">${escapeHtml(f.avatar || "友")}</span>
+        <span class="forward-item-name">${escapeHtml(f.name)}</span>
+        <span class="forward-item-status">${f.online ? "在线" : "离线"}</span>
+      </button>`).join("")
+    : `<div class="forward-empty">没有其他联系人可以转发</div>`;
+
+  $("#forward-backdrop").hidden = false;
+}
+
+function closeForwardPicker() {
+  forwardingMessage = null;
+  $("#forward-backdrop").hidden = true;
+  $("#forward-list").innerHTML = "";
+  $("#forward-preview").innerHTML = "";
+}
+
+/**
+ * 把当前转发内容投递到目标会话。
+ *
+ * 关键点：转发是**一笔新的发送**，不是搬运消息对象。
+ * 必须重新生成 id（否则两边 id 碰撞会让引用 / 撤回定位到错误的消息），
+ * 并把 from 改成 "me"（不继承原发送者）。
+ */
+async function forwardTo(friendId) {
+  const source = forwardingMessage;
+  if (!source) return;
+  const friend = friends.find((f) => f.id === friendId);
+  if (!friend) { showToast("找不到该联系人"); return; }
+
+  if (!conversations[friendId]) conversations[friendId] = { messages: [], media: [], files: [] };
+  const entry = { id: newMessageId(), from: "me", time: nowTime(), status: "已加密" };
+  if (source.text) entry.text = source.text;
+  if (source.file) entry.file = { ...source.file };
+  if (source.media) entry.media = { ...source.media };
+  conversations[friendId].messages.push(entry);
+  await persistConversations();
+
+  closeForwardPicker();
+  if (friendId === activeId) renderMessages();
+  renderFriends(searchQuery);
+
+  /* 文本才走加密通道；文件与图片目前没有对应的远程传输实现，
+     如实告诉用户「只存到了本机」比让他以为对方收到了要好。 */
+  if (source.text && relay?.isConnected()) {
+    try {
+      const sent = await sendRemoteText(friend.serverId, source.text);
+      if (!sent) showToast(`正在与 ${friend.name} 交换密钥，消息稍后送达`);
+      else showToast(`已转发给 ${friend.name}`);
+    } catch (error) {
+      console.warn("[forward] 发送失败", error);
+      showToast(error?.message || "转发失败，内容已保存在本机");
+    }
+  } else if (source.text) {
+    showToast("当前离线，转发内容仅保存在本机");
+  } else {
+    showToast(`已转发给 ${friend.name}（附件仅保存在本机）`);
+  }
 }
 
 async function downloadStoredFile(fileId) {
@@ -1601,6 +2126,91 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
+
+  /* ── 选中转发目标 ── */
+  const forwardToTarget = event.target.closest("[data-forward-to]");
+  if (forwardToTarget) {
+    forwardTo(forwardToTarget.dataset.forwardTo);
+    return;
+  }
+
+  /* ── 取消引用 ── */
+  const cancelReplyTarget = event.target.closest("[data-cancel-reply]");
+  if (cancelReplyTarget) {
+    clearReply();
+    return;
+  }
+
+  /* ── 引用：把被引用消息的摘要放进输入区上方 ── */
+  const replyTarget = event.target.closest("[data-reply-message]");
+  if (replyTarget) {
+    const conv = conversations[activeId];
+    const index = Number(replyTarget.dataset.replyMessage);
+    const message = conv?.messages[index];
+    if (message) startReply(message);
+    return;
+  }
+
+  /* ── 撤回：仅限自己发出的消息。
+         同时给对方发一条撤回信令，让对端的记录也一起变为「已撤回」，
+         否则只有本机看到撤回，双方记录会对不上。 ── */
+  const recallTarget = event.target.closest("[data-recall-message]");
+  if (recallTarget) {
+    const conv = conversations[activeId];
+    const index = Number(recallTarget.dataset.recallMessage);
+    const message = conv?.messages[index];
+    if (!message) return;
+    if (message.from !== "me") { showToast("只能撤回自己发送的消息"); return; }
+    if (message.recalled) return;
+    message.recalled = true;
+    delete message.text;
+    delete message.quote;
+    renderMessages();
+    persistConversations();
+    const friend = friends.find((f) => f.id === activeId);
+    if (friend && relay?.isConnected()) {
+      relay.sendSignal("recall", friend.serverId, { id: message.id });
+    }
+    showToast("已撤回该消息");
+    return;
+  }
+
+  /* ── 转发：把消息内容转给另一位好友 ── */
+  const forwardTarget = event.target.closest("[data-forward-message]");
+  if (forwardTarget) {
+    const conv = conversations[activeId];
+    const index = Number(forwardTarget.dataset.forwardMessage);
+    const message = conv?.messages[index];
+    if (message) openForwardPicker(message);
+    return;
+  }
+
+  /* ── 保存图片到本机 ── */
+  const saveMediaTarget = event.target.closest("[data-save-media]");
+  if (saveMediaTarget) {
+    /* 阻止冒泡到 data-preview，否则会同时打开预览 */
+    event.stopPropagation();
+    const conv = conversations[activeId];
+    const index = Number(saveMediaTarget.dataset.saveMedia);
+    const message = conv?.messages[index];
+    if (message?.media) saveMediaToDevice(message.media);
+    return;
+  }
+
+  /* ── 点击引用块跳转到原消息 ── */
+  const jumpTarget = event.target.closest("[data-jump-to]");
+  if (jumpTarget) {
+    const id = jumpTarget.dataset.jumpTo;
+    const el = document.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.add("is-flash");
+      setTimeout(() => el.classList.remove("is-flash"), 1200);
+    } else {
+      showToast("原消息已不在当前会话中");
+    }
+    return;
+  }
   const previewEl = event.target.closest("[data-preview]");
   if (previewEl) {
     const d = previewEl.dataset;
@@ -1658,6 +2268,8 @@ document.addEventListener("click", (event) => {
     showToast("已移除自定义头像");
   }
   if (action === "focus-input") $("#message-input").focus();
+  if (action === "close-forward") closeForwardPicker();
+  if (action === "cancel-reply") clearReply();
   if (action === "clear-search") {
     searchQuery = "";
     $("#friend-search").value = "";
@@ -1840,6 +2452,7 @@ $("#profile-backdrop").addEventListener("click", (event) => { if (event.target.i
 $("#privacy-backdrop").addEventListener("click", (event) => { if (event.target.id === "privacy-backdrop") event.currentTarget.hidden = true; });
 $("#about-backdrop").addEventListener("click", (event) => { if (event.target.id === "about-backdrop") event.currentTarget.hidden = true; });
 $("#preview-backdrop").addEventListener("click", (event) => { if (event.target.id === "preview-backdrop") closePreview(); });
+$("#forward-backdrop").addEventListener("click", (event) => { if (event.target.id === "forward-backdrop") closeForwardPicker(); });
 $("#preview-download").addEventListener("click", () => { if (previewState?.fileId) downloadStoredFile(previewState.fileId); });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
@@ -1873,14 +2486,20 @@ const avatarColor = (id) => {
 };
 
 const initializeApp = async () => {
-  try {
-    await setupCrypto();
-    await restoreConversations();
-    await hydrateStoredMedia();
-  } catch (error) {
-    console.warn("Private vault is unavailable", error);
-    showToast("本机存储不可用，当前仅保留本次打开期间的数据");
-  }
+  /* 本机保险库初始化（IndexedDB + 解密历史会话）与「问服务端我是谁」
+     这两件事**互不依赖**，旧写法把它们串起来 await，
+     于是手机端要多等一个完整 RTT 才看到界面。
+     并发发起后总耗时取决于较慢的那一个，而不是两者相加。 */
+  const vaultReady = (async () => {
+    try {
+      await setupCrypto();
+      await restoreConversations();
+      await hydrateStoredMedia();
+    } catch (error) {
+      console.warn("Private vault is unavailable", error);
+      showToast("本机存储不可用，当前仅保留本次打开期间的数据");
+    }
+  })();
 
   /* ── 检查登录态 ── */
   const token = getToken();
@@ -1892,6 +2511,7 @@ const initializeApp = async () => {
         applyServerConfig(me);
         /* 自动登录也走完整的进入流程（含过场动画）。
            这样「刷新页面」与「手动登录」两条路径行为一致。 */
+        await vaultReady;   // 进界面之前必须等保险库就绪，否则首屏读不到历史消息
         await showApp({ name: me.user.displayName || me.user.username });
         return;
       }
@@ -1899,9 +2519,15 @@ const initializeApp = async () => {
     setToken(null);
   }
 
+  await vaultReady;
   authPages.hidden = false;
   appLoading.classList.add("is-hidden");
 };
+
+/* 好友列表的 Promise。connectRelay 需要等它才能把 serverId 映射成会话键，
+   而 initAfterAuth 又要在它 resolve 之前就发起连接 —— 用这个共享 Promise
+   把「并发」和「依赖」两件事同时表达清楚。 */
+let friendsReady = Promise.resolve();
 
 const initAfterAuth = async () => {
   if (!currentUser || !getToken()) return;
@@ -1911,160 +2537,35 @@ const initAfterAuth = async () => {
   hydrateProfileFromServer(currentUser);
   applyProfileToUI();
 
-  try {
-    const list = await api("/api/users", null, getToken());
-    friends = (list.users || []).map((u) => ({
-      id: u.username, serverId: u.id, name: u.displayName,
-      handle: `@${u.username}`, avatar: u.avatar || u.displayName[0],
-      color: avatarColor(u.id), online: u.online || false,
-      status: u.online ? "在线" : "离线", preview: "", time: "", unread: 0,
-    }));
-  } catch { friends = []; }
+  /* 好友列表与中继连接**并行**发起。
+     两者互不依赖，而旧写法是 await 完好友列表才去 new RelayClient，
+     白白把「HTTP 往返」和「WS 握手 + 票据换取」串成两段串行等待。
+     手机端每次刷新都要多付一次握手的时间。 */
+  friendsReady = api("/api/users", null, getToken())
+    .then((list) => {
+      friends = (list.users || []).map((u) => ({
+        id: u.username, serverId: u.id, name: u.displayName,
+        handle: `@${u.username}`, avatar: u.avatar || u.displayName[0],
+        color: avatarColor(u.id), online: u.online || false,
+        status: u.online ? "在线" : "离线", preview: "", time: "", unread: 0,
+      }));
+    })
+    .catch(() => { friends = []; });
 
-  /* ── 连接中继 ── */
-  if (currentUser && getToken()) {
-    try {
-      relay = new RelayClient(window.__habitatWsUrl);
-      relay.onHello((data) => {
-        currentUser = data.user;
-        /* 每次（重）连都要用服务端下发的在线名单**全量重置**好友状态。
-           只做「置 true」是不够的：断线期间对方可能已下线，
-           那些好友的 online 会一直停留在断线前的旧值。
-           所以先全部置 false，再按名单点亮。 */
-        const onlineSet = new Set(data.onlineUsers || []);
-        friends.forEach((f) => {
-          f.online = onlineSet.has(f.serverId);
-          f.status = f.online ? "在线" : "离线";
-        });
-        renderFriends(searchQuery);
-        renderInfo();
-        updateMyPresence();
-        data.onlineUsers.forEach((uid) => {
-          ensureMyKeys(uid).then((my) => {
-            if (!keySentTo.has(uid)) {
-              keySentTo.add(uid);
-              relay.sendSignal("key-exchange", uid, { publicKey: my.pubRaw });
-            }
-          }).catch(() => {});
-        });
-      });
-      /* 断线时把所有好友标为离线，避免显示「在线」但其实收不到消息。
-         重连后 onHello 会用服务端名单重新校准。 */
-      relay.onClose(() => {
-        friends.forEach((f) => { f.online = false; f.status = "离线"; });
-        renderFriends(searchQuery);
-        renderInfo();
-        updateMyPresence();
-      });
-      relay.onMessage(async (msg) => {
-        const friend = friends.find((f) => f.serverId === msg.from);
-        const key = friend ? friend.id : msg.from;
-        if (!conversations[key]) return;
-        let text;
-        try {
-          text = await decryptFrom(msg.from, msg.payload || {});
-        } catch {
-          text = msg.payload?.ct ? "[收到一条加密消息，当前设备无法解密]" : "[密文]";
-        }
-        await appendIncoming(key, text);
-      });
-      relay.onKeyExchange((envelope) => {
-        window.__kxLog = window.__kxLog || [];
-        window.__kxLog.push({ from: (envelope.from || "").slice(0, 8), hasPub: !!envelope.payload?.publicKey, at: new Date().toISOString().slice(11, 19) });
-        handleKeyExchange(envelope.from, envelope.payload || {}).catch((error) => {
-          console.error("[key-exchange] 处理失败", error);
-          window.__ERR?.push("KX:" + (error?.message || error));
-          const log = document.getElementById("err-log");
-          if (log) { log.style.display = "block"; log.textContent = window.__ERR.join("\n"); }
-        });
-      });
-      relay.onPresence((userId, online) => {
-        const f = friends.find((x) => x.serverId === userId);
-        if (f) { f.online = online; f.status = online ? "在线" : "离线"; }
-        renderFriends(searchQuery);
-      });
-      relay.onTyping((fromId) => {
-        if (fromId === activeId) {
-          $("#typing-indicator").classList.add("is-visible");
-          clearTimeout(_typingTimer);
-          _typingTimer = setTimeout(() => $("#typing-indicator").classList.remove("is-visible"), 2000);
-        }
-      });
-      relay.onCallOffer((envelope) => {
-        if (callSession) {
-          relay.sendSignal("call-end", envelope.from, { reason: "busy" });
-          return;
-        }
-        const friend = friends.find((f) => f.serverId === envelope.from);
-        incomingOffer = { from: envelope.from, payload: envelope.payload || {} };
-        $("#incoming-avatar").textContent = friend?.avatar || "友";
-        $("#incoming-name").textContent = friend?.name || "好友";
-        $("#incoming-type").textContent = incomingOffer.payload.video ? "邀请你进行视频通话" : "邀请你进行语音通话";
-        $("#incoming-backdrop").hidden = false;
-      });
-      relay.onCallAnswer(async (envelope) => {
-        if (!callSession || callSession.serverId !== envelope.from) return;
-        setCallStatus("正在接通…");
-        try { await callSession.pc.setRemoteDescription({ type: "answer", sdp: envelope.payload?.sdp }); } catch {}
-      });
-      relay.onCallIce(async (envelope) => {
-        if (!callSession || callSession.serverId !== envelope.from) return;
-        try { await callSession.pc.addIceCandidate(envelope.payload?.candidate); } catch {}
-      });
-      relay.onCallEnd((envelope) => {
-        if (incomingOffer && incomingOffer.from === envelope.from) {
-          incomingOffer = null;
-          $("#incoming-backdrop").hidden = true;
-          showToast("对方已取消通话");
-          return;
-        }
-        if (callSession && callSession.serverId === envelope.from) {
-          teardownCall();
-          showToast(`与 ${envelope.payload?.reason === "declined" ? "对方拒绝了通话" : "对方已挂断"}`);
-        }
-      });
-      /* 中继错误：限流/断线等要显式提示，否则呼叫会「静默失败」 */
-      relay.onError((err) => {
-        if (!err) return;
-        if (err.code === "RATE_LIMITED") {
-          showToast(err.message || "操作过于频繁，请稍后重试");
-          return;
-        }
-        if (err.code === "UNAUTHORIZED") {
-          showToast("登录状态已失效，请重新登录");
-          setToken(null);
-          return;
-        }
-        if (err.code === "NOT_CONNECTED") { updateMyPresence(); return; } // 已由断线提示覆盖，避免重复弹窗
-        if (err.code === "TOO_LARGE") { showToast("消息过大，请压缩后再发送"); return; }
-        if (err.code === "OFFLINE_DELIVERED") return; // 已由 offlineDelivered 处理
-        if (err.code === "CONNECT_FAILED") { updateMyPresence(); return; }
-      });
-      relay.onOfflineDelivered((count) => {
-        if (count > 0) showToast(`已收到 ${count} 条离线消息`);
-      });
-      /* 连接建立/断开都刷新指示灯，让「到底连上没有」始终可见 */
-      relay.onOpen(() => updateMyPresence());
-      updateMyPresence();
-      try {
-        await relay.connect(getToken());
-        updateMyPresence();
-      } catch (e) {
-        updateMyPresence();
-        showToast("中继连接失败，消息将仅保存在本机");
-      }
-      window.__relayUser = currentUser?.username;
-      window.__relayConnected = () => relay?.isConnected();
-      window.__e2eDebug = () => ({
-        secrets: [...ecdhSecrets.keys()],
-        myKeys: [...ecdhMyKeys.keys()],
-        pending: [...pendingOutbound.entries()].map(([k, v]) => [k, v.length]),
-        sentTo: [...keySentTo],
-      });
-    } catch (error) {
-      console.warn("[relay] 初始化失败", error);
-    }
+  connectRelay();
+  await friendsReady;
+
+  /* 选中默认会话：优先上次打开的那位，否则选列表第一位。
+     必须在拉到好友列表之后做——activeId 为 null 时界面要有个落点，
+     否则用户进来看到空会话，还得自己点一下才能开始打字。 */
+  if (!activeId || !friends.some((f) => f.id === activeId)) {
+    const remembered = (() => { try { return localStorage.getItem("habitat_active"); } catch { return null; } })();
+    const target = friends.find((f) => f.id === remembered) || friends[0];
+    if (target) selectFriend(target.id);
   }
+
+  /* ── 连接中继（与好友列表并行） ── */
+  connectRelay();
 
   renderFriends();
   renderMessages();
@@ -2078,6 +2579,231 @@ const initAfterAuth = async () => {
      进入主界面的时机由调用方（showApp / initializeApp）统一掌握，
      否则会形成 showApp → initAfterAuth → showApp 的无限递归。 */
 };
+
+/**
+ * 建立中继连接并注册所有信令回调。
+ *
+ * 为什么单独成函数：它必须能在「好友列表拉取完成」之前就开始跑。
+ * 旧写法把 connect 放在 await /api/users 之后，于是 HTTP 往返与
+ * WS 握手被串成两段串行等待，手机端每次刷新都要多付一次握手时间。
+ *
+ * 但回调内部需要 friends 才能把 serverId 映射成会话键，
+ * 所以这里自己 await 一次 friendsReady —— 并发在这里收口，
+ * 而不是让调用方去等。
+ */
+async function connectRelay() {
+  if (!currentUser || !getToken()) return;
+  await friendsReady;
+  try {
+    relay = new RelayClient(window.__habitatWsUrl);
+    relay.onHello((data) => {
+      currentUser = data.user;
+      /* 新的一轮连接：回执去重集合必须清空，否则重连后
+         我们再也不会回执对方公钥，密钥换不齐会导致消息发不出去。
+         同时清掉公钥指纹 —— 让重连后的第一份公钥一定被当作「新」的，
+         从而触发一次正常（且仅一次）的回执。 */
+      replySentTo.clear();
+      ecdhPeerPub.clear();
+      /* 每次（重）连都要用服务端下发的在线名单**全量重置**好友状态。
+         只做「置 true」是不够的：断线期间对方可能已下线，
+         那些好友的 online 会一直停留在断线前的旧值。
+         所以先全部置 false，再按名单点亮。 */
+      const onlineSet = new Set(data.onlineUsers || []);
+      friends.forEach((f) => {
+        f.online = onlineSet.has(f.serverId);
+        f.status = f.online ? "在线" : "离线";
+      });
+      renderFriends(searchQuery);
+      renderInfo();
+      updateMyPresence();
+      data.onlineUsers.forEach((uid) => {
+        ensureMyKeys().then((my) => {
+          /* 每次（重）连都重新推一次公钥，而不是靠 keySentTo 去重。
+             原因：对方可能在我们断线期间重建了密钥对（换设备 / 刷新），
+             只发一次的话它永远拿不到我们的新公钥；
+             而且「双方都在等对方先发」是这类协议最经典的死锁。 */
+          keySentTo.add(uid);
+          relay.sendSignal("key-exchange", uid, { publicKey: my.pubRaw });
+        }).catch(() => {});
+      });
+    });
+    /* 断线时把所有好友标为离线，避免显示「在线」但其实收不到消息。
+       重连后 onHello 会用服务端名单重新校准。 */
+    relay.onClose(() => {
+      friends.forEach((f) => { f.online = false; f.status = "离线"; });
+      renderFriends(searchQuery);
+      renderInfo();
+      updateMyPresence();
+    });
+    relay.onMessage(async (msg) => {
+      const friend = friends.find((f) => f.serverId === msg.from);
+      const key = friend ? friend.id : msg.from;
+      /* 这里**不能**因为「会话还不存在」就 return 丢弃消息。
+         新设备 / 清过缓存后，收到的第一条消息必然没有对应会话，
+         丢掉的话表现为「对方在线、也发了消息，但我这边什么都不显示」。
+         appendIncoming 内部会负责建档，交给它处理即可。 */
+      let text;
+      try {
+        text = await decryptFrom(msg.from, msg.payload || {});
+        window.__decryptFail = 0;
+      } catch (error) {
+        /* 解密失败已经由 decryptFrom 内部丢弃坏密钥并发起了重新交换，
+           下一条消息应当能自动解开。这里只负责把「发生了什么」讲清楚，
+           而不是丢一句无信息量的「[密文]」让用户以为功能坏了。 */
+        text = msg.payload?.ct ? "[收到一条加密消息，当前设备无法解密]" : "[密文]";
+        window.__decryptFail = (window.__decryptFail || 0) + 1;
+        console.warn("[decrypt] 解密失败，已丢弃旧密钥并请求重新交换", error?.name || error);
+        if (window.__decryptFail === 1) {
+          showToast("有一条消息解密失败，已自动重新协商密钥，请对方再发一次");
+        }
+      }
+      await appendIncoming(key, text);
+    });
+    relay.onKeyExchange((envelope) => {
+      window.__kxLog = window.__kxLog || [];
+      window.__kxLog.push({ from: (envelope.from || "").slice(0, 8), hasPub: !!envelope.payload?.publicKey, at: new Date().toISOString().slice(11, 19) });
+      handleKeyExchange(envelope.from, envelope.payload || {}).catch((error) => {
+        console.error("[key-exchange] 处理失败", error);
+        window.__ERR?.push("KX:" + (error?.message || error));
+        const log = document.getElementById("err-log");
+        if (log) { log.style.display = "block"; log.textContent = window.__ERR.join("\n"); }
+      });
+    });
+    /* 对端撤回：把本机这条记录也标记为已撤回。
+       只按 message.id 匹配 —— 对方撤回的是**它发的那条**，
+       所以这条消息在本机一定是 from:"them"，不会误伤自己发的消息。
+       找不到对应 id 就直接忽略（可能是本机已删除的历史消息）。 */
+    relay.onRecall((envelope) => {
+      const id = envelope.payload?.id;
+      if (!id) return;
+      const friend = friends.find((f) => f.serverId === envelope.from);
+      const key = friend ? friend.id : envelope.from;
+      const conv = conversations[key];
+      if (!conv) return;
+      const message = conv.messages.find((m) => m.id === id);
+      if (!message || message.recalled) return;
+      const isLastMessage = conv.messages[conv.messages.length - 1]?.id === id;
+      message.recalled = true;
+      delete message.text;
+      delete message.quote;
+      delete message.file;
+      delete message.media;
+      if (key === activeId) renderMessages();
+      /* 被撤回的若正好是「最近一条」，预览要跟着换掉，
+         否则好友列表里还挂着已经撤回的内容摘要。 */
+      if (friend && isLastMessage) friend.preview = "对方撤回了一条消息";
+      renderFriends(searchQuery);
+      persistConversations();
+    });
+    relay.onPresence((userId, online) => {
+      const f = friends.find((x) => x.serverId === userId);
+      if (f) { f.online = online; f.status = online ? "在线" : "离线"; }
+      renderFriends(searchQuery);
+
+      /* 对方上线时补发一次公钥。
+         为什么必须补：双方各自在 hello 时只向「当时已在线的」人发公钥。
+         于是先上线的一方不会向后上线的一方发，双方都在等对方，
+         密钥交换永久卡住 —— 症状正是「看得到在线，但消息发不出去」。
+
+         ⚠️ 这里**不能**带 needKey。
+         needKey 的语义是「我解不开，请立刻给我一份」，
+         而收到 needKey 的一方会无条件回执 —— 两端同时上线时
+         各自都带 needKey，就会立刻互相触发回执，形成乒乓。
+         正常「我上线了，顺便把我的公钥给你」用不着索要标记：
+         对端只要发现这是一份新公钥，自然会按需回执一次。 */
+      if (online) {
+        keySentTo.delete(userId);
+        replySentTo.delete(userId);   // 对方重新上线，允许新一轮回执
+        ensureMyKeys().then((my) => {
+          keySentTo.add(userId);
+          relay.sendSignal("key-exchange", userId, { publicKey: my.pubRaw });
+          /* 待发消息在密钥就绪后补送 */
+          flushPendingOutbound(userId).catch(() => {});
+        }).catch(() => {});
+      }
+    });
+    relay.onTyping((fromId) => {
+      if (fromId === activeId) {
+        $("#typing-indicator").classList.add("is-visible");
+        clearTimeout(_typingTimer);
+        _typingTimer = setTimeout(() => $("#typing-indicator").classList.remove("is-visible"), 2000);
+      }
+    });
+    relay.onCallOffer((envelope) => {
+      if (callSession) {
+        relay.sendSignal("call-end", envelope.from, { reason: "busy" });
+        return;
+      }
+      const friend = friends.find((f) => f.serverId === envelope.from);
+      incomingOffer = { from: envelope.from, payload: envelope.payload || {} };
+      $("#incoming-avatar").textContent = friend?.avatar || "友";
+      $("#incoming-name").textContent = friend?.name || "好友";
+      $("#incoming-type").textContent = incomingOffer.payload.video ? "邀请你进行视频通话" : "邀请你进行语音通话";
+      $("#incoming-backdrop").hidden = false;
+    });
+    relay.onCallAnswer(async (envelope) => {
+      if (!callSession || callSession.serverId !== envelope.from) return;
+      setCallStatus("正在接通…");
+      try { await callSession.pc.setRemoteDescription({ type: "answer", sdp: envelope.payload?.sdp }); } catch {}
+    });
+    relay.onCallIce(async (envelope) => {
+      if (!callSession || callSession.serverId !== envelope.from) return;
+      try { await callSession.pc.addIceCandidate(envelope.payload?.candidate); } catch {}
+    });
+    relay.onCallEnd((envelope) => {
+      if (incomingOffer && incomingOffer.from === envelope.from) {
+        incomingOffer = null;
+        $("#incoming-backdrop").hidden = true;
+        showToast("对方已取消通话");
+        return;
+      }
+      if (callSession && callSession.serverId === envelope.from) {
+        teardownCall();
+        showToast(`与 ${envelope.payload?.reason === "declined" ? "对方拒绝了通话" : "对方已挂断"}`);
+      }
+    });
+    /* 中继错误：限流/断线等要显式提示，否则呼叫会「静默失败」 */
+    relay.onError((err) => {
+      if (!err) return;
+      if (err.code === "RATE_LIMITED") {
+        showToast(err.message || "操作过于频繁，请稍后重试");
+        return;
+      }
+      if (err.code === "UNAUTHORIZED") {
+        showToast("登录状态已失效，请重新登录");
+        setToken(null);
+        return;
+      }
+      if (err.code === "NOT_CONNECTED") { updateMyPresence(); return; } // 已由断线提示覆盖，避免重复弹窗
+      if (err.code === "TOO_LARGE") { showToast("消息过大，请压缩后再发送"); return; }
+      if (err.code === "OFFLINE_DELIVERED") return; // 已由 offlineDelivered 处理
+      if (err.code === "CONNECT_FAILED") { updateMyPresence(); return; }
+    });
+    relay.onOfflineDelivered((count) => {
+      if (count > 0) showToast(`已收到 ${count} 条离线消息`);
+    });
+    /* 连接建立/断开都刷新指示灯，让「到底连上没有」始终可见 */
+    relay.onOpen(() => updateMyPresence());
+    updateMyPresence();
+    try {
+      await relay.connect(getToken());
+      updateMyPresence();
+    } catch (e) {
+      updateMyPresence();
+      showToast("中继连接失败，消息将仅保存在本机");
+    }
+    window.__relayUser = currentUser?.username;
+    window.__relayConnected = () => relay?.isConnected();
+    window.__e2eDebug = () => ({
+      secrets: [...ecdhSecrets.keys()],
+      myKeys: ecdhIdentity ? [ecdhIdentity.pubRaw.slice(0, 12)] : [],
+      pending: [...pendingOutbound.entries()].map(([k, v]) => [k, v.length]),
+      sentTo: [...keySentTo],
+    });
+  } catch (error) {
+    console.warn("[relay] 初始化失败", error);
+  }
+}
 
 initializeApp().catch((error) => {
   console.error("初始化失败", error);

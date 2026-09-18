@@ -5,12 +5,19 @@
  *      「两个用户在不同浏览器里聊天 + 拨号」的完整链路，
  *      把每一步的原始报文打印出来，便于肉眼确认。
  *
- * 用法：BASE=http://127.0.0.1:3050 node demo-chat.js
+ * 用法：node demo-chat.js
+ *       （默认自动探测本机正在运行的服务；也可用
+ *         BASE=https://127.0.0.1:3101 显式指定）
  */
 
-const BASE = (process.env.BASE || "http://127.0.0.1:3050").replace(/\/$/, "");
-const WS_BASE = BASE.replace(/^http/, "ws");
+const { resolveTarget } = require("./lib-resolve-target");
+
 const WebSocket = require("ws");
+
+/* 由 resolveTarget() 在启动时填入（见主流程开头）。
+   不用 const —— 它依赖异步探测，且要兼容显式传入 BASE 的场景。 */
+let BASE = process.env.BASE ? process.env.BASE.replace(/\/$/, "") : "";
+let WS_BASE = "";
 
 const stamp = Date.now().toString(36).slice(-5);
 const U1 = `demo_alice_${stamp}`;
@@ -57,9 +64,16 @@ const send = (c, data) => c.ws.send(JSON.stringify(data));
 const find = (c, type) => c.inbox.filter((m) => m.type === type);
 
 (async () => {
+  /* 先解析目标地址：自动探测本机在跑的服务及其协议（http/https），
+     避免写死端口导致对着别的服务演示（历史上写死过 3050）。 */
+  const target = await resolveTarget();
+  BASE = target.base;
+  WS_BASE = BASE.replace(/^http/, "ws");
+
   line("\n╔══════════════════════════════════════════════════════╗");
   line("║   栖息地 · 双客户端真实互通演示                      ║");
   line("╚══════════════════════════════════════════════════════╝");
+  line(`   目标：${target.base}  (${target.source})`);
   const server = BASE;
 
   step(1, "两个用户注册并登录");

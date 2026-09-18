@@ -1,7 +1,9 @@
 const http = require("http");
+const https = require("https");
 const path = require("path");
 const crypto = require("crypto");
 const fs = require("fs");
+const zlib = require("zlib");
 const express = require("express");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
@@ -64,6 +66,14 @@ app.use(
       },
     },
     crossOriginEmbedderPolicy: false,
+    /* Origin-Agent-Cluster 会请求「按源隔离代理集群」。
+       本应用用不到它（没有 SharedArrayBuffer / 高频计时器需求），
+       而它会在两种情况下刷出控制台警告：
+       1) 走 http://<IP> 时该源不是可信源，请求直接被忽略；
+       2) 之前已经用 http 访问过同一源，浏览器已把它放进 site-keyed 集群，
+          此后即使换成 https 也会提示「无法再改为 origin-keyed」，直到缓存过期。
+       关掉它可以让控制台干净，且不损失任何本应用需要的能力。 */
+    originAgentCluster: false,
     hsts: CONFIG.IS_PROD ? { maxAge: 15552000, includeSubDomains: true } : false,
     referrerPolicy: { policy: "no-referrer" },
   })
@@ -83,6 +93,153 @@ app.use((req, res, next) => {
   next();
 });
 
+/* ========== gzip 压缩 ==========
+ *
+ * 为什么必须做：前端是四个未打包的大文件（app.js 132KB / styles.css 72KB /
+ * index.html 38KB / relay-client.js 12KB，合计约 254KB 纯文本）。
+ * 不压缩时，手机在移动网络下每次「刷新页面」都要重新拉完这 254KB ——
+ * 电脑端走局域网 / 宽带感觉不到，手机上就是好几秒白屏。
+ * 文本类资源的压缩比通常在 3~4 倍（实测这四份 254KB → 69KB），
+ * 属于投入最小、收益最大的一项优化。
+ *
+ * 为什么自己写而不是装 compression 中间件：
+ *   这里只需要「文本资源过一遍 gzip」这一件事，
+ *   zlib 是 Node 内置模块，不引入新依赖就不会有供应链与版本升级负担。
+ *
+ * 为什么只压缩文本类型：
+ *   图片 / 视频本身已是压缩格式，再过 gzip 既浪费时间又几乎不减小体积
+ *   （偶尔还会变大），白白吃掉 CPU。
+ *
+ * ⚠️ 为什么改写 res.write / res.end 而不是 res.send：
+ *   express.static 用的是 send 模块的**流式**输出（stream.pipe(res)），
+ *   根本不经过 res.send —— 早先 override res.send 的版本实测
+ *   Content-Length 仍是未压缩的 134074，压缩一次都没生效过，
+ *   而且因为「没报错」极难被发现。
+ *
+ * ⚠️ 为什么是「先攒后压」而不是边收边压（流式 zlib）：
+ *   流式版本踩过一个真实的死锁：res.write 若把 zlib 的背压
+ *   （zip.write() 的返回值）当作 res.write 的返回值交给 pipe，
+ *   pipe 会在 64KB 处暂停并等 res 的 drain；而真正的 socket 从未背压过，
+ *   永远不会 emit drain —— 于是响应**永远不结束**。
+ *   实测表现为 status=200、收到 65546 字节后挂起到超时。
+ *   既然这里要压的全是几百 KB 以内的静态文本，
+ *   就攒齐了一次性压，既没有背压问题，逻辑也短得多。
+ */
+const COMPRESSIBLE = /^(?:text\/|application\/(?:javascript|json|manifest\+json|xml)|image\/svg\+xml)/i;
+const COMPRESS_MIN_BYTES = 1024;        // 太小的响应压缩收益不抵头部开销
+const COMPRESS_MAX_BUFFER = 4 * 1024 * 1024; // 攒够了 4MB 就放弃压缩，避免为超大响应吃内存
+
+app.use((req, res, next) => {
+  const accept = String(req.headers["accept-encoding"] || "");
+  /* 只认 gzip：deflate 收益相近但兼容性略差，br 需要额外判断，
+     而这里的瓶颈是「254KB 纯文本」，gzip 已经能拿到绝大部分收益。 */
+  if (!/\bgzip\b/.test(accept)) return next();
+  /* HEAD 无 body，压缩毫无意义，还会把 Content-Length 弄坏 */
+  if (req.method === "HEAD") return next();
+
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+
+  const chunks = [];
+  let buffered = 0;
+  let decided = false;
+  let compressing = false;
+
+  /**
+   * 在**第一次**被拦截到的输出时定夺是否压缩。
+   *
+   * ⚠️ 为什么不能放在 writeHead 钩子里（这是踩过的坑）：
+   *   writeHead 只在真正往 socket 写第一字节时才由 Node 隐式触发，
+   *   而那时我们早就已经「要么压缩、要么放行」地处理完了第一个 chunk ——
+   *   判断永远晚一步，结果是第一个 chunk 被原样写出、
+   *   头部被刷出去，之后才想起来要压缩，于是
+   *   `setHeader` 抛 ERR_HTTP_HEADERS_SENT。
+   *
+   *   正确的时机是「第一个 chunk 到达、但还没写过任何字节」这一刻：
+   *   此时 res.getHeader 已经能读到 Content-Type（express.static 早就设好了），
+   *   而头部尚未序列化，setHeader / removeHeader 都还来得及。
+   */
+  function decide() {
+    if (decided) return compressing;
+    decided = true;
+    if (res.getHeader("Content-Encoding")) return false;   // 别人已经压过了
+    if (res.statusCode === 304) return false;              // 304 无 body
+    const type = String(res.getHeader("Content-Type") || "");
+    const declared = res.getHeader("Content-Length");
+    /* 没有 Content-Length（分块传输）时按「值得压」处理；有则先看体积 */
+    const bigEnough = declared === undefined || Number(declared) >= COMPRESS_MIN_BYTES;
+    if (!COMPRESSIBLE.test(type) || !bigEnough) return false;
+
+    compressing = true;
+    res.setHeader("Content-Encoding", "gzip");
+    /* Vary 必须带上：同一个 URL 对支持 / 不支持 gzip 的客户端
+       返回的是不同字节，缺了它 CDN 或代理可能把 gzip 版本
+       发给不支持压缩的客户端，表现为页面乱码。 */
+    res.setHeader("Vary", "Accept-Encoding");
+    /* 压缩后的长度与声明值不符，必须撤掉，否则客户端会按旧长度截断响应 */
+    res.removeHeader("Content-Length");
+    return true;
+  }
+
+  res.write = function patchedWrite(chunk, ...rest) {
+    if (!decide()) return origWrite(chunk, ...rest);
+    if (chunk != null) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, rest[0] || "utf8");
+      chunks.push(buf);
+      buffered += buf.length;
+      /* 攒太多就放弃压缩：把已攒的直接吐出去，并撤掉还没发出的压缩头。
+         宁可多花流量，也不能为了省带宽把内存吃穿。 */
+      if (buffered > COMPRESS_MAX_BUFFER) {
+        compressing = false;
+        res.removeHeader("Content-Encoding");
+        chunks.forEach((c) => origWrite(c));
+        chunks.length = 0;
+      }
+    }
+    return true;   // 始终「可继续写」，避免 pipe 因背压停在半路
+  };
+
+  res.end = function patchedEnd(chunk, ...rest) {
+    if (!decide()) return origEnd(chunk, ...rest);
+    if (chunk != null) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, rest[0] || "utf8");
+      chunks.push(buf);
+    }
+    const body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    chunks.length = 0;
+
+    /* 攒齐了才知道真实体积 —— 上面 decide() 只能看到 Content-Length，
+       而分块传输（无 Content-Length）的响应在那一刻还不知道会多大。
+       这里补一道：太小的就放弃压缩，省得白搭 CPU 还可能越压越大。
+       此时仍未写过任何字节，撤掉头部还来得及。 */
+    if (body.length < COMPRESS_MIN_BYTES) {
+      res.removeHeader("Content-Encoding");
+      res.setHeader("Content-Length", body.length);
+      origWrite(body);
+      return origEnd();
+    }
+
+    zlib.gzip(body, (error, zipped) => {
+      /* 到这里为止一个字节都还没真正发出去（走压缩分支时 res.write 只攒不写），
+         所以下面仍然可以安全地改头部。 */
+      if (error) {
+        /* 压缩失败必须回退到未压缩原文 ——
+           宁可多花流量，也不能让用户看到打不开的页面。 */
+        res.removeHeader("Content-Encoding");
+        res.setHeader("Content-Length", body.length);
+        origWrite(body);
+        return origEnd();
+      }
+      res.setHeader("Content-Length", zipped.length);
+      origWrite(zipped);
+      origEnd();
+    });
+    return true;
+  };
+
+  next();
+});
+
 app.use(express.json({ limit: CONFIG.MAX_JSON_BYTES }));
 
 /* ========== 请求日志（生产只记录错误与慢请求，避免刷爆磁盘） ========== */
@@ -98,14 +255,41 @@ app.use((req, res, next) => {
   next();
 });
 
-/* ========== 静态资源 ========== */
+/* ========== 静态资源 ==========
+ *
+ * 缓存策略分三类，核心矛盾是「刷新要快」与「更新要立刻生效」：
+ *
+ *  · HTML —— 必须 no-cache。它是入口，一旦被强缓存住，
+ *    改完前端用户刷新还是旧页面，排查起来极易误判成「没生效」。
+ *
+ *  · CSS / JS —— 用 ETag 协商缓存（no-cache + ETag）。
+ *    这里**不能**沿用旧写法 maxAge: 0 —— 那会同时下发
+ *    `Cache-Control: public, max-age=0`，浏览器对它的处理是
+ *    「每次都要回源问一遍」。资源没变时虽然能拿 304，
+ *    但每个文件都要花掉一个完整 RTT；手机在移动网络下 RTT 动辄 100~300ms，
+ *    四个资源串起来就是零点几秒到一秒的纯等待 —— 这正是
+ *    「电脑端很快、手机端刷新要好几秒」里除了体积之外的第二大来源。
+ *    改成 no-cache + ETag 后，浏览器每次仍会校验，
+ *    但响应是空 body 的 304，且可被复用连接，代价远小于重下 254KB。
+ *
+ *  · 图片 / 字体等带指纹的二进制 —— 长缓存，这类内容几乎不变。
+ */
 app.use(
   express.static(path.join(__dirname, "public"), {
     etag: true,
-    maxAge: CONFIG.IS_PROD ? "1h" : 0,
+    lastModified: true,
+    /* 交给 setHeaders 逐类型设置，这里不写死全局值 */
     setHeaders: (res, filePath) => {
-      // HTML 不缓存，保证前端更新后立刻生效
-      if (filePath.endsWith(".html")) res.setHeader("Cache-Control", "no-cache");
+      const lower = filePath.toLowerCase();
+      if (lower.endsWith(".html")) {
+        /* 入口文件绝不缓存，保证前端更新后立刻生效 */
+        res.setHeader("Cache-Control", "no-cache, must-revalidate");
+      } else if (/\.(css|js|mjs)$/.test(lower)) {
+        /* 协商缓存：必须回源校验，但校验通过就走 304（空 body） */
+        res.setHeader("Cache-Control", "no-cache");
+      } else {
+        res.setHeader("Cache-Control", "public, max-age=86400");
+      }
     },
   })
 );
@@ -122,11 +306,29 @@ function authMiddleware(req, res, next) {
 }
 
 /* ========== 限流：登录/注册防爆破 ========== */
+/**
+ * 为什么带 skipSuccessfulRequests：
+ *   默认情况下成功的登录也计入配额，于是自动化测试跑几轮、
+ *   或者用户自己反复登录几次之后，本机浏览器会被自己锁 10 分钟，
+ *   报「尝试过于频繁，请稍后再试」——防的是爆破，却把正常用户挡在门外。
+ *   开启后只统计失败次数，爆破防护依然有效（失败 40 次照样锁）。
+ *
+ * 为什么不用「放行本机请求」来救测试：
+ *   测试脚本会故意用错误密码验证 401 分支（每轮 2 次失败登录），
+ *   跑十几轮就把 40 次配额耗光，只能干等 10 分钟。
+ *   但把本机请求整个放行是错的 —— 实测那样之后，
+ *   本机可以无限次试错密码（50 次全返回 401，一次 429 都没有），
+ *   等于开了一条本地爆破通道。防护不能为了测试而削弱。
+ *   正确做法是给测试一个显式的重置入口（见下面的 /api/testing/reset-limits），
+ *   仅开发环境可用，生产环境直接 404。
+ */
+
 const authLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   limit: 40,
   standardHeaders: "draft-7",
   legacyHeaders: false,
+  skipSuccessfulRequests: true,
   message: { error: "尝试过于频繁，请稍后再试" },
 });
 const apiLimiter = rateLimit({
@@ -276,6 +478,19 @@ app.get("/api/health", (_req, res) => {
 /* --- 存活探针（供负载均衡/监控使用，极轻量） --- */
 app.get("/healthz", (_req, res) => res.type("text/plain").send("ok"));
 
+/* --- 测试辅助：重置限流配额（仅开发环境） ---
+ * 测试脚本每轮会故意发 2 次错误密码以验证 401 分支，
+ * 跑十几轮就会耗尽 40 次配额，然后只能干等 10 分钟。
+ * 提供一个显式的重置入口，比「放行本机请求」安全得多 ——
+ * 后者会让本机变成不受限的爆破通道。
+ * 生产环境下这里直接 404，等于不存在。 */
+app.post("/api/testing/reset-limits", (req, res) => {
+  if (CONFIG.IS_PROD) return res.status(404).json({ error: "not found" });
+  authLimiter.resetKey(req.ip);
+  apiLimiter.resetKey(req.ip);
+  res.json({ ok: true, reset: ["authLimiter", "apiLimiter"] });
+});
+
 /* --- 前端路由兜底：非 /api 的未知路径回落到首页 --- */
 app.get(/^\/(?!api\/|healthz).*/, (req, res, next) => {
   if (req.path.includes(".")) return next();
@@ -293,16 +508,61 @@ app.use((err, _req, res, _next) => {
 
 /* ========== 启动 ========== */
 
-const server = http.createServer(app);
+/**
+ * 有证书就走 https，否则退回 http。
+ *
+ * 这不是「可选的优化」，而是**端到端加密能否工作的前提**：
+ * crypto.subtle 只在安全上下文（https / localhost）下存在。
+ * 局域网用 http://<IP> 访问时它是 undefined，
+ * 加密函数一调用就抛 TypeError，消息静默发不出去。
+ * 所以只要不是 localhost 开发，都应该配上证书。
+ */
+let server;
+if (CONFIG.TLS_ENABLED) {
+  let tlsOptions;
+  try {
+    tlsOptions = {
+      cert: fs.readFileSync(CONFIG.TLS_CERT),
+      key: fs.readFileSync(CONFIG.TLS_KEY),
+    };
+  } catch (err) {
+    console.error(
+      `\n[server] 读取 TLS 证书失败：${err.message}\n` +
+      `         TLS_CERT=${CONFIG.TLS_CERT}\n` +
+      `         TLS_KEY =${CONFIG.TLS_KEY}\n` +
+      "         检查路径是否正确；或重新生成：npm run gen:cert\n"
+    );
+    process.exit(1);
+  }
+  /* 自签证书在手机上会先弹一次「不受信任」警告，
+     让用户点「继续访问」即可 —— 这是自签证书的固有代价，
+     浏览器仍会把它视为安全上下文，crypto.subtle 可正常使用。
+     想彻底消除警告需用受信任证书（见 README 的域名与 HTTPS 一节）。 */
+  server = https.createServer(tlsOptions, app);
+} else {
+  server = http.createServer(app);
+}
+
 const { wss, issueTicket: issueWsTicket } = createRelayServer(server);
+
+const SCHEME = CONFIG.TLS_ENABLED ? "https" : "http";
+const WS_SCHEME = CONFIG.TLS_ENABLED ? "wss" : "ws";
 
 server.listen(CONFIG.HTTP_PORT, CONFIG.HOST, () => {
   console.log("═══════════════════════════════════════");
   console.log("  栖息地 · 私密通讯中转服务");
   console.log(`  环境 : ${CONFIG.NODE_ENV}`);
-  console.log(`  监听 : http://${CONFIG.HOST}:${CONFIG.HTTP_PORT}`);
+  console.log(`  监听 : ${SCHEME}://${CONFIG.HOST}:${CONFIG.HTTP_PORT}`);
   console.log(`  WS   : ${CONFIG.PUBLIC_URL || `(按请求 Host 自动推导) ${CONFIG.WS_PATH}`}`);
   console.log(`  数据 : ${CONFIG.DB_PATH}`);
+  if (CONFIG.TLS_ENABLED) {
+    console.log(`  TLS  : 已启用（${path.basename(CONFIG.TLS_CERT)}）`);
+  } else {
+    /* 这条提示很重要：http 下端到端加密会直接失效，
+       但界面看不出异常（好友仍显示在线），只有发消息时才默默失败。 */
+    console.log("  TLS  : 未启用 —— 仅 localhost 可用；");
+    console.log("         局域网访问必须配证书，否则加密不可用（npm run gen:cert）");
+  }
   console.log("═══════════════════════════════════════");
 });
 

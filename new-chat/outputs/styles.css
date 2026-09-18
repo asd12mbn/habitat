@@ -412,6 +412,62 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .message-row:hover .message-delete { opacity: 1; pointer-events: auto; transform: scale(1); }
 .message-delete:hover { background: var(--danger-soft); color: var(--danger); transform: scale(1.12); }
 
+/* ── 消息操作条（引用 / 转发 / 撤回 / 删除） ──
+   默认隐藏，悬停出现。触屏没有 hover，所以在手机上常显（见下方媒体查询）。 */
+.msg-actions { align-items: center; align-self: flex-end; display: flex; flex: 0 0 auto; gap: 2px; margin-bottom: 4px; opacity: 0; pointer-events: none; transform: translateY(2px); transition: opacity .18s ease, transform .18s ease; }
+.message-row:hover .msg-actions, .message-row.is-actions-open .msg-actions { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.msg-action { align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 50%; color: var(--muted); display: inline-flex; height: 26px; justify-content: center; width: 26px; transition: background-color .16s ease, color .16s ease, border-color .16s ease, transform .12s ease; }
+.msg-action .icon { height: 12px; width: 12px; }
+.msg-action:hover { background: var(--hover-bg); border-color: var(--line-strong); color: var(--green); transform: scale(1.1); }
+.msg-action.is-danger:hover { background: var(--danger-soft); border-color: var(--danger-soft); color: var(--danger); }
+.message-row.is-me .msg-actions { flex-direction: row-reverse; }
+
+/* ── 引用块 ── */
+.message-quote { background: var(--soft); border-left: 2px solid var(--green); border-radius: 5px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; margin-bottom: 7px; max-width: 240px; padding: 6px 9px; transition: background-color .16s ease; }
+.message-quote:hover { background: var(--green-soft); }
+.message-quote strong { color: var(--green-dark); font-size: 10px; font-weight: 600; }
+.message-quote span { color: var(--muted); font-size: 11px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-row.is-me .message-quote { border-left-color: #7fb99b; }
+
+/* ── 已撤回的占位气泡 ── */
+.message-bubble.is-recalled-bubble, .message-row.is-recalled .message-bubble { background: transparent; border-style: dashed; box-shadow: none; }
+.is-recalled-text { align-items: center; color: var(--muted); display: flex; font-size: 11px; font-style: italic; gap: 5px; }
+.is-recalled-text .icon { height: 12px; width: 12px; }
+.message-row.is-recalled .message-meta { margin-top: 4px; }
+
+/* ── 引用跳转时的高亮闪烁 ── */
+@keyframes flashTarget { 0%, 100% { background: transparent; } 25%, 75% { background: var(--amber-soft); } }
+.message-row.is-flash .message-bubble { animation: flashTarget 1.2s ease; }
+
+/* ── 图片「保存到本机」按钮 ── */
+.media-save { align-items: center; background: rgba(255,255,255,.9); border-radius: 6px; bottom: 8px; color: var(--green-dark); display: flex; height: 24px; justify-content: center; position: absolute; right: 8px; width: 24px; transition: background-color .16s ease, transform .12s ease; }
+.media-save .icon { height: 13px; width: 13px; }
+.media-save:hover { background: #ffffff; transform: scale(1.1); }
+.dark .media-save { background: rgba(20, 23, 21, .88); color: var(--green-dark); }
+
+/* ── 输入区上方的引用预览条 ── */
+.quote-preview { display: none; }
+.quote-preview.is-visible { align-items: center; background: var(--soft); border-left: 2px solid var(--green); border-radius: 5px; display: flex; gap: 8px; justify-content: space-between; margin-bottom: 8px; padding: 6px 9px; }
+.quote-preview-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.quote-preview-body strong { color: var(--green-dark); font-size: 10px; font-weight: 600; }
+.quote-preview-body span { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-preview-close { align-items: center; background: transparent; border-radius: 50%; color: var(--muted); display: flex; flex: 0 0 auto; height: 20px; justify-content: center; width: 20px; }
+.quote-preview-close .icon { height: 12px; width: 12px; }
+.quote-preview-close:hover { background: var(--line); color: var(--ink); }
+
+/* ── 转发面板 ── */
+.forward-modal { background: var(--panel); border-radius: 14px; box-shadow: 0 25px 80px rgba(0, 0, 0, .4); display: flex; flex-direction: column; max-height: calc(100vh - 60px); max-width: min(420px, calc(100vw - 40px)); overflow: hidden; width: 100%; }
+.forward-preview { border-bottom: 1px solid var(--line); padding: 12px 18px; }
+.forward-quote { background: var(--soft); border-left: 2px solid var(--green); border-radius: 5px; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; }
+.forward-quote strong { color: var(--green-dark); font-size: 10px; }
+.forward-quote span { color: var(--muted); font-size: 12px; line-height: 1.55; word-break: break-word; }
+.forward-list { display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow: auto; padding: 8px; }
+.forward-item { align-items: center; background: transparent; border-radius: 9px; display: flex; gap: 10px; padding: 9px 10px; text-align: left; width: 100%; transition: background-color .16s ease; }
+.forward-item:hover { background: var(--hover-bg); }
+.forward-item-name { color: var(--ink); flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forward-item-status { color: var(--muted); font-size: 10px; }
+.forward-empty { color: var(--muted); font-size: 12px; padding: 24px; text-align: center; }
+
 .composer { transition: border-color .2s ease, box-shadow .2s ease; }
 .composer:hover:not(:focus-within) { border-color: #c2d8cb; }
 
@@ -526,6 +582,56 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .profile-tab:hover { background: var(--soft); color: var(--ink); }
 .profile-tab.is-active { box-shadow: inset 0 -2px 0 var(--green); color: var(--green-dark); font-weight: 700; }
 .ptab[hidden] { display: none; }
+
+/* 手机上个人主页 / 设置 / 隐私 / 关于 / 安全弹窗统一改为全屏页。
+   这些弹窗在桌面端是居中卡片（max-width 400~470px），但底部导航的
+   「我」「设置」在手机上直接打开它们，若沿用桌面尺寸：
+     · 左右各留 20px 内边距后内容区只剩 ~350px
+     · 内部按钮 / 开关的触控高度普遍低于 44px 的可点下限
+   表现为「点了没反应」或「点不中」。这里统一铺满视口并放大触控目标。
+   顶部留安全区，避免刘海屏盖住关闭按钮。 */
+@media (max-width: 720px) {
+  #profile-backdrop,
+  #privacy-backdrop,
+  #about-backdrop,
+  #modal-backdrop { align-items: stretch; justify-content: stretch; padding: 0; }
+  .profile-modal,
+  .privacy-modal,
+  .about-modal,
+  .security-modal {
+    border-radius: 0;
+    max-height: none;
+    max-width: none;
+    padding: calc(18px + env(safe-area-inset-top)) 18px calc(24px + env(safe-area-inset-bottom));
+    width: 100%;
+  }
+  /* 弹窗内的行式开关/按钮统一抬高到 44px 可点高度 */
+  .profile-modal .ops-row,
+  .privacy-modal .ops-row,
+  .security-modal .ops-row,
+  .about-modal .ops-row { min-height: 52px; }
+  .modal-close { height: 44px; width: 44px; }
+  /* 输入框 ≥16px，避免 iOS 聚焦时页面自动放大 */
+  .profile-modal .field input { font-size: 16px; }
+}
+
+/* 手机上个人主页 / 设置弹窗改为全屏页。
+   底部导航的「我」「设置」打开的就是这个弹窗，若沿用桌面端的居中卡片
+   （max-width 470px + 上下 20px 内边距），在 390px 宽的手机上左右只剩很窄的
+   内容区，且四个 tab 挤成一行、字号 12px，触控热区远低于 44px 的可点下限。
+   这里直接铺满视口，tab 改成横向可滑动、字号加大。
+   注意顶部留出安全区，否则刘海屏会把关闭按钮盖住。 */
+@media (max-width: 720px) {
+  .profile-head { gap: 12px; padding-right: 44px; } /* 给右上角关闭按钮让位 */
+  .profile-tabs {
+    gap: 2px;
+    margin: 16px 0 14px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .profile-tabs::-webkit-scrollbar { display: none; }
+  .profile-tab { flex: 0 0 auto; font-size: 14px; min-height: 44px; padding: 10px 16px; }
+}
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
 .field > span { color: var(--muted); font-size: 11px; font-weight: 600; }
 .field input { background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; color: var(--ink); font: inherit; outline: none; padding: 9px 11px; transition: border-color .2s ease, box-shadow .2s ease; width: 100%; }
@@ -863,6 +969,26 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
   .friend-item { padding: 14px 10px; }
   .auth-field input { font-size: 16px; }
   .composer textarea { min-height: 44px; }
+
+  /* 触屏没有 hover，操作条必须常显 —— 否则引用 / 撤回在手机上根本点不到。
+     同时把按钮放大到能可靠点中的尺寸（Apple HIG 建议 ≥44px 触达区，
+     视觉可以小，但热区要靠 padding 补足）。 */
+  .msg-actions { gap: 6px; opacity: 1; pointer-events: auto; transform: none; }
+  .msg-action { height: 34px; width: 34px; }
+  .msg-action .icon { height: 15px; width: 15px; }
+  /* 常显会让每条消息都挂着四个圆钮，密度太高；改成小一号、低对比度，
+     点按下时才提亮，靠「触达即出」而不是「一直抢眼」。 */
+  .msg-action { background: var(--soft); border-color: transparent; color: var(--muted); }
+  .msg-action:active { background: var(--green-soft); color: var(--green); }
+  .media-save { height: 34px; width: 34px; }
+  .media-save .icon { height: 16px; width: 16px; }
+
+  /* 操作条常显后，一行里同时挤着「头像 + 气泡 + 4 个按钮」会被压得很窄。
+     窄屏上把操作条换到气泡下方单独一行，给消息内容留出完整宽度。 */
+  .message-row { flex-wrap: wrap; }
+  .msg-actions { flex-basis: 100%; justify-content: flex-end; margin: 2px 0 0; }
+  .message-row:not(.is-me) .msg-actions { justify-content: flex-start; }
+  .message-row.is-me .msg-actions { flex-direction: row; }
 }
 
 /* 认证页加载动画 */

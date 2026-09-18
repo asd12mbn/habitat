@@ -29,7 +29,9 @@ module.exports = {
       env: {
         NODE_ENV: "production",
         HOST: "0.0.0.0",
-        PORT: 3000,
+        /* 与 .env 保持一致（本项目统一 3101）。
+           nginx 反代到这里，对外仍是 80/443，改动只需同步 nginx.conf。 */
+        PORT: 3101,
         /* 位于 nginx 之后 → 1 层反向代理，便于限流识别真实 IP */
         TRUST_PROXY: 1,
       },

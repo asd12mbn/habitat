@@ -1,0 +1,258 @@
+/**
+ * 测试基础设施自检。
+ *
+ * 这个脚本防的不是业务 bug，而是「测试脚本自己坏了」这一类问题——
+ * 它们比真 bug 更隐蔽，因为症状表现为「功能失败」，
+ * 于是很容易对着一个假故障排查半天。
+ *
+ * 已踩过的坑（每条对应下面一组断言）：
+ *   1. 各脚本写死不同端口（3000 / 3090 / 3010），服务端实际在 3101。
+ *      结果脚本连到 3000 上无关的 Web 站点做 JSON 断言，报一堆假失败。
+ *   2. 测试账号自清理用 hostname 判断「是否本机」，
+ *      但我们是通过局域网 IP 连的本机服务，被误判成远端而跳过清理，
+ *      每跑一次就攒两个脏账号，用户在好友列表里看到一堆「测试甲/测试乙」。
+ *   3. 登录限流把成功登录也计入配额，自动化测试跑几轮后
+ *      本机浏览器被自己锁 10 分钟，报「尝试过于频繁」。
+ *
+ * 用法：node verify-test-infra.js
+ */
+const fs = require("fs");
+const path = require("path");
+const { resolveTarget, listeningPorts } = require("./lib-resolve-target");
+
+let pass = 0, fail = 0;
+const check = (n, ok, d) => {
+  if (ok) { console.log(`   \x1b[32m✓\x1b[0m ${n}${d ? "  " + d : ""}`); pass++; }
+  else { console.log(`   \x1b[31m✗\x1b[0m ${n}${d ? "  " + d : ""}`); fail++; }
+};
+
+const read = (f) => fs.readFileSync(path.join(__dirname, f), "utf8");
+
+/**
+ * 去掉注释，但**不能碰字符串字面量里的内容**。
+ *
+ * 踩过的坑（很隐蔽）：早先的实现用两条正则分别剥离块注释与行注释，
+ * 其中「行注释」那条会把**字符串里的双斜杠**当成注释起点 ——
+ * 而 `http://` 拼接主机名的地址里正好含双斜杠，
+ * 于是整行从 `http:` 之后被全部删掉，端口号自然也就"看不见"了。
+ *
+ * 后果：下面「脚本未写死端口」的断言**永远通过**，
+ * 哪怕真的写死了端口。这就是「自检脚本给出虚假安全感」的第二次复发
+ * （第一次是手工维护文件清单漏扫三个文件）。
+ * 现在按字符状态机走：进字符串就原样保留，只在代码区剥离注释。
+ */
+function stripComments(src) {
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  let state = "code"; // code | line | block | single | double | template
+  while (i < n) {
+    const c = src[i];
+    const next = src[i + 1];
+    if (state === "code") {
+      if (c === "/" && next === "/") { state = "line"; i += 2; continue; }
+      if (c === "/" && next === "*") { state = "block"; i += 2; continue; }
+      if (c === "'") { state = "single"; out += c; i++; continue; }
+      if (c === '"') { state = "double"; out += c; i++; continue; }
+      if (c === "`") { state = "template"; out += c; i++; continue; }
+      out += c; i++; continue;
+    }
+    if (state === "line") {
+      if (c === "\n") { state = "code"; out += c; }
+      i++; continue;
+    }
+    if (state === "block") {
+      if (c === "*" && next === "/") { state = "code"; i += 2; continue; }
+      /* 块注释里的换行要保留，否则行号会错位 */
+      if (c === "\n") out += c;
+      i++; continue;
+    }
+    /* 字符串内部：原样保留，处理转义 */
+    if (c === "\\") { out += c + (next ?? ""); i += 2; continue; }
+    if ((state === "single" && c === "'") ||
+        (state === "double" && c === '"') ||
+        (state === "template" && c === "`")) {
+      state = "code";
+    }
+    out += c; i++;
+  }
+  return out;
+}
+
+/*
+ * 自动发现所有「会连服务端」的脚本，而不是手工维护一份列表。
+ *
+ * 教训：第一版这里硬编码了 6 个文件名，结果漏掉 prep-accounts.js(3060)、
+ * verify-frontend.js(3010)、ecosystem.config.js(3000) 三处写死端口——
+ * 自检脚本本身给了虚假的安全感，比没有自检更危险。
+ */
+function discoverScripts() {
+  return fs.readdirSync(__dirname)
+    .filter((f) => /\.(js|bat)$/.test(f))
+    .filter((f) => !/^(lib-|verify-test-infra)/.test(f)) // 解析器自身豁免
+    .filter((f) => !/^ecosystem\.config\.js$/.test(f))   // 单独检查，见下
+    .sort();
+}
+
+const SCRIPTS = discoverScripts();
+
+(async () => {
+  console.log(`\n═══ 测试基础设施自检 ═══\n`);
+
+  /* ── 1. 不再有写死的端口 ── */
+  console.log("1. 端口写死问题（历史坑 #1）");
+  const EXPECTED_PORT = process.env.PORT || "3101";
+  for (const f of SCRIPTS) {
+    /* 豁免要在**剥离注释之前**判断：标记写在行尾，
+       而该行本身含 URL（里面有双斜杠），stripComments 会把标记一起吃掉。
+       顺序反了就会「标了也没用」，还查不出原因。 */
+    const raw = read(f);
+    const keptLines = raw.split("\n").filter((l) => !/port-check:\s*fixture/.test(l));
+    const src = stripComments(keptLines.join("\n"));
+
+    /* 找出所有出现的端口号。bat 脚本里的端口用于 echo 提示文案，
+       需要与实际一致而不是禁止出现，所以单独归类。
+
+       关键：`:` 后面跟数字并不一定是端口 —— `rsa:2048`（openssl 密钥长度）、
+       `RSA:4096` 这类都会误报。误报会让检查失去可信度，
+       一旦习惯了「这条总是红的」，真出问题时也会被忽略。
+       所以这里要求冒号前的词看起来像主机名/IP（含点、localhost、方括号），
+       而不是任意标识符。
+
+       夹具豁免：jsdom 需要把页面放到某个 URL 才能复刻场景，
+       这类行标注 `port-check: fixture` 即跳过 ——
+       主动标注比放宽规则好，因为放宽之后真写死端口也就查不出来了。 */
+    const hostLike = /(?:localhost|127\.0\.0\.1|\[::1\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+):(\d{2,5})\b/gi;
+    const barePort = /(?<![\w.:]):(\d{2,5})\b/g; // 形如 ":3101" 且前面不是字母数字
+    const hits = [
+      ...[...src.matchAll(hostLike)].map((m) => m[1]),
+      ...[...src.matchAll(barePort)].map((m) => m[1]),
+    ].filter((p) => Number(p) >= 1024 && Number(p) <= 65535);
+    const unique = [...new Set(hits)];
+    const wrong = unique.filter((p) => p !== EXPECTED_PORT);
+    if (f.endsWith(".bat")) {
+      /* .bat 只允许出现「正确的端口」，不允许出现其他端口号 */
+      check(`${f} 端口文案与实际一致`, wrong.length === 0,
+        wrong.length ? `出现 ${wrong.join(", ")}，应为 ${EXPECTED_PORT}` : `:${EXPECTED_PORT}`);
+    } else {
+      check(`${f} 未写死端口`, unique.length === 0,
+        unique.length ? `发现 ${unique.join(", ")}` : "");
+    }
+  }
+
+  /* ── 1b. 额外确认发现的脚本数量合理 ── */
+  check("自动发现的脚本数 ≥ 6（确认没漏扫）", SCRIPTS.length >= 6,
+    `发现 ${SCRIPTS.length} 个：${SCRIPTS.join(", ")}`);
+
+  /* ── 2. 统一走 lib-resolve-target ── */
+  console.log("\n2. 目标地址统一解析");
+  const relaySrc = stripComments(read("test-relay.js"));
+  const lanSrc = stripComments(read("verify-lan.js"));
+  check("test-relay.js 使用共享解析模块", /require\(["']\.\/lib-resolve-target["']\)/.test(relaySrc), "");
+  check("verify-lan.js 使用共享解析模块", /require\(["']\.\/lib-resolve-target["']\)/.test(lanSrc), "");
+  check("lib-resolve-target.js 存在", fs.existsSync(path.join(__dirname, "lib-resolve-target.js")), "");
+
+  /* ── 3. 探测逻辑真的能识别本项目服务 ── */
+  console.log("\n3. 地址自动探测");
+  const target = await resolveTarget();
+  check("解析出目标地址", !!target.base, target.base);
+  check("目标端口在本机监听中",
+    listeningPorts().includes(Number(target.port)),
+    `port=${target.port}`);
+  check("目标不是 3000（避开无关站点）", target.port !== "3000",
+    `实际 ${target.port}`);
+  const health = await fetch(`${target.base}/healthz`).then((r) => r.text()).catch(() => "");
+  check("/healthz 探针返回 ok（确认是本项目服务）", health.trim() === "ok", `"${health.trim()}"`);
+  check("HOST 默认落在局域网地址（非回环）",
+    !/^(localhost|127\.0\.0\.1)$/.test(target.host),
+    target.host);
+
+  /* ── 4. 清理逻辑不依赖 hostname（历史坑 #2） ── */
+  console.log("\n4. 测试账号自清理（历史坑 #2）");
+  const cleanupBody = relaySrc.slice(relaySrc.indexOf("function cleanupTestUsers"));
+  check("清理逻辑不再用 BASE 的 hostname 判断本地",
+    !/isLocal\s*=\s*\/\^https\?/.test(cleanupBody), "");
+  check("清理逻辑改为检查数据库文件是否存在",
+    /existsSync\(CONFIG\.DB_PATH\)/.test(cleanupBody), "");
+  check("测试结束会调用清理", /cleanupTestUsers\(userA, userB\)/.test(relaySrc), "");
+
+  /* ── 5. 限流不误伤正常登录（历史坑 #3） ── */
+  console.log("\n5. 登录限流不误伤（历史坑 #3）");
+  const serverSrc = stripComments(read("server.js"));
+  const authLimiterBlock = serverSrc.slice(
+    serverSrc.indexOf("const authLimiter"),
+    serverSrc.indexOf("const apiLimiter")
+  );
+  check("authLimiter 开启 skipSuccessfulRequests",
+    /skipSuccessfulRequests:\s*true/.test(authLimiterBlock), "");
+  check("authLimiter 仍保留失败次数上限（防爆破未被削弱）",
+    /limit:\s*\d+/.test(authLimiterBlock) && /windowMs:/.test(authLimiterBlock), "");
+  /* 曾经的错误修法：为了救测试而放行本机请求。
+     实测那样会让本机无限次试错密码（50 次全 401，一次 429 都没有），
+     等于开了一条本地爆破通道。必须确保没有回退到这个做法。 */
+  check("没有为测试放行本机请求（那等于关掉防护）",
+    !/skip:\s*\(req\)\s*=>.*isSelf/.test(authLimiterBlock) &&
+    !/skip:\s*\(req\)\s*=>.*localhost/i.test(authLimiterBlock), "");
+
+  /* ── 5b. 限流重置端点必须是开发环境专属 ── */
+  console.log("\n5b. 限流重置端点的安全边界");
+  const resetIdx = serverSrc.indexOf('app.post("/api/testing/reset-limits"');
+  check("重置端点存在", resetIdx > -1, "");
+  if (resetIdx > -1) {
+    const block = serverSrc.slice(resetIdx, resetIdx + 300);
+    check("重置端点在生产环境返回 404",
+      /CONFIG\.IS_PROD/.test(block) && /404/.test(block), "");
+    check("重置端点会同时重置 auth 与 api 两个限流器",
+      /authLimiter\.resetKey/.test(block) && /apiLimiter\.resetKey/.test(block), "");
+  }
+  check("测试脚本开跑前会重置配额",
+    /api\/testing\/reset-limits/.test(stripComments(read("test-relay.js"))), "");
+
+  /* ── 6. 端口口径统一 ── */
+  console.log("\n6. 端口口径一致性（历史坑 #1 的根因）");
+  const envSrc = read(".env");
+  const envPort = (envSrc.match(/^\s*PORT\s*=\s*(\d+)/m) || [])[1];
+  check(".env 里 PORT 有明确值", !!envPort, `PORT=${envPort}`);
+  check(`.env 的 PORT(${envPort}) 与服务实际监听一致`,
+    envPort === target.port, `实际 ${target.port}`);
+  const startBat = read("start.bat");
+  check("start.bat 文案不再宣传 3000 端口",
+    !/http:\/\/localhost:3000/.test(startBat), "");
+  check("start.bat 文案端口与实际一致",
+    startBat.includes(`:${target.port}`), `:${target.port}`);
+
+  /* pm2 与防火墙脚本也要对齐，它们同样容易成为「唯一写错的一处」 */
+  const eco = stripComments(read("ecosystem.config.js"));
+  const ecoPort = (eco.match(/PORT:\s*(\d+)/) || [])[1];
+  check("ecosystem.config.js 的 PORT 与实际一致",
+    ecoPort === target.port, `pm2=${ecoPort} 实际=${target.port}`);
+
+  const firewallSrc = read("check-firewall.js");
+  check("check-firewall.js 默认端口与实际一致",
+    new RegExp(`\\|\\|\\s*${target.port}\\b`).test(firewallSrc),
+    `期望兜底 ${target.port}`);
+
+  /* ── 7. 数据库保持干净 ── */
+  console.log("\n7. 数据库无测试残留");
+  try {
+    const Database = require("better-sqlite3");
+    const CONFIG = require("./src/config");
+    const db = new Database(CONFIG.DB_PATH, { readonly: true });
+    const names = db.prepare("SELECT username FROM users").all().map((u) => u.username);
+    db.close();
+    const dirty = names.filter((n) =>
+      /^t_[ab]_/.test(n) || /^calltest_/.test(n) || /^limit_probe/.test(n) ||
+      /^wsdbg_/.test(n) || /^probe_/.test(n) || /^smoke_/.test(n)
+    );
+    check("当前库里没有测试账号", dirty.length === 0,
+      dirty.length ? `残留: ${dirty.join(", ")}` : `共 ${names.length} 个账号`);
+  } catch (e) {
+    check("读取数据库", false, e.message);
+  }
+
+  console.log(`\n═══ 自检完成：通过 ${pass} 项，失败 ${fail} 项 ═══\n`);
+  process.exit(fail === 0 ? 0 : 1);
+})().catch((e) => {
+  console.error("自检异常:", e.message);
+  process.exit(1);
+});
