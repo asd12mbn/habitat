@@ -148,6 +148,9 @@ function extractFunction(source, name) {
     ["data-jump-to", "jumpTo", "引用跳转"],
     ["data-forward-to", "forwardTo", "转发目标"],
     ["data-cancel-reply", "cancelReply", "取消引用"],
+    /* 这个按钮在 HTML 里一直存在，但委托里漏了分支 —— 点关闭毫无反应，
+       只能靠点遮罩或 Esc；手机上遮罩几乎点不到，等于关不掉。 */
+    ["data-action=\"close-preview\"", 'action === "close-preview"', "关闭预览"],
   ];
   for (const [attr, key, label] of pairs) {
     const rendered = appSource.includes(attr) || html.includes(attr);
@@ -155,6 +158,10 @@ function extractFunction(source, name) {
     check(`${label}：${attr} ↔ dataset.${key}`, rendered && handled,
       rendered ? (handled ? "" : "模板有、处理器缺") : "模板未渲染");
   }
+
+  /* 「有分支」不等于「分支真的会关闭」—— 再验一次它确实调用了 closePreview */
+  check("关闭预览分支确实调用了 closePreview()",
+    /action === "close-preview"\s*\)\s*closePreview\(\)/.test(appSource), "");
 
   console.log("\n3. 关键函数已定义");
   for (const fn of ["startReply", "clearReply", "renderQuotePreview", "saveMediaToDevice", "openForwardPicker", "forwardTo", "closeForwardPicker"]) {

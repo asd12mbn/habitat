@@ -277,7 +277,6 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .message-file span { color: var(--muted); display: block; font-size: 10px; margin-top: 3px; }
 .message-media { border-radius: 9px; display: block; max-height: 220px; max-width: 280px; object-fit: cover; }
 .message-media-wrap { position: relative; }
-.media-lock { align-items: center; background: rgba(255,255,255,.88); border-radius: 5px; bottom: 8px; color: var(--green-dark); display: flex; font-size: 10px; gap: 4px; left: 8px; padding: 4px 6px; position: absolute; }
 .typing-indicator { align-items: center; color: var(--muted); display: none; font-size: 10px; gap: 7px; margin: 20px 0 0 33px; }
 .typing-indicator.is-visible { display: flex; }
 .typing-indicator i { animation: blink 1.3s infinite; background: #97aa9e; border-radius: 50%; height: 3px; width: 3px; }

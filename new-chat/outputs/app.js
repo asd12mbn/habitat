@@ -926,7 +926,7 @@ function renderMessages() {
       const attrs = canPreview
         ? `data-preview data-preview-file-id="${escapeHtml(message.file.id || "")}" data-preview-name="${escapeHtml(message.file.name)}" data-preview-kind="${kind}"${message.file.id ? "" : " data-preview-no-file"}`
         : (message.file.id ? `data-file-id="${escapeHtml(message.file.id)}"` : "");
-      body = `${quoteMarkup}<div class="message-file${attrs ? " clickable" : ""}" ${attrs}${attrs ? ` title="${canPreview ? "点击打开预览" : "点击下载到本机"}"` : ""}><span class="file-icon"><span class="icon icon-${fileIcon(kind)}"></span></span><div><strong>${highlightText(message.file.name, needle)}</strong><span>${escapeHtml(message.file.size)} · <span class="icon icon-lock"></span> 已加密</span></div></div>`;
+      body = `${quoteMarkup}<div class="message-file${attrs ? " clickable" : ""}" ${attrs}${attrs ? ` title="${canPreview ? "点击打开预览" : "点击下载到本机"}"` : ""}><span class="file-icon"><span class="icon icon-${fileIcon(kind)}"></span></span><div><strong>${highlightText(message.file.name, needle)}</strong><span>${escapeHtml(message.file.size)}</span></div></div>`;
     } else if (message.media) {
       const mediaMarkup = message.media.type === "video"
         ? `<video class="message-media" src="${escapeHtml(message.media.src || "")}" controls preload="metadata"></video>`
@@ -936,7 +936,7 @@ function renderMessages() {
       const saveBtn = message.media.type === "image"
         ? `<button class="media-save" data-save-media="${index}" title="保存到本机" aria-label="保存图片到本机"><span class="icon icon-download"></span></button>`
         : "";
-      body = `${quoteMarkup}<div class="message-media-wrap${message.media.type === "image" ? " clickable" : ""}"${message.media.type === "image" ? ` data-preview data-preview-file-id="${escapeHtml(message.media.fileId || "")}" data-preview-src="${escapeHtml(message.media.src || "")}" data-preview-name="图片消息" data-preview-kind="image" title="点击查看大图"` : ""}>${mediaMarkup}${saveBtn}<span class="media-lock"><span class="icon icon-lock"></span>本机加密</span></div>`;
+      body = `${quoteMarkup}<div class="message-media-wrap${message.media.type === "image" ? " clickable" : ""}"${message.media.type === "image" ? ` data-preview data-preview-file-id="${escapeHtml(message.media.fileId || "")}" data-preview-src="${escapeHtml(message.media.src || "")}" data-preview-name="图片消息" data-preview-kind="image" title="点击查看大图"` : ""}>${mediaMarkup}${saveBtn}</div>`;
     } else {
       body = `${quoteMarkup}<div class="message-text">${highlightText(message.text, needle)}</div>`;
     }
@@ -952,7 +952,7 @@ function renderMessages() {
       </div>`;
     return `<div class="message-row ${isMe ? "is-me" : ""}" data-msg-id="${msgId}">
       ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
-      <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status">${escapeHtml(message.status || "已加密")} <span class="icon icon-check-double"></span></span>` : ""}</div></div>
+      <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status">${escapeHtml(message.status || "已发送")} <span class="icon icon-check-double"></span></span>` : ""}</div></div>
       ${actions}
     </div>`;
   }).join("");
@@ -999,7 +999,7 @@ function renderInfo() {
     const canPreview = ["image", "audio", "video"].includes(file.type) && file.id;
     const attrs = `${file.id ? `data-file-id="${escapeHtml(file.id)}"` : "disabled"}${canPreview ? ` data-preview data-preview-file-id="${escapeHtml(file.id)}" data-preview-name="${escapeHtml(file.name)}" data-preview-kind="${file.type}"` : ""}`;
     return `
-    <button class="shared-file" ${attrs} title="${file.id ? (canPreview ? "点击打开预览" : "下载到本机") : "示例文件不可下载"}"><span class="file-icon"><span class="icon icon-${fileIcon(file.type)}"></span></span><span><strong>${escapeHtml(file.name)}</strong><span>${escapeHtml(file.size)} · ${file.id ? "已加密保存" : "示例文件"}</span></span><span class="icon icon-arrow-up-right"></span></button>
+    <button class="shared-file" ${attrs} title="${file.id ? (canPreview ? "点击打开预览" : "下载到本机") : "示例文件不可下载"}"><span class="file-icon"><span class="icon icon-${fileIcon(file.type)}"></span></span><span><strong>${escapeHtml(file.name)}</strong><span>${escapeHtml(file.size)}${file.id ? "" : " · 示例文件"}</span></span><span class="icon icon-arrow-up-right"></span></button>
   `; }).join("") : `<span class="empty-media">暂无共享文件，拖入文件即可加密发送</span>`;
   $("#file-count").textContent = `${conversation.files.length} 个`;
   document.querySelector('[data-op-toggle="mute"]')?.classList.toggle("is-on", friendPref(activeId, "mute"));
@@ -1390,7 +1390,7 @@ async function sendMessage() {
   if (!conversations[activeId]) conversations[activeId] = { messages: [], media: [], files: [] };
   /* 引用信息随消息一起入库。注意引用是**本地快照**，不进加密载荷 ——
      对端渲染的是它自己那条原消息，把摘要再传一遍反而会让两边显示不一致。 */
-  const outgoing = { id: newMessageId(), from: "me", text, time: nowTime(), status: "已加密" };
+  const outgoing = { id: newMessageId(), from: "me", text, time: nowTime(), status: "已发送" };
   if (pendingQuote) outgoing.quote = { ...pendingQuote };
   conversations[activeId].messages.push(outgoing);
   input.value = "";
@@ -1903,9 +1903,9 @@ async function handleFiles(files) {
     if (kind === "image" || kind === "video") {
       const src = URL.createObjectURL(file);
       conversation.media.unshift({ fileId: item.id, src, type: kind });
-      conversation.messages.push({ id: newMessageId(), from: "me", media: { fileId: item.id, src, type: kind }, time: nowTime(), status: encrypted ? "已加密" : "已发送" });
+      conversation.messages.push({ id: newMessageId(), from: "me", media: { fileId: item.id, src, type: kind }, time: nowTime(), status: "已发送" });
     } else {
-      conversation.messages.push({ id: newMessageId(), from: "me", file: item, time: nowTime(), status: encrypted ? "已加密" : "已发送" });
+      conversation.messages.push({ id: newMessageId(), from: "me", file: item, time: nowTime(), status: "已发送" });
     }
     renderMessages();
     renderInfo();
@@ -1914,7 +1914,7 @@ async function handleFiles(files) {
        表现就是「自己看得到、对方永远收不到」。 */
     if (friend) await transferFileTo(friend, file);
   }
-  showToast(encryptedCount === files.length ? `${files.length} 个附件已加密并保存到本机` : `${files.length} 个附件已加入会话`);
+  showToast(encryptedCount === files.length ? `${files.length} 个附件已发送并保存到本机` : `${files.length} 个附件已加入会话`);
 }
 
 /* ══ 文件传输（端到端加密 + 分片） ══
@@ -2214,7 +2214,7 @@ async function forwardTo(friendId) {
   if (!friend) { showToast("找不到该联系人"); return; }
 
   if (!conversations[friendId]) conversations[friendId] = { messages: [], media: [], files: [] };
-  const entry = { id: newMessageId(), from: "me", time: nowTime(), status: "已加密" };
+  const entry = { id: newMessageId(), from: "me", time: nowTime(), status: "已发送" };
   if (source.text) entry.text = source.text;
   if (source.file) entry.file = { ...source.file };
   if (source.media) entry.media = { ...source.media };
@@ -2514,6 +2514,9 @@ document.addEventListener("click", (event) => {
   }
   if (action === "focus-input") $("#message-input").focus();
   if (action === "close-forward") closeForwardPicker();
+  /* HTML 里这个按钮一直都在，但委托里漏了分支 —— 点了毫无反应，
+     只能靠点遮罩或按 Esc 关掉。手机上遮罩几乎点不到，等于关不掉。 */
+  if (action === "close-preview") closePreview();
   if (action === "cancel-reply") clearReply();
   if (action === "clear-search") {
     searchQuery = "";
