@@ -223,6 +223,184 @@ const DEFECTS = [
     `      const key = msg.from;\n      /* 这里**不能**因为「会话还不存在」就 return 丢弃消息。`,
     "能解密时显示真正的消息内容",
   ],
+  [
+    /* 目标串必须带上 onCallAnswer 的开头：onCallIce 里有一模一样的一行，
+       不带上下文会打错地方（而且 replace 只换第一处，改的其实是应答）。 */
+    "D29 应答：不校验是谁答的（别人答也算）",
+    `    relay.onCallAnswer(async (envelope) => {\n      if (!callSession || callSession.serverId !== envelope.from) return;`,
+    `    relay.onCallAnswer(async (envelope) => {\n      if (!callSession) return;`,
+    "无关人员的应答不会影响我这次呼叫",
+  ],
+  [
+    /* 源码注释点名的坑：setRemoteDescription 失败后 pc 停在 connecting、
+       不走到 failed，界面会永远停在「正在接通…」。不提示就等于静默失败。 */
+    "D30 应答失败：不提示（静默失败）",
+    `        endCall(true);\n        showToast("通话接通失败，请重试");`,
+    `        endCall(true);`,
+    "应答处理失败时明确提示",
+  ],
+  [
+    "D31 应答失败：提示了但不收通话会话（界面卡在通话中）",
+    `        endCall(true);\n        showToast("通话接通失败，请重试");`,
+    `        showToast("通话接通失败，请重试");`,
+    "失败后通话会话被收掉",
+  ],
+  [
+    "D32 中继错误：限流时静默（什么都不说）",
+    `      if (err.code === "RATE_LIMITED") {\n        showToast(err.message || "操作过于频繁，请稍后重试");\n        return;\n      }`,
+    `      if (err.code === "RATE_LIMITED") return;`,
+    "限流时把服务端给的原因说出来",
+  ],
+  [
+    "D33 中继错误：消息过大时静默",
+    `      if (err.code === "TOO_LARGE") { showToast("消息过大，请压缩后再发送"); return; }`,
+    `      if (err.code === "TOO_LARGE") return;`,
+    "消息过大时提示",
+  ],
+  [
+    /* 这条最要命：文件分片在对方离线时不会入队，不说出来用户会以为送到了。 */
+    "D34 中继错误：对方离线时静默（用户以为文件送到了）",
+    `      if (err.code === "PEER_OFFLINE") { showToast(err.message || "对方不在线，文件未送达"); return; }`,
+    `      if (err.code === "PEER_OFFLINE") return;`,
+    "对方离线时明确告知文件未送达",
+  ],
+  [
+    "D35 中继错误：断线类也弹窗（和断线提示重复）",
+    `      if (err.code === "NOT_CONNECTED") { updateMyPresence(); return; }`,
+    `      if (err.code === "NOT_CONNECTED") { showToast("未连接"); return; }`,
+    "断线类错误不重复弹窗",
+  ],
+  [
+    "D36 中继错误：离线补投在这里也弹一次（重复）",
+    `      if (err.code === "OFFLINE_DELIVERED") return;`,
+    `      if (err.code === "OFFLINE_DELIVERED") { showToast("补投"); return; }`,
+    "离线补投不在这里弹",
+  ],
+  [
+    "D37 离线补投：0 条也弹窗（空提示）",
+    `if (count > 0) showToast(`,
+    `if (count >= 0) showToast(`,
+    "0 条时不弹窗",
+  ],
+  [
+    /* 只清 token 不提示 = 用户莫名其妙被登出。 */
+    "D38 登录失效：静默清 token（用户莫名被登出）",
+    `      if (err.code === "UNAUTHORIZED") {\n        showToast("登录状态已失效，请重新登录");\n        setToken(null);\n        return;\n      }`,
+    `      if (err.code === "UNAUTHORIZED") {\n        setToken(null);\n        return;\n      }`,
+    "登录失效时提示重新登录",
+  ],
+  [
+    "D39 连接建立：onOpen 不刷新指示灯",
+    `    relay.onOpen(() => updateMyPresence());`,
+    `    relay.onOpen(() => {});`,
+    "连上后指示灯切到「已连接」",
+  ],
+  [
+    "D40 连接建立：指示灯亮了但文字不更新",
+    `    text.textContent = "已连接";`,
+    `    text.textContent = "在线";`,
+    "连上后文字是「已连接」",
+  ],
+  [
+    /* 只做「置 true」是这类重置最经典的写法 ——
+       断线期间下线的人会一直停在旧值，看起来「在线」却收不到消息。 */
+    "D41 重连校准：只置「在线」，不置「离线」（旧值挂着不走）",
+    `        f.online = onlineSet.has(f.serverId);`,
+    `        f.online = f.online || onlineSet.has(f.serverId);`,
+    "重连后把**已下线**的好友也置离线",
+  ],
+  [
+    "D42 重连校准：改了数据但不重绘",
+    `      renderFriends(searchQuery);\n      renderInfo();\n      updateMyPresence();\n      /* 重连后服务端的记录已重置为默认`,
+    `      /* DEFECT: 不重绘 */\n      updateMyPresence();\n      /* 重连后服务端的记录已重置为默认`,
+    "重连后会话头跟着改",
+  ],
+  [
+    "D43 重连校准：一律按「在线」显示，不用服务端状态表",
+    `        f.status = f.online ? (statusMap[f.serverId] || "online") : "offline";`,
+    `        f.status = f.online ? "online" : "offline";`,
+    "重连后按服务端状态表显示",
+  ],
+  [
+    /* 用户最初报的那个现象：刷新一次页面，「离开」就悄悄变回「在线」。 */
+    "D44 重连校准：不把自己选的状态补发回去",
+    `         否则刷新一次页面，「离开」就悄悄变回「在线」了。 */\n      reportSelfStatus();`,
+    `         否则刷新一次页面，「离开」就悄悄变回「在线」了。 */\n      /* DEFECT: 不补发 */`,
+    "重连后把自己选的状态补发回去",
+  ],
+  [
+    /* 「双方都在等对方先发」是这类协议最经典的死锁，
+       所以每次重连都要重新推，不能靠 keySentTo 去重。 */
+    "D45 重连校准：公钥只推一次（靠去重 → 死锁）",
+    `          keySentTo.add(uid);\n          relay.sendSignal("key-exchange", uid, { publicKey: my.pubRaw });`,
+    `          if (keySentTo.has(uid)) return;\n          keySentTo.add(uid);\n          relay.sendSignal("key-exchange", uid, { publicKey: my.pubRaw });`,
+    "每次重连都重新推一次公钥",
+  ],
+  [
+    "D46 密钥交换：收到对方公钥不回执（死锁）",
+    `  if (shouldReply && !replySentTo.has(fromId)) {`,
+    `  if (false) {`,
+    "收到对方公钥后回执一份",
+  ],
+  [
+    /* ★ 乒乓终止有**两道**防线：`isNewPeerKey`（同一份公钥不再算新）
+       和 `replySentTo`。只破坏其中一道不会改变任何行为 ——
+       第一版就只改了 replySentTo，缺陷注入后断言照样通过，
+       看起来像「断言形同虚设」，其实是**缺陷造得不够狠**。
+       想让「再来一次不再回执」真的变红，两道都得拆。 */
+    "D47 密钥交换：乒乓停不下来（两道防线一起拆）",
+    `  const shouldReply = isNewPeerKey || payload?.needKey === true;\n  if (shouldReply && !replySentTo.has(fromId)) {`,
+    `  const shouldReply = true;\n  if (shouldReply) {`,
+    "同一份公钥再来一次不再回执",
+  ],
+  [
+    "D48 密钥交换：对方索要公钥时不给",
+    `    if (payload?.needKey) {`,
+    `    if (false) {`,
+    "对方索要公钥时给一份",
+  ],
+  [
+    "D49 密钥交换：失败时静默咽掉（永远解不开却没线索）",
+    `        window.__ERR?.push("KX:" + (error?.message || error));`,
+    `        /* DEFECT: 静默 */`,
+    "密钥交换失败时留痕",
+  ],
+  [
+    /* 候选比应答先到是常见且无害的，把无害的情况也报出来就是噪音。 */
+    "D50 通话候选：无害的候选失败也弹提示（噪音）",
+    `        if (callSession.pc.remoteDescription) console.warn("[call] addIceCandidate 失败", error);`,
+    `        showToast("通话候选处理失败");`,
+    "候选先到时不报错",
+  ],
+  [
+    "D51 通话候选：加候选失败把通话挂掉",
+    `        if (callSession.pc.remoteDescription) console.warn("[call] addIceCandidate 失败", error);`,
+    `        teardownCall();`,
+    "加候选失败不会把通话挂掉",
+  ],
+  [
+    /* 后果不是「先显示个残缺文件」，而是解密直接失败、文件永久丢失。
+       期望文案要跟着断言的真实措辞走 —— 断言改名而这里没同步的话，
+       失败行明明出现了也会被判成「没抓到」。 */
+    "D52 收文件：分片没到齐就拼（解密失败、文件丢失）",
+    `    if (transfer.got === transfer.meta.n) await assembleIncomingFile(transfer);`,
+    `    await assembleIncomingFile(transfer);`,
+    "分片没到齐时先不动作",
+  ],
+  [
+    "D53 收文件：分片到齐了也不拼（文件永远收不到）",
+    `    if (transfer.got === transfer.meta.n) await assembleIncomingFile(transfer);`,
+    `    if (false) await assembleIncomingFile(transfer);`,
+    "分片到齐后文件落进会话",
+  ],
+  [
+    /* 目标串故意停在 showToast( 之前、不吃后面的模板字符串：
+       替换成 `if (false) showToast(` 后，剩下的模板串正好把调用补完。 */
+    "D54 收文件：收到了但不提示",
+    `  persistConversations();\n  showToast(`,
+    `  persistConversations();\n  if (false) showToast(`,
+    "收到文件时提示一声",
+  ],
 ];
 
 let caught = 0;

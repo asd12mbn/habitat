@@ -9,8 +9,11 @@
  *
  * ⚠️ 这是**找缺口的工具**，不是门禁：它按启发式规则扫，会有误判，
  *    报「缺」不等于一定有 bug，但值得逐个看一眼。
- *    已知盲区：只认 `$(...)` 和几个 render*() 的间接效果，
+ *    已知盲区：只认 `$(...)` 和下面这张**手工维护**的间接调用表，
  *    处理器若走别的路径改 DOM 仍会漏报。
+ *    反过来的漏报同样危险：早版本认不出 showToast / setCallStatus，
+ *    把刚补上断言的 onError / onCallAnswer 报成「只 emit」，
+ *    害人去追一个根本不存在的缺口。
  */
 const fs = require("fs");
 const path = require("path");
@@ -40,7 +43,11 @@ const handlers = starts.map((at, i) => {
    只查 (2) 会漏判「节点被别的测试顺带查过」，只查 (1) 会漏判
    「emit 了但没人验界面」。两条缺一不可。 */
 const domTargets = (body) => {
-  const ids = [...body.matchAll(/\$\(\s*["']#([a-zA-Z0-9_-]+)["']/g)].map((m) => m[1]);
+  const ids = [
+    ...[...body.matchAll(/\$\(\s*["']#([a-zA-Z0-9_-]+)["']/g)].map((m) => m[1]),
+    /* 少数处理器用 getElementById 而不是 $()，不认会漏报（onKeyExchange 就是） */
+    ...[...body.matchAll(/getElementById\(\s*["']([a-zA-Z0-9_-]+)["']/g)].map((m) => m[1]),
+  ];
   const cls = [...body.matchAll(/classList\.(?:add|remove|toggle)\(\s*["']([a-zA-Z0-9_-]+)["']/g)].map((m) => m[1]);
   /* 处理器多半是调 render*() 改 DOM 的，自己不直接 $(...)。
      不把这层展开的话，onRead / onAck / onRecall / onPresence 都会被误报成
@@ -49,6 +56,21 @@ const domTargets = (body) => {
   if (/\brenderMessages\s*\(/.test(body)) ids.push("message-list");
   if (/\brenderFriends\s*\(/.test(body)) ids.push("friend-list");
   if (/\brenderInfo\s*\(/.test(body)) ids.push("header-status");
+  /* 第二层间接：处理器常常只是转手调一个函数，DOM 改动在那个函数里。
+     不展开的话 onMessage / onError / onCallAnswer / onOfflineDelivered
+     会被报成「不直接改 DOM」—— 而它们其实都有运行时断言。 */
+  const INDIRECT = [
+    [/\bappendIncoming\s*\(/, "message-list"],
+    [/\bhandleIncomingFileChunk\s*\(/, "message-list"],
+    [/\bshowToast\s*\(/, "toast"],
+    [/\bsetCallStatus\s*\(/, "call-status"],
+    [/\bupdateMyPresence\s*\(/, "link-indicator"],
+    /* onCallIce **本就该静默**（候选比应答先到是常见且无害的），
+       它可观测的落点不是「改了什么」，而是「提示条没被写脏」。
+       不登记的话它会被永久报成「只 emit」，追一个不存在的缺口。 */
+    [/\baddIceCandidate\s*\(/, "toast"],
+  ];
+  for (const [re, id] of INDIRECT) if (re.test(body)) ids.push(id);
   return { ids: [...new Set(ids)], cls: [...new Set(cls)] };
 };
 

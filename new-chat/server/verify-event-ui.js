@@ -168,6 +168,14 @@ const readSrc = (name) =>
         static requestPermission() { return Promise.resolve("granted"); }
       };
 
+      /* jsdom 没有 URL.createObjectURL，而收文件最后一步要靠它生成本地预览地址。
+         不桩掉的话整条链路会在「分片已到齐、消息已入库」之后才抛错，
+         表现为「文件收不到」—— 一个由测试环境伪装出来的产品 bug。 */
+      if (!window.URL.createObjectURL) {
+        window.URL.createObjectURL = () => "blob:stub";
+        window.URL.revokeObjectURL = () => {};
+      }
+
       /* document.hidden 得可控：通知只在后台弹，不控制它就没法验「正看着页面时不弹」 */
       window.__hidden = false;
       Object.defineProperty(window.document, "hidden", { configurable: true, get: () => window.__hidden });
@@ -244,6 +252,7 @@ const readSrc = (name) =>
     render: () => renderMessages(),
     startCall: (video) => startCall(friends.find((f) => f.id === activeId), video),
     session: () => callSession,
+    endCall: () => endCall(false),
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
     friends: () => friends,
@@ -570,9 +579,275 @@ const readSrc = (name) =>
     const plain = got.includes("这条是解密出来的明文");
     check("能解密时显示真正的消息内容", plain,
       plain ? "" : `实际「${got.replace(/\s+/g, " ").trim().slice(-60)}」`);
+
+    /* 第 10 节是用 pc 状态**直接**推到 connected，验的是「接通后不撤计时器」；
+       这一节走真实链路：对方发回应答报文 → 界面往前走。 */
+    console.log("\n15. 对方应答（onCallAnswer）");
+    const callStatusText = () => window.document.querySelector("#call-status")?.textContent || "";
+    window.__probe.endCall();
+    await window.__probe.startCall(false);
+    const dialing = !!window.__probe.session() && callStatusText().includes("正在呼叫");
+    check("前置：处于呼叫中", dialing, dialing ? "" : `实际「${callStatusText()}」`);
+
+    /* 负例：别人的应答不该影响我这次呼叫 */
+    relay._emit("callAnswer", { from: "srv-carol", payload: { sdp: "x" } });
+    await new Promise((r) => setTimeout(r, 80));
+    const untouched = callStatusText().includes("正在呼叫");
+    check("无关人员的应答不会影响我这次呼叫", untouched, untouched ? "" : `实际「${callStatusText()}」`);
+
+    relay._emit("callAnswer", { from: "srv-bob", payload: { sdp: "stub-sdp" } });
+    await new Promise((r) => setTimeout(r, 100));
+    const connecting = callStatusText();
+    const moved = connecting.includes("正在接通") || connecting.includes("通话中");
+    check("对方应答后状态从「正在呼叫…」往前走", moved, moved ? "" : `实际「${connecting}」`);
+
+    /* ★ 源码注释特意警告的坑：setRemoteDescription 失败后 pc 常常停在
+       connecting，**不会**走到 failed —— 于是界面永远停在「正在接通…」，
+       既不报错也不超时。所以这里必须显式收场。 */
+    window.__probe.endCall();
+    await window.__probe.startCall(false);
+    const s3 = window.__probe.session();
+    s3.pc.setRemoteDescription = async () => { throw new Error("boom"); };
+    window.document.querySelector("#toast").textContent = "S";
+    relay._emit("callAnswer", { from: "srv-bob", payload: { sdp: "bad" } });
+    await new Promise((r) => setTimeout(r, 150));
+    const failedToast = toastText();
+    const told = failedToast.includes("通话接通失败");
+    check("应答处理失败时明确提示（不会永远停在「正在接通…」）", told,
+      told ? "" : `实际「${failedToast}」`);
+    const gone = !window.__probe.session();
+    check("失败后通话会话被收掉", gone, gone ? "" : "callSession 还在");
+
+    /* 中继错误是一张分派表，失败模式正是「静默失败」——
+       什么都不弹，用户以为操作成功了。逐个 code 验一遍。 */
+    console.log("\n16. 中继错误提示（不能静默失败）");
+    const setToast = (v) => { window.document.querySelector("#toast").textContent = v; };
+    const toastIs = (needle) => toastText().includes(needle);
+
+    setToast("S");
+    relay._emit("error", { code: "RATE_LIMITED", message: "慢一点" });
+    const rate = toastIs("慢一点");
+    check("限流时把服务端给的原因说出来", rate, rate ? "" : `实际「${toastText()}」`);
+
+    setToast("S");
+    relay._emit("error", { code: "TOO_LARGE" });
+    const large = toastIs("过大");
+    check("消息过大时提示", large, large ? "" : `实际「${toastText()}」`);
+
+    setToast("S");
+    relay._emit("error", { code: "PEER_OFFLINE", message: "对方不在线，文件未送达" });
+    /* 文件分片在对方离线时**不会**入队，所以必须明确说没送到，
+       否则用户会以为对方已经收到了。 */
+    const offline = toastIs("未送达");
+    check("对方离线时明确告知文件未送达", offline, offline ? "" : `实际「${toastText()}」`);
+
+    /* 负例：断线类错误已由断线提示覆盖，不该再弹一次 */
+    setToast("S");
+    relay._emit("error", { code: "NOT_CONNECTED" });
+    const noDup = toastText() === "S";
+    check("断线类错误不重复弹窗", noDup, noDup ? "" : `实际「${toastText()}」`);
+    relay._emit("error", { code: "OFFLINE_DELIVERED" });
+    const delegated = toastText() === "S";
+    check("离线补投不在这里弹（由 offlineDelivered 处理）", delegated,
+      delegated ? "" : `实际「${toastText()}」`);
+
+    console.log("\n17. 离线补投与登录失效");
+    setToast("S");
+    relay._emit("offlineDelivered", 3);
+    const got3 = toastIs("3");
+    check("补投时告知补了几条", got3, got3 ? "" : `实际「${toastText()}」`);
+    setToast("S");
+    relay._emit("offlineDelivered", 0);
+    const zero = toastText() === "S";
+    check("0 条时不弹窗", zero, zero ? "" : `实际「${toastText()}」`);
+
+    /* UNAUTHORIZED 会顺手清掉 token（等于登出），放最后跑，
+       免得影响后面的断言。 */
+    setToast("S");
+    relay._emit("error", { code: "UNAUTHORIZED" });
+    const relogin = toastIs("重新登录");
+    check("登录失效时提示重新登录", relogin, relogin ? "" : `实际「${toastText()}」`);
+
+    /* ── 出站探针 ──
+       前面各节验的都是「进来的事件 → 界面」。但 onHello 里有两条不变量
+       落在**出站方向上**（补发自己的状态 / 重新推公钥），界面上看不见，
+       不记下真实发出去的报文就只能靠读代码相信它。 */
+    const sent = [];
+    for (const name of ["sendStatus", "sendSignal"]) {
+      const orig = relay[name].bind(relay);
+      relay[name] = (...args) => { sent.push([name, ...args]); return orig(...args); };
+    }
+
+    console.log("\n18. 连接建立（onOpen）");
+    const dotEl = () => window.document.querySelector("#link-indicator");
+    const linkText = () => (window.document.querySelector("#link-text")?.textContent || "").trim();
+    /* 基线站在反面：先摆成「离线」，看 open 事件能不能把它翻过来 */
+    dotEl().className = "link-indicator is-offline";
+    window.document.querySelector("#link-text").textContent = "离线";
+    const notOnlineYet = !dotEl().className.includes("is-online");
+    check("基线：此刻指示灯不是「已连接」", notOnlineYet,
+      notOnlineYet ? "" : `实际「${dotEl().className}」`);
+    relay._emit("open");
+    const litUp = dotEl().className.includes("is-online");
+    check("连上后指示灯切到「已连接」", litUp, litUp ? "" : `实际「${dotEl().className}」`);
+    const litText = linkText().includes("已连接");
+    check("连上后文字是「已连接」", litText, litText ? "" : `实际「${linkText()}」`);
+
+    /* onHello 是「重连后状态还准不准」的唯一校准点：
+       断线期间对方可能下线，只做「置 true」会让旧值一直挂在那儿。 */
+    console.log("\n19. 重连后的全量校准（onHello）");
+    /* 基线站在反面：两个好友此刻都是 online，正是**断线前**留下的旧值 */
+    window.__probe.setState(
+      [
+        { id: "bob", serverId: "srv-bob", username: "bob", name: "鲍勃", displayName: "鲍勃", avatar: "鲍", online: true, status: "online" },
+        { id: "carol", serverId: "srv-carol", username: "carol", name: "卡罗尔", displayName: "卡罗尔", avatar: "卡", online: true, status: "online" },
+      ],
+      "bob",
+    );
+    window.localStorage.setItem("habitat_self_status", "away");
+    sent.length = 0;
+    /* 名单里只有 carol：bob 在断线期间下线了 */
+    relay._emit("hello", {
+      user: { id: "srv-alice", username: "alice", displayName: "爱丽丝", avatar: "爱" },
+      onlineUsers: ["srv-carol"],
+      statuses: { "srv-carol": "away" },
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const bobAfter = window.__probe.friends().find((f) => f.id === "bob");
+    const staleFixed = bobAfter?.online === false;
+    check("重连后把**已下线**的好友也置离线（不停在断线前的旧值）", staleFixed,
+      staleFixed ? "" : `f.online = ${bobAfter?.online}`);
+    const bobOffline = headerText().includes("离线");
+    check("重连后会话头跟着改（不只是数据变了）", bobOffline,
+      bobOffline ? "" : `实际「${headerText()}」`);
+
+    /* 用服务端下发的状态表，而不是一律按「在线」显示 ——
+       否则对方明明选了「离开」，我这边刷新后却显示「在线」。 */
+    window.__probe.setState(window.__probe.friends(), "carol");
+    const carolAway = headerText().includes("离开");
+    check("重连后按服务端状态表显示（对方「离开」就不显示「在线」）", carolAway,
+      carolAway ? "" : `实际「${headerText()}」`);
+    window.__probe.setState(window.__probe.friends(), "bob");
+
+    /* 用户最初报的那个现象就在这条上：刷新一次页面，「离开」悄悄变回「在线」。 */
+    const statusSent = sent.filter((s) => s[0] === "sendStatus").map((s) => s[1]);
+    const resent = statusSent.includes("away");
+    check("重连后把自己选的状态补发回去（刷新不会让「离开」变回「在线」）", resent,
+      resent ? "" : `实际发出「${statusSent.join("、") || "（什么都没发）"}」`);
+
+    /* 「双方都在等对方先发」是这类协议最经典的死锁，
+       所以每次重连都要重新推一次公钥，不能靠 keySentTo 去重。
+       ⚠️ 前提是「这一轮之前已经推过」：开连那次 hello 已经给 bob 推过一份，
+          所以第二轮的名单必须包含 bob —— 否则「推了」可能只是因为本来就没推过，
+          缺陷（改成靠 keySentTo 去重）照样能通过。 */
+    await new Promise((r) => setTimeout(r, 250));
+    sent.length = 0;
+    relay._emit("hello", {
+      user: { id: "srv-alice", username: "alice", displayName: "爱丽丝", avatar: "爱" },
+      onlineUsers: ["srv-bob", "srv-carol"],
+      statuses: { "srv-bob": "online", "srv-carol": "away" },
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const kxSent = sent.filter((s) => s[0] === "sendSignal" && s[1] === "key-exchange");
+    check("每次重连都重新推一次公钥（不靠去重，避免死锁）", kxSent.length > 0,
+      kxSent.length > 0 ? "" : "一个 key-exchange 都没发出去");
+
+    console.log("\n20. 密钥交换（onKeyExchange）");
+    const kxOnly = () => sent.filter((s) => s[0] === "sendSignal" && s[1] === "key-exchange");
+    /* 公钥要经 b64decode，随便给个字符串会在解密前就抛错、
+       走回降级分支 —— 失败信息会指向完全不相干的地方。 */
+    sent.length = 0;
+    relay._emit("keyExchange", { from: "srv-bob", payload: { publicKey: b64("peer-pub-A") } });
+    await new Promise((r) => setTimeout(r, 250));
+    const replied = kxOnly().length;
+    check("收到对方公钥后回执一份（双方都不发 = 死锁）", replied > 0,
+      replied > 0 ? "" : "一个回执都没发出去");
+    /* 乒乓必须能在第一步就停下来：再收到**同一份**公钥不该再回执 */
+    sent.length = 0;
+    relay._emit("keyExchange", { from: "srv-bob", payload: { publicKey: b64("peer-pub-A") } });
+    await new Promise((r) => setTimeout(r, 250));
+    const pingpong = kxOnly().length;
+    check("同一份公钥再来一次不再回执（乒乓在第一步就停）", pingpong === 0,
+      pingpong === 0 ? "" : `又回了 ${pingpong} 次`);
+    /* 对方手里没有我的公钥时（needKey）必须给一份 */
+    sent.length = 0;
+    relay._emit("keyExchange", { from: "srv-carol", payload: { needKey: true } });
+    await new Promise((r) => setTimeout(r, 250));
+    const gaveKey = kxOnly().some((s) => s[2] === "srv-carol");
+    check("对方索要公钥时给一份（否则它那边永远解不开）", gaveKey,
+      gaveKey ? "" : "没有给 carol 发公钥");
+    /* 交换失败必须留痕：静默咽掉的话，现象是「消息永远解不开，但没有任何线索」，
+       用户只会以为功能坏了。这里给一份连 base64 都解不开的公钥。 */
+    relay._emit("keyExchange", { from: "srv-bob", payload: { publicKey: "!!!不是合法 base64!!!" } });
+    await new Promise((r) => setTimeout(r, 250));
+    const errLog = (window.document.querySelector("#err-log")?.textContent || "").trim();
+    const logged = errLog.includes("KX:");
+    check("密钥交换失败时留痕（静默咽掉 = 永远解不开却没线索）", logged,
+      logged ? "" : `err-log「${errLog.slice(0, 60) || "（空）"}」`);
+
+    console.log("\n21. 通话候选（onCallIce）");
+    /* 候选比应答先到是常见且无害的，一律静默会把「真出问题」也盖住；
+       但反过来，把无害的情况也报出来就是噪音。这里验的是**不误报**。 */
+    window.__probe.endCall();
+    await window.__probe.startCall(false);
+    setToast("S");
+    /* 必须真的让 addIceCandidate 失败，否则根本进不到那个 catch，
+       「不报错」就成了「什么都没发生」—— 空断言。
+       remoteDescription 此时还没设，正是「候选比应答先到」这个常见场景。 */
+    window.__probe.session().pc.addIceCandidate = async () => { throw new Error("boom"); };
+    relay._emit("callIce", { from: "srv-bob", payload: { candidate: { candidate: "stub" } } });
+    await new Promise((r) => setTimeout(r, 150));
+    const quiet = toastText() === "S";
+    check("候选先到时不报错（不是每条失败都值得惊动用户）", quiet,
+      quiet ? "" : `实际「${toastText()}」`);
+    const stillCalling = !!window.__probe.session();
+    check("加候选失败不会把通话挂掉", stillCalling, stillCalling ? "" : "通话已被挂断");
+    window.__probe.endCall();
+
+    /* 收文件这条线 verify-file-transfer.js 只静态断言了「relay 会把 file 派发出去」，
+       从来没人真的 emit 过一次 —— 和 playMessageSound 是同一类缺口：
+       函数本身验得再细，接线断了照样全绿。 */
+    console.log("\n22. 收到文件（onFile：元信息 + 分片 → 落进会话）");
+    const fileMeta = {
+      id: "f-1", n: 2, name: "预算.txt", size: 10,
+      type: "file", rawType: "text/plain", iv: b64("123456789012"),
+    };
+    const wrap = (k, extra) => ({
+      from: "srv-bob",
+      payload: { k, iv: b64("123456789012"), spk: b64("stub-public-key"), ...extra },
+    });
+    setToast("S");
+    relay._emit("file", wrap("meta", { ct: b64(JSON.stringify(fileMeta)) }));
+    await new Promise((r) => setTimeout(r, 200));
+    const halfWay = !listText().includes("预算.txt");
+    /* 只收到元信息就渲染，会先冒出一个「点不开的空文件」，再变成真的 */
+    check("只收到元信息时还不显示文件（分片没到齐）", halfWay,
+      halfWay ? "" : "分片还没到就渲染出来了");
+    relay._emit("file", wrap("chunk", { id: "f-1", i: 0, ct: b64("hello") }));
+    await new Promise((r) => setTimeout(r, 300));
+    /* 空转守卫：分片没到齐就拼，后果**不是**「先显示个残缺文件」，
+       而是 chunks 里还空着一片 → 解密直接失败 → 文件永久丢失。
+       所以守卫不能只查「文件没显示」（那样缺陷注入后照样成立，
+       表现为断言形同虚设），必须连「有没有报解密失败」一起钉住。 */
+    const notYet = !listText().includes("预算.txt") && !toastText().includes("解密失败");
+    check("分片没到齐时先不动作（不落文件、也不报解密失败）", notYet,
+      notYet ? "" : `已经提前拼了，提示条是「${toastText()}」`);
+    relay._emit("file", wrap("chunk", { id: "f-1", i: 1, ct: b64("world") }));
+    await new Promise((r) => setTimeout(r, 400));
+    const landed = listText().includes("预算.txt");
+    check("分片到齐后文件落进会话", landed, landed ? "" : `实际「${listText().slice(-60)}」`);
+    const announced = toastText().includes("预算.txt");
+    check("收到文件时提示一声", announced, announced ? "" : `实际「${toastText()}」`);
+    /* 孤儿分片（没有元信息）不该崩、也不该凭空造出文件 */
+    setToast("S");
+    relay._emit("file", wrap("chunk", { id: "不存在的传输", i: 0, ct: b64("x") }));
+    await new Promise((r) => setTimeout(r, 200));
+    const orphan = toastText() === "S";
+    check("没有元信息的孤儿分片被丢弃（不报错、不造文件）", orphan,
+      orphan ? "" : `实际「${toastText()}」`);
   }
 
-  console.log("\n15. 运行时错误");
+  console.log("\n23. 运行时错误");
   const realErrors = jsErrors.filter((e) => !/Not implemented|Could not parse CSS|Not implemented: HTMLFormElement/i.test(e));
   check("无脚本运行时错误", realErrors.length === 0, realErrors.slice(0, 2).join(" | ") || "无");
 
