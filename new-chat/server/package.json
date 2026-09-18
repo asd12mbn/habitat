@@ -11,7 +11,7 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node test-relay.js",
-    "test:all": "node verify-test-infra.js && node verify-secure-context.js && node verify-ws-constants.js && node verify-e2e-decrypt.js && node verify-decrypt-heal.js && node verify-chat-flow.js && node test-relay.js && node verify-frontend.js && node verify-layout.js && node verify-mobile.js && node verify-login-flow.js && node verify-info-toggle.js && node verify-lan.js && node verify-message-actions.js && node verify-load-performance.js && node verify-file-transfer.js && node verify-encryption-proof.js && node verify-status-sync.js && node verify-prefs-features.js",
+    "test:all": "node verify-test-infra.js && node verify-secure-context.js && node verify-ws-constants.js && node verify-e2e-decrypt.js && node verify-decrypt-heal.js && node verify-chat-flow.js && node test-relay.js && node verify-frontend.js && node verify-layout.js && node verify-mobile.js && node verify-login-flow.js && node verify-info-toggle.js && node verify-lan.js && node verify-message-actions.js && node verify-load-performance.js && node verify-file-transfer.js && node verify-encryption-proof.js && node verify-status-sync.js && node verify-prefs-features.js && node verify-silent-failures.js",
     "test:infra": "node verify-test-infra.js",
     "test:secure": "node verify-secure-context.js",
     "test:e2e": "node verify-e2e-decrypt.js",
@@ -38,7 +38,8 @@
     "test:file": "node verify-file-transfer.js",
     "test:crypto": "node verify-encryption-proof.js",
     "test:status": "node verify-status-sync.js",
-    "test:prefs": "node verify-prefs-features.js"
+    "test:prefs": "node verify-prefs-features.js",
+    "test:silent": "node verify-silent-failures.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

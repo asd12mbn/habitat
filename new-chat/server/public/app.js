@@ -396,7 +396,9 @@ document.addEventListener("click", (e) => {
   /* toggle-info 只在一处处理（见下方的主委托处理器）。
      这里曾经也写了一份只切 .is-open 的旧实现，与主处理器同时触发、
      互相覆盖状态，导致右侧详情面板怎么点都打不开。 */
-  if (action === "add-friend") { closeDrawers(); /* 可扩展添加好友逻辑 */ }
+  /* add-friend 不在这里处理 —— 见下方主委托里的唯一分支。
+     document 上有多个 click 委托，同一个 action 写在两处就会**都**执行，
+     一旦两边各切一次状态就互相抵消（toggle-info 就是这么坏的）。 */
 });
 
 drawerBackdrop?.addEventListener("click", closeDrawers);
@@ -2757,7 +2759,12 @@ document.addEventListener("click", (event) => {
     wipe.onsuccess = wipe.onerror = wipe.onblocked = finish;
     setTimeout(finish, 1200);
   }
-  if (action === "add-friend") showToast("添加好友功能将在远程身份验证模块接入后开放");
+  /* add-friend 的唯一分支：收起抽屉 + 提示。
+     按钮同时出现在导航 FAB 与空状态里，收起抽屉对两者都成立。 */
+  if (action === "add-friend") {
+    closeDrawers();
+    showToast("添加好友功能将在远程身份验证模块接入后开放");
+  }
   if (action === "self-status") showMenu("status-menu", actionTarget);
   if (action === "profile-menu") showMenu("profile-menu", actionTarget);
   if (action === "more-contact") showToast("这里可以放置设备管理、昵称和会话权限");
