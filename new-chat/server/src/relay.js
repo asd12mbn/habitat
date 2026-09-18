@@ -164,6 +164,33 @@ function createRelayServer(httpServer) {
       return;
     }
 
+    /* 文件分片。
+       既不能走普通消息（200ms 限流 + 离线队列会被分片挤爆），
+       也不该占用信令的滑动窗口（那会挤掉 ICE 候选与密钥交换，
+       表现为「传文件时通话连不上」）。所以给它一条独立通道：
+       独立限流、独立大小上限、且**不进离线队列** ——
+       对方不在线就直接告诉发送方，让前端如实提示，而不是假装送达。 */
+    if (envelope.type === "file") {
+      if (!allowFileChunk(client)) {
+        safeSend(ws, { type: "error", code: "RATE_LIMITED", message: "文件发送过于频繁" });
+        return;
+      }
+      if (!envelope.to) return;
+      const payload = envelope.payload;
+      if (!payload || typeof payload.ct !== "string") return;
+      if (Buffer.byteLength(payload.ct) > CONFIG.MAX_FILE_CHUNK_BYTES) {
+        safeSend(ws, { type: "error", code: "TOO_LARGE", message: "分片超过大小限制" });
+        return;
+      }
+      const target = store.online.get(envelope.to);
+      if (!target || !target.ws || target.ws.readyState !== 1) {
+        safeSend(ws, { type: "error", code: "PEER_OFFLINE", message: "对方不在线，文件未送达" });
+        return;
+      }
+      safeSend(target.ws, { type: "file", from: userId, payload, ts: Date.now() });
+      return;
+    }
+
     /* WebRTC 与密钥交换信令：不参与 200ms 普通限流，改用宽松的滑动窗口防刷。
        这是修复「发完消息立即拨号 → 呼叫被静默丢弃」的关键。 */
     if (SIGNAL_TYPES.has(envelope.type)) {
@@ -253,6 +280,19 @@ function createRelayServer(httpServer) {
     client.signalWindow = client.signalWindow.filter((t) => now - t < CONFIG.SIGNAL_WINDOW_MS);
     if (client.signalWindow.length >= CONFIG.SIGNAL_BURST_LIMIT) return false;
     client.signalWindow.push(now);
+    return true;
+  }
+
+  /**
+   * 文件分片限流：和信令**分开计数**。
+   * 共用窗口会导致「传大文件时把 ICE 候选挤掉」—— 表现为传文件期间通话连不上。
+   */
+  function allowFileChunk(client) {
+    const now = Date.now();
+    if (!client.fileWindow) client.fileWindow = [];
+    client.fileWindow = client.fileWindow.filter((t) => now - t < CONFIG.FILE_WINDOW_MS);
+    if (client.fileWindow.length >= CONFIG.FILE_BURST_LIMIT) return false;
+    client.fileWindow.push(now);
     return true;
   }
 

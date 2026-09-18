@@ -1453,7 +1453,19 @@ const keySentTo = new Set();       // 本次会话已发送过公钥的联系人
    没有它，双方会互相回执形成无限乒乓，几秒内打满信令限流，
    之后连消息都发不出去（详见 handleKeyExchange 的注释）。 */
 const replySentTo = new Set();
-const b64encode = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)));
+const b64encode = (buffer) => {
+  const bytes = new Uint8Array(buffer);
+  /* 分块拼接：一次 spread 十几万个参数会直接爆调用栈
+     （`String.fromCharCode(...arr)` 的上限大约就在十万出头）。
+     原来的一行写法只够处理密钥、IV、短文本，
+     一旦用来编码文件分片（128KB 起）必然 RangeError。 */
+  const STEP = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += STEP) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + STEP));
+  }
+  return btoa(binary);
+};
 const b64decode = (value) => Uint8Array.from(atob(value), (ch) => ch.charCodeAt(0));
 
 /**
@@ -1722,6 +1734,13 @@ function currentIceServers() {
   return Array.isArray(fromServer) && fromServer.length ? { iceServers: fromServer } : DEFAULT_ICE_SERVERS;
 }
 
+/* 连接抖动宽限：WebRTC 进入 disconnected 后先等这么久再判定真断线。
+   太短（如立刻拆）会把弱网下还能自愈的通话误挂；
+   太长则用户盯着黑屏等太久。3 秒是这两者的折中。 */
+const CALL_DROP_GRACE_MS = 3000;
+/* 呼叫无人接听的超时。注意它只在**呼叫阶段**有效，接通即撤（见 createPC）。 */
+const CALL_RING_TIMEOUT_MS = 45000;
+
 let callSession = null;
 let incomingOffer = null;
 let typingSentAt = 0;
@@ -1742,6 +1761,7 @@ function showCallOverlay(friend, video) {
 }
 function teardownCall() {
   if (callSession?.ringTimer) clearTimeout(callSession.ringTimer);
+  if (callSession?.dropTimer) clearTimeout(callSession.dropTimer);
   callSession?.localStream?.getTracks().forEach((t) => t.stop());
   try { callSession?.pc?.close(); } catch {}
   const remote = $("#call-remote-video");
@@ -1771,14 +1791,32 @@ function createPC(serverId) {
   };
   pc.onconnectionstatechange = () => {
     if (!callSession) return;
-    if (pc.connectionState === "connected") { setCallStatus("通话中"); lastCallError = ""; }
+    if (pc.connectionState === "connected") {
+      /* 接通后必须撤掉「无人接听」计时器。
+         它是**呼叫阶段**的超时，不撤的话通话满 45 秒就会被自己掐断 ——
+         症状极具迷惑性：明明一直在通话，却突然弹出「对方无响应」。
+         同时撤掉抖动宽限计时器，避免它迟到一步把已经恢复的通话挂掉。 */
+      if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }
+      if (callSession.dropTimer) { clearTimeout(callSession.dropTimer); callSession.dropTimer = null; }
+      setCallStatus("通话中"); lastCallError = "";
+    }
     if (pc.connectionState === "failed") {
       endCall(false);
       showToast(lastCallError || "通话连接失败，可能是网络不通（如双方均在严格 NAT 下需服务器配置 TURN）");
     }
     if (pc.connectionState === "disconnected") {
-      endCall(false);
-      showToast("通话连接已断开");
+      /* WebRTC 的 disconnected 经常是**短暂**的：切 WiFi、弱网抖动、
+         后台切前台都可能触发，几秒内又能自己恢复。立刻拆连接会把
+         好好在打着的电话挂断 —— 这正是「打着打着突然断了」的来源。
+         给一段宽限期，期间恢复 connected 就取消；超时才真的结束。 */
+      if (callSession.dropTimer) return;
+      setCallStatus("连接不稳定，正在尝试恢复…");
+      callSession.dropTimer = setTimeout(() => {
+        if (callSession && callSession.pc === pc && pc.connectionState !== "connected") {
+          endCall(false);
+          showToast("通话连接已断开");
+        }
+      }, CALL_DROP_GRACE_MS);
     }
   };
   return pc;
@@ -1805,7 +1843,7 @@ async function startCall(friend, video) {
   setCallStatus("正在呼叫…");
   callSession.ringTimer = setTimeout(() => {
     if (callSession) { endCall(true); showToast("对方无响应，通话已取消"); }
-  }, 45000);
+  }, CALL_RING_TIMEOUT_MS);
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   relay.sendSignal("call-offer", friend.serverId, { sdp: offer.sdp, video, fromName: currentUser?.displayName || "好友" });
@@ -1854,6 +1892,7 @@ async function handleFiles(files) {
   if (!files.length) return;
   const conversation = conversations[activeId] || { messages: [], media: [], files: [] };
   if (!conversations[activeId]) conversations[activeId] = conversation;
+  const friend = friends.find((f) => f.id === activeId);
   let encryptedCount = 0;
   for (const file of [...files]) {
     const kind = fileKind(file);
@@ -1871,8 +1910,214 @@ async function handleFiles(files) {
     renderMessages();
     renderInfo();
     await persistConversations();
+    /* 附件必须真的发过去 —— 只写本机保险库的话，
+       表现就是「自己看得到、对方永远收不到」。 */
+    if (friend) await transferFileTo(friend, file);
   }
   showToast(encryptedCount === files.length ? `${files.length} 个附件已加密并保存到本机` : `${files.length} 个附件已加入会话`);
+}
+
+/* ══ 文件传输（端到端加密 + 分片） ══
+
+   之前附件只写进本机保险库，**一个字节都没上网**，
+   所以「我这边看得到、对方永远收不到」—— 这不是 bug 而是压根没实现。
+
+   要点：
+   · 用与文本消息**同一把** E2EE 会话密钥加密，服务端全程只看到密文分片；
+   · 加密整个文件一次，再把密文切成 128KB 的片，每片独立 base64
+     （切片后各自编码，而不是先编码再切字符串 —— 后者切出来的片段
+      不是合法 base64，对端 atob 会直接抛错）；
+   · 元信息（文件名/类型/片数/IV）本身也加密后随信封一起送达，
+     所以服务端连文件名都看不到；
+   · 走独立的 `file` 通道而不是普通消息：普通消息有 200ms 最小间隔，
+     且会进离线队列，几十上百个分片会把「每用户 100 条」的上限挤爆。 */
+
+const FILE_CHUNK_BYTES = 128 * 1024;          // 单片原文字节数（base64 后约 175KB）
+const MAX_TRANSFER_BYTES = 25 * 1024 * 1024;  // 单文件上限，防止内存被拖爆
+const TRANSFER_TTL_MS = 60_000;               // 半途而废的分片过期时间
+
+/* 正在接收的传输：transferId -> { meta, chunks[], got, from, spk, ts } */
+const incomingTransfers = new Map();
+
+/** 用 E2EE 会话密钥加密整份字节（与文本消息同源，对端可解） */
+async function encryptBytesFor(serverId, bytes) {
+  const secret = ecdhSecrets.get(serverId);
+  if (!secret) throw new Error("no-key");
+  const my = await ensureMyKeys();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, secret, bytes);
+  return { iv: b64encode(iv), cipher, spk: my.pubRaw };
+}
+
+/** 解密对端文件字节。失败时与文本消息一样：丢密钥 + 主动重新交换，靠下一条自愈 */
+async function decryptBytesFor(serverId, ivB64, cipherBytes, spk) {
+  let secret = ecdhSecrets.get(serverId);
+  if (!secret && spk) secret = await derivePeerSecret(serverId, spk);
+  if (!secret) {
+    requestPeerKey(serverId);
+    throw new Error("no-key");
+  }
+  try {
+    return await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(b64decode(ivB64)) }, secret, cipherBytes);
+  } catch (error) {
+    forgetPeerSecret(serverId);
+    requestPeerKey(serverId);
+    throw error;
+  }
+}
+
+/** 清掉超时的半截传输，避免分片永远占着内存 */
+function pruneStaleTransfers() {
+  const now = Date.now();
+  for (const [id, transfer] of incomingTransfers) {
+    if (now - transfer.ts > TRANSFER_TTL_MS) incomingTransfers.delete(id);
+  }
+}
+
+/**
+ * 把文件发给对方。
+ * 失败时一律如实告知 —— 附件「显示已发送但对方收不到」是最难排查的一类故障，
+ * 宁可弹一句提示，也不要假装成功。
+ */
+async function transferFileTo(friend, file) {
+  if (!relay || !relay.isConnected()) { showToast("当前离线，文件仅保存在本机"); return; }
+  if (!hasWebCrypto()) { showToast(cryptoUnavailableMessage()); return; }
+  if (!file) return;
+  if (file.size > MAX_TRANSFER_BYTES) {
+    showToast(`文件超过 ${formatBytes(MAX_TRANSFER_BYTES)}，无法发送`);
+    return;
+  }
+  if (!friend?.serverId) { showToast("找不到该联系人，文件仅保存在本机"); return; }
+  /* 没有会话密钥就先交换一次，拿到密钥再发 —— 与文本消息同样的处理 */
+  if (!ecdhSecrets.has(friend.serverId)) {
+    const my = await ensureMyKeys();
+    keySentTo.add(friend.serverId);
+    relay.sendSignal("key-exchange", friend.serverId, { publicKey: my.pubRaw, needKey: true });
+    await new Promise((r) => setTimeout(r, 400)); // 给一次往返的时间
+    if (!ecdhSecrets.has(friend.serverId)) {
+      showToast("正在与对方交换加密密钥，文件稍后需重新发送");
+      return;
+    }
+  }
+
+  let payload;
+  try {
+    const buffer = await file.arrayBuffer();
+    const { iv, cipher } = await encryptBytesFor(friend.serverId, buffer);
+    const total = Math.max(1, Math.ceil(cipher.byteLength / FILE_CHUNK_BYTES));
+    const transferId = crypto.randomUUID();
+    const meta = {
+      id: transferId, name: file.name, size: file.size,
+      rawType: file.type || "", type: fileKind(file), n: total, iv,
+    };
+    const envelope = await encryptFor(friend.serverId, JSON.stringify(meta));
+    relay.sendFileChunk(friend.serverId, { k: "meta", ct: envelope.ct, iv: envelope.iv, spk: envelope.spk });
+    for (let i = 0; i < total; i += 1) {
+      const slice = cipher.slice(i * FILE_CHUNK_BYTES, (i + 1) * FILE_CHUNK_BYTES);
+      relay.sendFileChunk(friend.serverId, { k: "chunk", id: transferId, i, ct: b64encode(slice) });
+    }
+    payload = { total };
+  } catch (error) {
+    console.warn("[file] 发送失败", error);
+    showToast(`文件发送失败：${error?.message || "未知错误"}`);
+    return;
+  }
+  showToast(`文件已发送（${payload.total} 个分片）`);
+}
+
+/** 收到一个分片：meta 建档，chunk 累积，齐了就装配 */
+async function handleIncomingFileChunk(from, payload) {
+  if (!payload || typeof payload.ct !== "string") return;
+  if (payload.k === "meta") {
+    let meta;
+    try {
+      meta = JSON.parse(await decryptFrom(from, { iv: payload.iv, ct: payload.ct, spk: payload.spk }));
+    } catch (error) {
+      /* 元信息解不开就没法知道有多少片，整段传输只能放弃 ——
+         但密钥已被 decryptFrom 丢弃并重新协商，下个文件会正常 */
+      console.warn("[file] 元信息解密失败", error);
+      return;
+    }
+    if (!meta?.id || !Number.isFinite(meta.n)) return;
+    pruneStaleTransfers();
+    incomingTransfers.set(meta.id, {
+      meta, chunks: new Array(meta.n), got: 0, from, spk: payload.spk, ts: Date.now(),
+    });
+    return;
+  }
+  if (payload.k === "chunk") {
+    const transfer = incomingTransfers.get(payload.id);
+    if (!transfer) return;                    // 没有元信息的孤儿分片，丢弃
+    if (!Number.isInteger(payload.i) || payload.i < 0 || payload.i >= transfer.meta.n) return;
+    if (transfer.chunks[payload.i]) return;   // 重复分片，忽略
+    transfer.chunks[payload.i] = payload.ct;
+    transfer.got += 1;
+    if (transfer.got === transfer.meta.n) await assembleIncomingFile(transfer);
+  }
+}
+
+/** 分片到齐：拼回密文 → 解密 → 存入本机保险库 → 落进会话 */
+async function assembleIncomingFile(transfer) {
+  incomingTransfers.delete(transfer.meta.id);
+  const { meta, chunks, from, spk } = transfer;
+  let plain;
+  try {
+    const parts = chunks.map((c) => b64decode(c));
+    const total = parts.reduce((n, p) => n + p.length, 0);
+    const cipher = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) { cipher.set(part, offset); offset += part.length; }
+    plain = await decryptBytesFor(from, meta.iv, cipher, spk);
+  } catch (error) {
+    console.warn("[file] 文件解密失败", error);
+    showToast("有一个文件解密失败，已重新协商密钥，请对方重发");
+    return;
+  }
+
+  const friend = friends.find((f) => f.serverId === from);
+  const key = friend ? friend.id : from;
+  const fileId = crypto.randomUUID();
+  const blob = new Blob([plain], { type: meta.rawType || "application/octet-stream" });
+  const record = {
+    id: fileId, name: meta.name || "文件",
+    size: formatBytes(meta.size || plain.byteLength),
+    type: meta.type || "file", rawType: meta.rawType || "",
+  };
+  /* 存进本机保险库（用它自己的保险库密钥再加密一次），
+     这样刷新之后仍能靠 fileId 还原出 src —— 与本机上传的文件行为一致。 */
+  if (sessionKey) {
+    try {
+      const encrypted = await encryptFile(blob);
+      if (encrypted) await writeVaultFile({ ...record, cipher: encrypted.cipher, iv: encrypted.iv });
+    } catch (error) {
+      console.warn("[file] 写入本机保险库失败", error);
+    }
+  }
+
+  if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };
+  const conversation = conversations[key];
+  conversation.files.unshift(record);
+  const isVisual = record.type === "image" || record.type === "video";
+  const src = URL.createObjectURL(blob);
+  const message = { id: newMessageId(), from: "them", time: nowTime(), status: "已送达" };
+  if (isVisual) {
+    conversation.media.unshift({ fileId, src, type: record.type });
+    message.media = { fileId, src, type: record.type };
+  } else {
+    message.file = record;
+  }
+  conversation.messages.push(message);
+
+  if (key === activeId) renderMessages();
+  renderInfo();
+  if (friend && key !== activeId) {
+    friend.unread = (friend.unread || 0) + 1;
+    friend.preview = isVisual ? `[${record.type === "video" ? "视频" : "图片"}]` : record.name;
+    friend.time = nowTime();
+  }
+  renderFriends(searchQuery);
+  persistConversations();
+  showToast(`收到文件：${record.name}`);
 }
 
 let previewState = null;
@@ -2763,6 +3008,11 @@ async function connectRelay() {
       }
     });
     /* 中继错误：限流/断线等要显式提示，否则呼叫会「静默失败」 */
+    relay.onFile((envelope) => {
+      handleIncomingFileChunk(envelope.from, envelope.payload || {}).catch((error) => {
+        console.error("[file] 处理分片失败", error);
+      });
+    });
     relay.onError((err) => {
       if (!err) return;
       if (err.code === "RATE_LIMITED") {
@@ -2776,6 +3026,10 @@ async function connectRelay() {
       }
       if (err.code === "NOT_CONNECTED") { updateMyPresence(); return; } // 已由断线提示覆盖，避免重复弹窗
       if (err.code === "TOO_LARGE") { showToast("消息过大，请压缩后再发送"); return; }
+      /* 文件分片在对方离线时**不会**入队（几十上百个分片会把
+         「每用户 100 条」的离线上限挤爆），所以必须明确告诉发送方没送到，
+         否则用户会以为对方已经收到了。 */
+      if (err.code === "PEER_OFFLINE") { showToast(err.message || "对方不在线，文件未送达"); return; }
       if (err.code === "OFFLINE_DELIVERED") return; // 已由 offlineDelivered 处理
       if (err.code === "CONNECT_FAILED") { updateMyPresence(); return; }
     });

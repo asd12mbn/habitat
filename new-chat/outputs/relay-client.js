@@ -87,7 +87,7 @@ class RelayClient {
     this._handlers = {
       open: [], close: [], hello: [], message: [], presence: [], typing: [],
       keyExchange: [], callOffer: [], callAnswer: [], callIce: [], callEnd: [],
-      ack: [], error: [], offlineDelivered: [], recall: [],
+      ack: [], error: [], offlineDelivered: [], recall: [], file: [],
     };
   }
 
@@ -119,6 +119,7 @@ class RelayClient {
   onOpen(fn) { return this.on("open", fn); }
   onOfflineDelivered(fn) { return this.on("offlineDelivered", fn); }
   onRecall(fn) { return this.on("recall", fn); }
+  onFile(fn) { return this.on("file", fn); }
 
   /* ---- 连接 ---- */
 
@@ -260,6 +261,16 @@ class RelayClient {
 
   sendKeyExchange(to, payload) { return this._send({ type: "key-exchange", to, payload }); }
 
+  /**
+   * 发送一个文件分片。
+   *
+   * 走独立的 `file` 类型而不是普通 message，原因有两个：
+   *   · 普通消息有 200ms 最小间隔，分片密集发送必然被 RATE_LIMITED 丢弃；
+   *   · 普通消息会进离线队列，一个文件几十上百个分片会把
+   *     「每用户 100 条」的上限挤爆，把真正的聊天消息顶掉。
+   */
+  sendFileChunk(to, payload) { return this._send({ type: "file", to, payload }); }
+
   _send(data) {
     if (!this.isConnected()) {
       this._emit("error", { code: "NOT_CONNECTED", message: "未连接到中继服务" });
@@ -290,6 +301,7 @@ class RelayClient {
       case "call-ice": this._emit("callIce", envelope); break;
       case "call-end": this._emit("callEnd", envelope); break;
       case "recall": this._emit("recall", envelope); break;
+      case "file": this._emit("file", envelope); break;
       case "error": this._emit("error", envelope); break;
       case "pong": break;
       default: break;

@@ -104,6 +104,16 @@ const CONFIG = {
   WS_TICKET_TTL_MS: num(process.env.WS_TICKET_TTL_MS, 60 * 1000),       // WS 一次性票据 60 秒
 
   MAX_MESSAGE_BYTES: num(process.env.MAX_MESSAGE_BYTES, 256 * 1024), // 单条密文消息上限
+
+  /* 文件分片：单个分片的**密文 base64**上限。
+     客户端按 FILE_CHUNK_BYTES(128KB 原文 → 约 175KB base64) 切片，
+     这里留到 192KB 是为了容纳信封开销，同时仍远低于 ws 的 maxPayload(512KB)。 */
+  MAX_FILE_CHUNK_BYTES: num(process.env.MAX_FILE_CHUNK_BYTES, 192 * 1024),
+  /* 分片限流：按「分片数」限而不是按条数，避免一个稍大的文件就把窗口打满。
+     400 片 × 128KB ≈ 50MB / 10 秒，局域网内绰绰有余，
+     又能挡住「无限刷分片」把内存打爆。 */
+  FILE_BURST_LIMIT: num(process.env.FILE_BURST_LIMIT, 400),
+  FILE_WINDOW_MS: num(process.env.FILE_WINDOW_MS, 10_000),
   RATE_LIMIT_MS: num(process.env.RATE_LIMIT_MS, 200),                // 普通消息最小发送间隔
   SIGNAL_BURST_LIMIT: num(process.env.SIGNAL_BURST_LIMIT, 120),      // 信令 10 秒窗口内上限（防刷，不误伤）
   SIGNAL_WINDOW_MS: num(process.env.SIGNAL_WINDOW_MS, 10_000),
