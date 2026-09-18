@@ -32,28 +32,33 @@ mkdir -p "$BACKUP_DIR"
 STAMP="$(date +%F_%H%M)"
 DEST="$BACKUP_DIR/habitat-$STAMP.db"
 
+# 先问出应用真正在用的库在哪。
+# ⚠️ 必须走 config-query.js：直接 require src/config 读不到 .env 的 DB_PATH，
+#    会退回默认的 data/habitat.db。而线上很可能按阿里云建议把库放在数据盘
+#    （/data/habitat/…）—— 那样要么报「文件不存在」，要么**悄悄备份了一个
+#    空的默认库**，等你真要恢复时才发现是空的。
+DB_PATH="$(node scripts/config-query.js DB_PATH)"
+[[ -n "$DB_PATH" ]] || fail "问不出 DB_PATH（scripts/config-query.js 有问题？）"
+
 # 用应用自己的依赖做备份，不要求系统装 sqlite3 CLI
 node -e '
-const path = require("path");
 const fs = require("fs");
-
-/* 复用应用的配置解析，确保备份的是**它正在用的那个库**，
-   而不是想当然的 data/habitat.db（DB_PATH 可能指向数据盘）。 */
-const CONFIG = require(path.join(process.cwd(), "src", "config"));
 const Database = require("better-sqlite3");
 
-if (!fs.existsSync(CONFIG.DB_PATH)) {
-  console.error("数据库文件不存在：" + CONFIG.DB_PATH);
+const dbPath = process.argv[1];
+const dest = process.argv[2];
+
+if (!fs.existsSync(dbPath)) {
+  console.error("数据库文件不存在：" + dbPath);
   process.exit(1);
 }
 
-const db = new Database(CONFIG.DB_PATH, { readonly: true });
-const dest = process.argv[1];
+const db = new Database(dbPath, { readonly: true });
 
 db.backup(dest)
   .then(() => {
     const size = fs.statSync(dest).size;
-    console.log(`  源   : ${CONFIG.DB_PATH}`);
+    console.log(`  源   : ${dbPath}`);
     console.log(`  备份 : ${dest}`);
     console.log(`  大小 : ${(size / 1024).toFixed(1)} KB`);
     db.close();
@@ -62,7 +67,7 @@ db.backup(dest)
     console.error("备份失败：" + error.message);
     process.exit(1);
   });
-' "$DEST"
+' "$DB_PATH" "$DEST"
 
 info "备份完成：$DEST"
 

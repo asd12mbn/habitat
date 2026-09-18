@@ -29,10 +29,16 @@ habitat-deploy/
 │  ├─ deploy.sh         一键部署
 │  ├─ backup-db.sh      备份数据库
 │  ├─ restore-db.sh     恢复数据库
-│  └─ healthcheck.sh    健康检查
+│  ├─ healthcheck.sh    健康检查
+│  └─ config-query.js   给上面几个脚本读 .env 用的小工具
 ├─ .env.example      生产配置模板
 └─ README.md         本文件
 ```
+
+> 打包前建议先自测一遍：`bash scripts/verify-package.sh`。它会按 `deploy.sh`
+> 的映射把包装配成应用布局、真的启动一次、跑一遍接口与运维脚本，然后清理干净。
+> 用的是 3201 端口和临时目录，不会碰到你正在开发的服务。
+> **这个脚本本身不进包**（它是用来验包的，不是给服务器用的）。
 
 **包里刻意没有的东西**（以及为什么）：
 
@@ -57,6 +63,14 @@ bash deploy/scripts/pack.sh --no-models  # 不含，约 3MB，服务器上再拉
 ```
 
 产物：`deploy/dist/habitat-deploy.tar.gz`
+
+打包后建议先自测一遍 —— 它会真的把包装配起来启动一次：
+
+```bash
+bash deploy/scripts/verify-package.sh
+```
+
+用 3201 端口和临时目录，不会碰到正在开发的服务。23 项全绿再上传。
 
 > 用 `--no-models` 的话，部署脚本会提示你在服务器上执行 `npm run models:pull` 补模型（走 hf-mirror 国内镜像，不需要梯子）。模型只影响语音转文字，不影响其它功能。
 
