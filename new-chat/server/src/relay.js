@@ -114,6 +114,10 @@ function createRelayServer(httpServer) {
       type: "hello",
       user: store.getUser(userId),
       onlineUsers: store.getOnlineUserIds().filter((id) => id !== userId),
+      /* 已在线的人当前的自选状态。
+         少了这份名单，新上线的人只能全部按「在线」显示，
+         要等对方下次切换状态才会纠正 —— 刷新页面后状态就丢了。 */
+      statuses: store.getStatusMap(),
       iceServers: CONFIG.ICE_SERVERS,
     });
     flushOffline(userId, ws);
@@ -161,6 +165,25 @@ function createRelayServer(httpServer) {
 
     if (envelope.type === "ping") {
       safeSend(ws, { type: "pong", ts: Date.now() });
+      return;
+    }
+
+    /* 自选状态（在线 / 离开 / 隐身）。
+       为什么单独一条通道：它不是发给某个人的，而是要广播给所有其他人，
+       塞进「必须带 to」的信令通道里语义就不对了；
+       同时它必须**立刻**送达 —— 用户点了「离开」，对方那边要马上看到，
+       走 200ms 限流的普通消息通道会明显滞后。
+       限流沿用信令的滑动窗口，防止脚本疯狂刷状态。 */
+    if (envelope.type === "status") {
+      if (!allowSignal(client)) {
+        safeSend(ws, { type: "error", code: "RATE_LIMITED", message: "状态切换过于频繁" });
+        return;
+      }
+      if (!store.setStatus(userId, envelope.status)) {
+        safeSend(ws, { type: "error", code: "BAD_STATUS", message: "无效的状态值" });
+        return;
+      }
+      broadcastStatus(userId, envelope.status);
       return;
     }
 
@@ -313,7 +336,23 @@ function createRelayServer(httpServer) {
   }
 
   function broadcastPresence(userId, online) {
-    const payload = JSON.stringify({ type: "presence", userId, online });
+    const payload = JSON.stringify({
+      type: "presence",
+      userId,
+      online,
+      /* 带上自选状态，让对端一次就能算出该显示「在线 / 离开 / 离线」。
+         少了它，对端只能显示二值的在线离线 —— 正是「切了状态对方看不到」的根因。 */
+      status: store.getStatus(userId),
+    });
+    for (const [clientWs, meta] of clients) {
+      if (meta.userId !== userId && clientWs.readyState === 1) {
+        try { clientWs.send(payload); } catch { /* 忽略 */ }
+      }
+    }
+  }
+
+  function broadcastStatus(userId, status) {
+    const payload = JSON.stringify({ type: "status", userId, status });
     for (const [clientWs, meta] of clients) {
       if (meta.userId !== userId && clientWs.readyState === 1) {
         try { clientWs.send(payload); } catch { /* 忽略 */ }

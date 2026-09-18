@@ -151,6 +151,14 @@ const CONFIG = {
 /* 证书与私钥必须成对提供，只给一个多半是配置写漏了 —— 明确报错好过静默降级成 http，
    因为静默降级会让加密功能在局域网下失效，而症状要过很久才暴露。 */
 CONFIG.TLS_ENABLED = Boolean(CONFIG.TLS_CERT && CONFIG.TLS_KEY);
+
+/* HSTS 有效期（秒）。
+   作用：浏览器一旦在 https 上见过这个响应头，之后访问同一主机就会**直接发起 https**，
+   不再先走一次 http 再被 302 弹过来 —— 那次多余的往返在手机上最容易被感知成
+   「点了地址半天没反应」。每次成功访问都会刷新有效期，所以默认一天足够，
+   又不会像一年那样在以后想改用 http 时把自己锁死。
+   设为 0 可关闭（例如需要用 http 抓包调试时）。 */
+CONFIG.HSTS_MAX_AGE = num(process.env.HSTS_MAX_AGE, 86400);
 if ((CONFIG.TLS_CERT && !CONFIG.TLS_KEY) || (!CONFIG.TLS_CERT && CONFIG.TLS_KEY)) {
   console.error(
     "\n[config] TLS_CERT 与 TLS_KEY 必须同时配置（只配了一个）。\n" +

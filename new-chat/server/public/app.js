@@ -824,6 +824,13 @@ function updateFilterCounts() {
   });
 }
 
+/** 好友列表头像右下角的小圆点：离开显示琥珀色，隐身与离线都不给点 */
+function avatarStatusClass(friend) {
+  if (!friend.online) return "";
+  if (friend.status === "invisible") return "";
+  return friend.status === "away" ? "avatar-status is-away" : "avatar-status";
+}
+
 function renderFriends(query = "") {
   const needle = query.trim().toLowerCase();
   const prefs = readFriendPrefs();
@@ -840,10 +847,10 @@ function renderFriends(query = "") {
     const matchCount = searchingMessages && needle ? (conversations[friend.id]?.messages || []).filter((message) => messageMatches(message, needle)).length : 0;
     return `
     <button class="friend-item ${friend.id === activeId ? "is-active" : ""}" data-friend="${friend.id}">
-      <div class="avatar ${friend.color} ${friend.online ? "avatar-status" : ""}">${escapeHtml(friend.avatar)}</div>
+      <div class="avatar ${friend.color} ${avatarStatusClass(friend)}">${escapeHtml(friend.avatar)}</div>
       <div class="friend-info">
         <div class="friend-topline"><span class="friend-name">${escapeHtml(friend.name)}</span><span class="friend-time">${escapeHtml(friend.time)}</span></div>
-        <span class="friend-preview">${escapeHtml(friend.preview || friend.status || "")}</span>
+        <span class="friend-preview">${escapeHtml(friend.preview || statusView(friend).label)}</span>
       </div>
       ${friend.unread ? `<span class="unread-count">${friend.unread}</span>` : ""}
       ${matchCount ? `<span class="match-count" title="${matchCount} 条匹配消息">${matchCount}</span>` : ""}
@@ -987,7 +994,8 @@ function renderInfo() {
   $("#header-avatar").className = `avatar ${friend.color}`;
   $("#header-avatar").textContent = friend.avatar;
   $("#header-name").textContent = friend.name;
-  $("#header-status").innerHTML = `<i class="status-dot" style="${friend.online ? "" : "background:#aeb8b2"}"></i>${escapeHtml(friend.status)}`;
+  const view = statusView(friend);
+  $("#header-status").innerHTML = `<i class="status-dot ${view.cls}"></i>${escapeHtml(view.label)}`;
   $("#info-avatar").className = `avatar ${friend.color} avatar-lg`;
   $("#info-avatar").textContent = friend.avatar;
   $("#info-name").textContent = friend.name;
@@ -1081,6 +1089,26 @@ const SELF_STATUS = {
   away: { label: "离开", cls: "is-away" },
   invisible: { label: "隐身", cls: "is-invisible" }
 };
+
+/* 别人眼里看到的状态。与「我自己选的状态」是两件事：
+   隐身的人对别人就该显示成离线，没连上的人无论选了什么也只能显示离线。
+   少了这一层换算，切了状态对方永远只看得到「在线 / 离线」二值。 */
+const STATUS_VIEW = {
+  online: { label: "在线", cls: "is-online" },
+  away: { label: "离开", cls: "is-away" },
+  invisible: { label: "离线", cls: "is-offline" },
+  offline: { label: "离线", cls: "is-offline" }
+};
+
+function statusView(friend) {
+  if (!friend || !friend.online) return STATUS_VIEW.offline;
+  return STATUS_VIEW[friend.status] || STATUS_VIEW.online;
+}
+
+/** 我要对外呈现的状态：「在线状态可见」关掉时一律按隐身上报 */
+function outgoingStatus() {
+  return getPref("showOnline") === false ? "invisible" : (localStorage.getItem("habitat_self_status") || "online");
+}
 
 function readFriendPrefs() {
   try { return JSON.parse(localStorage.getItem("habitat_friend_prefs") || "{}"); } catch { return {}; }
@@ -1287,7 +1315,22 @@ function applySelfStatus(key, notify = false) {
   $("#self-status-dot").className = `status-dot ${conf.cls}`;
   $("#self-status-text").textContent = conf.label;
   localStorage.setItem("habitat_self_status", key);
+  /* 光改本地没用 —— 必须上报给服务端，由它广播给其他人。
+     少了这一句，状态就只是本机的一行文字，对方永远看不到。 */
+  reportSelfStatus();
   if (notify) showToast(`已切换为「${conf.label}」状态`);
+}
+
+/**
+ * 把自己的状态推给服务端。
+ *
+ * 三处会调用：切换状态时、连上中继时（重连后服务端的状态已重置为默认，
+ * 不补发的话刷新页面就会从「离开」变回「在线」）、以及「在线状态可见」开关变化时。
+ * 没连上就静默跳过 —— 等 hello 时会自动补发一次。
+ */
+function reportSelfStatus() {
+  if (!relay || !relay.isConnected || !relay.isConnected()) return;
+  relay.sendStatus(outgoingStatus());
 }
 
 /**
@@ -2186,7 +2229,7 @@ function openForwardPicker(message) {
     ? targets.map((f) => `<button class="forward-item" data-forward-to="${escapeHtml(f.id)}">
         <span class="avatar avatar-mint avatar-xs">${escapeHtml(f.avatar || "友")}</span>
         <span class="forward-item-name">${escapeHtml(f.name)}</span>
-        <span class="forward-item-status">${f.online ? "在线" : "离线"}</span>
+        <span class="forward-item-status">${statusView(f).label}</span>
       </button>`).join("")
     : `<div class="forward-empty">没有其他联系人可以转发</div>`;
 
@@ -2310,6 +2353,12 @@ document.addEventListener("click", (event) => {
     setPref(key, on);
     settingRow.querySelector(".toggle")?.classList.toggle("is-on", on);
     if (key === "dark") applyTheme();
+    /* 「在线状态可见」原来是个死开关：能切、能存，但没有任何效果。
+       这里把它接上 —— 关掉即按隐身上报，别人看到的就是离线。 */
+    if (key === "showOnline") {
+      reportSelfStatus();
+      showToast(on ? "已恢复向好友显示在线状态" : "已对好友隐藏在线状态");
+    }
     if (key === "privacyMode") {
       if (on) {
         localStorage.removeItem("habitat_banner_dismissed");
@@ -2795,7 +2844,8 @@ const initAfterAuth = async () => {
         id: u.username, serverId: u.id, name: u.displayName,
         handle: `@${u.username}`, avatar: u.avatar || u.displayName[0],
         color: avatarColor(u.id), online: u.online || false,
-        status: u.online ? "在线" : "离线", preview: "", time: "", unread: 0,
+        /* 服务端已把自选状态一起下发；老版本服务端没有这个字段时退回按在线离线推断 */
+        status: u.status || (u.online ? "online" : "offline"), preview: "", time: "", unread: 0,
       }));
     })
     .catch(() => { friends = []; });
@@ -2857,13 +2907,19 @@ async function connectRelay() {
          那些好友的 online 会一直停留在断线前的旧值。
          所以先全部置 false，再按名单点亮。 */
       const onlineSet = new Set(data.onlineUsers || []);
+      const statusMap = data.statuses || {};
       friends.forEach((f) => {
         f.online = onlineSet.has(f.serverId);
-        f.status = f.online ? "在线" : "离线";
+        /* 用服务端下发的状态表，而不是一律按「在线」显示 ——
+           否则对方明明选了「离开」，我这边刷新后却显示「在线」。 */
+        f.status = f.online ? (statusMap[f.serverId] || "online") : "offline";
       });
       renderFriends(searchQuery);
       renderInfo();
       updateMyPresence();
+      /* 重连后服务端的记录已重置为默认，这里把自己选的状态补发回去，
+         否则刷新一次页面，「离开」就悄悄变回「在线」了。 */
+      reportSelfStatus();
       data.onlineUsers.forEach((uid) => {
         ensureMyKeys().then((my) => {
           /* 每次（重）连都重新推一次公钥，而不是靠 keySentTo 去重。
@@ -2878,7 +2934,7 @@ async function connectRelay() {
     /* 断线时把所有好友标为离线，避免显示「在线」但其实收不到消息。
        重连后 onHello 会用服务端名单重新校准。 */
     relay.onClose(() => {
-      friends.forEach((f) => { f.online = false; f.status = "离线"; });
+      friends.forEach((f) => { f.online = false; f.status = "offline"; });
       renderFriends(searchQuery);
       renderInfo();
       updateMyPresence();
@@ -2943,10 +2999,11 @@ async function connectRelay() {
       renderFriends(searchQuery);
       persistConversations();
     });
-    relay.onPresence((userId, online) => {
+    relay.onPresence((userId, online, status) => {
       const f = friends.find((x) => x.serverId === userId);
-      if (f) { f.online = online; f.status = online ? "在线" : "离线"; }
+      if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }
       renderFriends(searchQuery);
+      renderInfo();
 
       /* 对方上线时补发一次公钥。
          为什么必须补：双方各自在 hello 时只向「当时已在线的」人发公钥。
@@ -2969,6 +3026,18 @@ async function connectRelay() {
           flushPendingOutbound(userId).catch(() => {});
         }).catch(() => {});
       }
+    });
+    /* 对方切换了自选状态（在线 / 离开 / 隐身）——立刻刷新，不用等下次 presence。
+       presence 只在上下线时发一次，光靠它的话「离开」要等对方重连才看得到。 */
+    relay.onStatus((userId, status) => {
+      const f = friends.find((x) => x.serverId === userId);
+      if (!f) return;
+      f.status = status;
+      /* 隐身对别人呈现为离线，但连接其实还在。
+         这里不能顺手把 f.online 置 false —— online 是「消息能不能实时送到」的
+         事实依据，改了它前端会误判要去走离线队列。展示层交给 statusView 换算。 */
+      renderFriends(searchQuery);
+      renderInfo();
     });
     relay.onTyping((fromId) => {
       if (fromId === activeId) {

@@ -75,7 +75,13 @@ app.use(
           此后即使换成 https 也会提示「无法再改为 origin-keyed」，直到缓存过期。
        关掉它可以让控制台干净，且不损失任何本应用需要的能力。 */
     originAgentCluster: false,
-    hsts: CONFIG.IS_PROD ? { maxAge: 15552000, includeSubDomains: true } : false,
+    /* HSTS 的前提是「这个源提供 https」，而不是「这是生产环境」。
+       原来只在 IS_PROD 时下发，于是本地 / 内网部署时浏览器每次导航都要
+       先发一次 http、拿到 302、再重新握手 —— 用户感知到的就是「跳转很慢」。
+       只要开了 TLS 就下发，浏览器记住之后会直接走 https，那次往返就省掉了。 */
+    hsts: CONFIG.TLS_ENABLED && CONFIG.HSTS_MAX_AGE > 0
+      ? { maxAge: CONFIG.HSTS_MAX_AGE, includeSubDomains: true }
+      : false,
     referrerPolicy: { policy: "no-referrer" },
   })
 );
@@ -461,6 +467,10 @@ app.get("/api/users", apiLimiter, authMiddleware, (req, res) => {
       bio: u.bio || "",
       avatarColor: u.avatarColor || "",
       online: onlineIds.has(u.id),
+      /* 首次拉取好友列表时就带上真实状态，
+         否则刷新页面后所有在线好友都先显示成「在线」，要等对方下一次
+         切换状态才纠正过来。getStatus 内部会把未连接的统一成 offline。 */
+      status: store.getStatus(u.id),
     }));
 
   res.json({ users, total: users.length });

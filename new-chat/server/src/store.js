@@ -54,9 +54,17 @@ const isBcryptHash = (value) => typeof value === "string" && /^\$2[aby]?\$\d{2}\
 
 const BCRYPT_ROUNDS = 10;
 
+/* 用户自选的在线状态。注意它与「连接是否在线」是两件事：
+   连接在线是客观事实（决定消息能不能实时送达），
+   自选状态是意愿（决定别人看到我是什么样）。
+   两者必须分开存 —— 早期版本把它们合成一个 online 布尔，
+   结果「离开 / 隐身」这种状态根本无处安放，切了也传不出去。 */
+const SELF_STATUSES = new Set(["online", "away", "invisible"]);
+
 class Store {
   constructor() {
     this.online = new Map(); // userId -> { ws, lastSeen, device }
+    this.statuses = new Map(); // userId -> "online" | "away" | "invisible"
   }
 
   /* ---------- 用户 ---------- */
@@ -178,10 +186,17 @@ class Store {
 
   setOnline(userId, ws, device = "desktop") {
     this.online.set(userId, { ws, lastSeen: Date.now(), device });
+    /* 已有状态就沿用（同一账号多端登录时，后登录的一端不该把前一端
+       选的「离开」冲掉）；没有才落到默认值「在线」。 */
+    if (!this.statuses.has(userId)) this.statuses.set(userId, "online");
   }
 
   setOffline(userId) {
     this.online.delete(userId);
+    /* 离线必须把状态一起清掉。
+       否则用户隐身下线再上线，服务端还记着上次的 invisible，
+       新人 hello 时会拿到一个「人不在、状态却是隐身」的脏数据。 */
+    this.statuses.delete(userId);
   }
 
   isOnline(userId) {
@@ -190,6 +205,31 @@ class Store {
 
   getOnlineUserIds() {
     return [...this.online.keys()];
+  }
+
+  /* ---------- 自选状态 ---------- */
+
+  /** 校验并设置自选状态，非法值一律拒绝（避免前端被塞进任意字符串后渲染异常） */
+  setStatus(userId, status) {
+    if (!SELF_STATUSES.has(status)) return false;
+    this.statuses.set(userId, status);
+    return true;
+  }
+
+  /** 读取时带上「是否真的连着」：没连上就一律 offline，
+      免得前端拿到一个 online 却收不到消息。 */
+  getStatus(userId) {
+    if (!this.online.has(userId)) return "offline";
+    return this.statuses.get(userId) || "online";
+  }
+
+  /** hello 时一次性下发给新上线的人，避免它要等对方下次切换才知道状态 */
+  getStatusMap() {
+    const map = {};
+    for (const [userId, status] of this.statuses) {
+      if (this.online.has(userId)) map[userId] = status;
+    }
+    return map;
   }
 
   /* ---------- 清理 ---------- */

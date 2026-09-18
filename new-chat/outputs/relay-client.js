@@ -87,7 +87,7 @@ class RelayClient {
     this._handlers = {
       open: [], close: [], hello: [], message: [], presence: [], typing: [],
       keyExchange: [], callOffer: [], callAnswer: [], callIce: [], callEnd: [],
-      ack: [], error: [], offlineDelivered: [], recall: [], file: [],
+      ack: [], error: [], offlineDelivered: [], recall: [], file: [], status: [],
     };
   }
 
@@ -120,6 +120,7 @@ class RelayClient {
   onOfflineDelivered(fn) { return this.on("offlineDelivered", fn); }
   onRecall(fn) { return this.on("recall", fn); }
   onFile(fn) { return this.on("file", fn); }
+  onStatus(fn) { return this.on("status", fn); }
 
   /* ---- 连接 ---- */
 
@@ -271,6 +272,12 @@ class RelayClient {
    */
   sendFileChunk(to, payload) { return this._send({ type: "file", to, payload }); }
 
+  /**
+   * 上报自己的在线状态（online / away / invisible）。
+   * 不带 to —— 服务端会广播给所有其他人，这是它与 sendSignal 的关键区别。
+   */
+  sendStatus(status) { return this._send({ type: "status", status }); }
+
   _send(data) {
     if (!this.isConnected()) {
       this._emit("error", { code: "NOT_CONNECTED", message: "未连接到中继服务" });
@@ -291,7 +298,10 @@ class RelayClient {
     switch (envelope.type) {
       case "hello": this._emit("hello", envelope); break;
       case "message": this._emit("message", envelope); break;
-      case "presence": this._emit("presence", envelope.userId, envelope.online); break;
+      /* presence 带上了自选状态：只有 online 布尔的话，对端算不出
+         「在线 / 离开 / 隐身」的区别，切换状态就不会实时反映。 */
+      case "presence": this._emit("presence", envelope.userId, envelope.online, envelope.status); break;
+      case "status": this._emit("status", envelope.userId, envelope.status); break;
       case "typing": this._emit("typing", envelope.from); break;
       case "key-exchange": this._emit("keyExchange", envelope); break;
       case "ack": this._emit("ack", envelope); break;
