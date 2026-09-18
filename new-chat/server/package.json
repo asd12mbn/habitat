@@ -16,6 +16,7 @@
     "test:layout": "node verify-layout.js",
     "test:login": "node verify-login-flow.js",
     "test:lan": "node verify-lan.js",
+    "check:firewall": "node check-firewall.js",
     "cleanup:users": "node cleanup-test-users.js",
     "demo": "node demo-chat.js",
     "pm2:start": "pm2 start ecosystem.config.js --env production",
