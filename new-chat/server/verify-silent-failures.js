@@ -273,6 +273,47 @@ console.log("\n9. catch 块不能在关键路径上什么都不做");
   check("扫描不是空跑（确实扫到了大量 catch 块）", catchCount >= 30, `app.js ${catchCount} 处`);
 }
 
+/* ── 10. 信令 id 口径 ── */
+console.log("\n10. relay 事件里 serverId 与本地 key 的映射");
+{
+  /* envelope.from 是对方的 **serverId**（服务端 UUID）；
+     conversations / activeId 用的是本地 key（username）。
+     两者混用就会「事件收到了、处理器也跑了，但永远不匹配」——
+     onTyping 正是这么坏的：「对方正在输入」一次都没显示过，
+     而 onRead / onRecall 因为老老实实做了映射就没事。 */
+  const handlers = [];
+  const starts = [...app.matchAll(/relay\.on[A-Za-z]+\(/g)].map((m) => m.index);
+  starts.forEach((at, i) => {
+    /* 窗口在**下一个订阅**处收尾。固定长度会跨到隔壁处理器身上，
+       于是报错指到别人头上（onTyping 的问题被报成 onAck）。 */
+    const end = i + 1 < starts.length ? starts[i + 1] : at + 700;
+    handlers.push({ name: app.slice(at, end).match(/relay\.(on[A-Za-z]+)\(/)[1], body: app.slice(at, end) });
+  });
+  /* 只盯「拿事件来源直接比 activeId」这一种。
+     不能一棍子打死所有与 activeId 的比较 —— onAck 的 `key === activeId`
+     两边都是本地 key，是对的，误伤了会逼人把正确的代码改歪。 */
+  const paramsOf = (body) => {
+    const m = body.match(/relay\.on[A-Za-z]+\(\s*\(?([^)]*)\)?\s*=>/);
+    return m ? m[1].split(",").map((s) => s.trim()).filter(Boolean) : [];
+  };
+  const risky = [];
+  for (const h of handlers) {
+    const params = paramsOf(h.body);
+    const cmpRe = /([A-Za-z_$][\w$.]*)\s*(?:===|!==)\s*activeId|activeId\s*(?:===|!==)\s*([A-Za-z_$][\w$.]*)/g;
+    let cm;
+    while ((cm = cmpRe.exec(h.body))) {
+      const operand = cm[1] || cm[2];
+      if (operand === "envelope.from" || params.includes(operand)) risky.push(h);
+    }
+  }
+  const unmapped = risky.filter((h) => !/serverId/.test(h.body)).map((h) => h.name);
+  check("没有处理器拿事件来源（from）直接去比 activeId",
+    unmapped.length === 0, unmapped.join(", "));
+  check("扫描不是空跑（订阅数与映射样板都在）",
+    handlers.length >= 15 && handlers.some((h) => /serverId/.test(h.body)),
+    `${handlers.length} 个订阅，其中 ${risky.length} 个拿来源比 activeId`);
+}
+
 /* ── 运行时：jsdom 里真的数一遍重复 id ── */
 async function runtimeDomTest() {
   console.log("\n6. 运行时 DOM（jsdom 真实渲染后数一遍）");

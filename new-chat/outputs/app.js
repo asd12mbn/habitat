@@ -3213,7 +3213,12 @@ async function connectRelay() {
       }
     });
     relay.onTyping((fromId) => {
-      if (fromId === activeId) {
+      /* fromId 是对方的 **serverId**，activeId 是本地会话 key（username）——
+         这两个不是一回事，直接比就永远不相等，于是「对方正在输入」永远不显示。
+         onRead / onRecall 都做了这层映射，这里漏了。 */
+      const typingFriend = friends.find((f) => f.serverId === fromId);
+      const typingKey = typingFriend ? typingFriend.id : fromId;
+      if (typingKey === activeId) {
         $("#typing-indicator").classList.add("is-visible");
         clearTimeout(_typingTimer);
         _typingTimer = setTimeout(() => $("#typing-indicator").classList.remove("is-visible"), 2000);
