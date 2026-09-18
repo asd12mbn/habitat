@@ -10,7 +10,24 @@ const store = require("./store");
    放在普通消息通道里会被 200ms 间隔卡住，对端看到「消息还在」的窗口期
    就会拉长；而且它本身不携带任何内容（只有一个消息 id），
    和 call-* 一样属于控制面而非数据面。 */
-const SIGNAL_TYPES = new Set(["call-offer", "call-answer", "call-ice", "call-end", "key-exchange", "recall"]);
+/* read（已读回执）也归入信令：它只带消息 id，不含任何内容，
+   和 recall 一样属于控制面。走普通消息通道会被 200ms 间隔卡住，
+   对方看到「已读」就会慢半拍。 */
+const SIGNAL_TYPES = new Set(["call-offer", "call-answer", "call-ice", "call-end", "key-exchange", "recall", "read"]);
+
+/** 客户端自带 id 的白名单校验：1~64 位、只含字母数字与 - _ 。 */
+function normalizeMessageId(raw) {
+  if (typeof raw !== "string") return null;
+  const id = raw.trim();
+  if (!id || id.length > 64) return null;
+  return /^[A-Za-z0-9_-]+$/.test(id) ? id : null;
+}
+
+/* 一条已读回执最多带多少个消息 id。
+   与前端 sendReadReceipts 的 slice(0,100) 保持一致：
+   一次会话里未读上百条时不至于把这条信令撑成几百 KB，
+   多出来的下一轮（切回前台 / 收到新消息）自然会补上。 */
+const MAX_READ_IDS = 100;
 
 function createRelayServer(httpServer) {
   // maxPayload 略高于业务上限：让超大消息能进入业务层，从而返回友好的 TOO_LARGE 错误，
@@ -249,6 +266,23 @@ function createRelayServer(httpServer) {
           relayMessage(userId, envelope.to, { type: "recall", from: userId, payload: { id: String(envelope.payload.id) } });
           return;
         }
+        case "read": {
+          /* 已读回执：只有一串消息 id，服务端依旧读不到任何内容。
+             校验三件事，缺一不可：
+               1. ids 必须是非空数组 —— 空回执是纯噪声；
+               2. 长度封顶 —— 否则一条信令就能把对端打爆，
+                  而它走的是「不限 200ms 间隔」的信令通道，比普通消息更危险；
+               3. 每个 id 必须是非空字符串 —— 对端拿 id 去本地匹配消息，
+                  传个数字或空串会让匹配永远失败，表现为「明明看了却显示未读」。 */
+          const ids = envelope.payload?.ids;
+          if (!Array.isArray(ids) || ids.length === 0) return;
+          const clean = ids.slice(0, MAX_READ_IDS)
+            .map((id) => String(id))
+            .filter((id) => id.length > 0 && id.length <= 128);
+          if (!clean.length) return;
+          relayMessage(userId, envelope.to, { type: "read", from: userId, payload: { ids: clean } });
+          return;
+        }
         case "call-offer":
         case "call-answer":
           if (!envelope.payload) return;
@@ -277,7 +311,11 @@ function createRelayServer(httpServer) {
           safeSend(ws, { type: "error", code: "TOO_LARGE", message: "消息超过大小限制" });
           return;
         }
-        const messageId = crypto.randomUUID();
+        /* 发送端本地生成的 id 优先：同一条消息两端必须同一个 id，
+           否则「已读回执」回来时对不上号（对端回执的是它收到的 id）。
+           只有客户端没给或给得不合规时才由服务端兜底生成 ——
+           不接受任意字符串，避免超长 id 或异常字符污染离线队列与回执匹配。 */
+        const messageId = normalizeMessageId(envelope.id) || crypto.randomUUID();
         const delivered = relayMessage(userId, envelope.to, {
           type: "message", id: messageId, from: userId, to: envelope.to,
           payload: envelope.payload, ts: Date.now(),

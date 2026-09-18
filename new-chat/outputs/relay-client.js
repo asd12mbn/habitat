@@ -87,7 +87,7 @@ class RelayClient {
     this._handlers = {
       open: [], close: [], hello: [], message: [], presence: [], typing: [],
       keyExchange: [], callOffer: [], callAnswer: [], callIce: [], callEnd: [],
-      ack: [], error: [], offlineDelivered: [], recall: [], file: [], status: [],
+      ack: [], error: [], offlineDelivered: [], recall: [], file: [], status: [], read: [],
     };
   }
 
@@ -121,6 +121,7 @@ class RelayClient {
   onRecall(fn) { return this.on("recall", fn); }
   onFile(fn) { return this.on("file", fn); }
   onStatus(fn) { return this.on("status", fn); }
+  onRead(fn) { return this.on("read", fn); }
 
   /* ---- 连接 ---- */
 
@@ -253,7 +254,12 @@ class RelayClient {
 
   /* ---- 发送 ---- */
 
-  sendMessage(to, payload) { return this._send({ type: "message", to, payload }); }
+  /**
+   * @param {string} [id] 发送端本地为这条消息生成的 id。
+   *   带上它，服务端就会沿用这个 id 而不是另生成一个 —— 这样同一条消息
+   *   在两端是同一个 id，「已读回执」回来时才对得上号。
+   */
+  sendMessage(to, payload, id) { return this._send({ type: "message", to, payload, id }); }
 
   /** 通用信令：call-offer / call-answer / call-ice / call-end / key-exchange */
   sendSignal(type, to, payload) { return this._send({ type, to, payload }); }
@@ -311,6 +317,7 @@ class RelayClient {
       case "call-ice": this._emit("callIce", envelope); break;
       case "call-end": this._emit("callEnd", envelope); break;
       case "recall": this._emit("recall", envelope); break;
+      case "read": this._emit("read", envelope); break;
       case "file": this._emit("file", envelope); break;
       case "error": this._emit("error", envelope); break;
       case "pong": break;

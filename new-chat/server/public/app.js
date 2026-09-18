@@ -1036,6 +1036,8 @@ function selectFriend(id) {
   renderFriends($("#friend-search").value);
   renderMessages();
   renderInfo();
+  /* 打开会话即视为已读，回执给对方。后台标签页不算看过。 */
+  if (!document.hidden) sendReadReceipts(id);
   // 手机上切换到聊天页（列表 → 聊天），桌面端无副作用
   enterChatView();
   scrollMessages();
@@ -1456,7 +1458,7 @@ async function sendMessage() {
        否则表现为「消息显示已加密、但对方永远收不到」，
        而控制台之外没有任何提示 —— 这正是最难排查的一类故障。 */
     try {
-      const sent = await sendRemoteText(friend.serverId, text);
+      const sent = await sendRemoteText(friend.serverId, text, outgoing.id);
       if (!sent) showToast("正在与对方交换加密密钥，消息稍后自动送达");
     } catch (error) {
       console.warn("[send] 发送失败", error);
@@ -1668,14 +1670,17 @@ function requestPeerKey(serverId) {
     })
     .catch(() => {});
 }
-async function sendEncryptedTo(serverId, text) {
-  relay.sendMessage(serverId, await encryptFor(serverId, text));
+async function sendEncryptedTo(serverId, text, id) {
+  relay.sendMessage(serverId, await encryptFor(serverId, text), id);
 }
-/** 发送远程消息：无对方公钥时先发起密钥交换，消息进入待发队列 */
-async function sendRemoteText(serverId, text) {
+/**
+ * 发送远程消息：无对方公钥时先发起密钥交换，消息进入待发队列。
+ * @param {string} [id] 发送端本地 id，一路带到服务端 —— 已读回执靠它对号。
+ */
+async function sendRemoteText(serverId, text, id) {
   if (!ecdhSecrets.has(serverId)) {
     const queue = pendingOutbound.get(serverId) || [];
-    queue.push(text);
+    queue.push({ text, id });
     pendingOutbound.set(serverId, queue);
     const my = await ensureMyKeys();
     /* 清掉去重标记再发，保证这次「求密钥」不会被历史记录挡住 */
@@ -1683,7 +1688,7 @@ async function sendRemoteText(serverId, text) {
     relay.sendSignal("key-exchange", serverId, { publicKey: my.pubRaw, needKey: true });
     return false;
   }
-  await sendEncryptedTo(serverId, text);
+  await sendEncryptedTo(serverId, text, id);
   return true;
 }
 /**
@@ -1744,17 +1749,28 @@ async function flushPendingOutbound(serverId) {
   const queue = pendingOutbound.get(serverId);
   if (!queue?.length || !ecdhSecrets.has(serverId)) return;
   pendingOutbound.delete(serverId);
-  for (const text of queue) {
+  for (const raw of queue) {
+    /* 兼容旧格式：早期队列里存的是纯字符串 */
+    const item = typeof raw === "string" ? { text: raw } : raw;
     try {
-      await sendEncryptedTo(serverId, text);
+      await sendEncryptedTo(serverId, item.text, item.id);
     } catch { /* 单条失败不影响其余 */ }
     await new Promise((r) => setTimeout(r, 250));
   }
 }
-async function appendIncoming(key, text) {
+/**
+ * @param {string} key      会话键
+ * @param {string} text     已解密的文本
+ * @param {string} remoteId 发送方为这条消息生成的 id
+ *
+ * remoteId 是已读回执能不能做对的关键：本机原来会给收到的消息**另生成**一个 id，
+ * 于是同一条消息在两端有两个不同的 id，回执回来时根本对不上号。
+ * 现在把发送方的 id 一并存下来，回执时才指得回去。
+ */
+async function appendIncoming(key, text, remoteId) {
   if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };
   const conversation = conversations[key];
-  conversation.messages.push({ id: newMessageId(), from: "them", text, time: nowTime(), status: "已送达" });
+  conversation.messages.push({ id: newMessageId(), remoteId: remoteId || undefined, from: "them", text, time: nowTime(), status: "已送达" });
   const friend = friends.find((f) => f.id === key);
   if (key === activeId) {
     renderMessages();
@@ -1764,6 +1780,90 @@ async function appendIncoming(key, text) {
     friend.time = nowTime();
   }
   renderFriends(searchQuery);
+  persistConversations();
+
+  playMessageSound();
+  notifyIncoming(friend?.name, text);
+  /* 正看着这个会话才算「已读」。页面在后台时不能回执 ——
+     那样对方会看到你明明没看却显示已读。 */
+  if (key === activeId && !document.hidden) sendReadReceipts(key);
+}
+
+/* ── 提示音 ──────────────────────────────────────────────
+   用 WebAudio 现场合成，不引入音频文件：
+   一个 300ms 的短音不需要资源，也就不会有 404、不会增加首屏体积。 */
+let audioCtx = null;
+function playMessageSound() {
+  if (getPref("sound") === false) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    /* 浏览器的自动播放策略会在没有用户交互前挂起 AudioContext，
+       首次播放前先尝试恢复；失败就静默放弃，不打扰用户。 */
+    audioCtx = audioCtx || new Ctx();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    const t0 = audioCtx.currentTime;
+    osc.type = "sine";
+    osc.frequency.value = 620;
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(0.1, t0 + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.3);
+  } catch { /* 没有音频设备时静默 */ }
+}
+
+/* ── 桌面通知 ──────────────────────────────────────────── */
+function notifyIncoming(name, text) {
+  if (getPref("notify") === false) return;
+  if (typeof Notification === "undefined") return;
+  /* 正在看页面还弹通知是纯打扰 —— 只在后台时提醒 */
+  if (!document.hidden) return;
+  if (Notification.permission !== "granted") return;
+  try {
+    const note = new Notification(name || "新消息", { body: String(text || "").slice(0, 80), tag: "habitat-message" });
+    note.onclick = () => { try { window.focus(); } catch { /* 忽略 */ } note.close(); };
+  } catch { /* 部分浏览器在非安全上下文会抛错，忽略即可 */ }
+}
+
+/** 开启「新消息通知」时立刻申请权限 —— 必须借这次点击的手势，
+    否则浏览器会把请求当成自动弹窗直接拒绝，之后就再也弹不出来了。 */
+function requestNotifyPermission() {
+  if (typeof Notification === "undefined" || Notification.permission !== "default") return;
+  try {
+    const result = Notification.requestPermission();
+    if (result && typeof result.then === "function") {
+      result.then((p) => showToast(p === "granted" ? "已开启桌面通知" : "未授予通知权限，可在浏览器地址栏里重新允许"));
+    }
+  } catch { /* 忽略 */ }
+}
+
+/* ── 已读回执 ──────────────────────────────────────────── */
+/**
+ * 把「我已读到哪几条」告诉对方。
+ * 只回执 from:"them" 且带 remoteId 的消息 —— 自己发的消息不需要回执，
+ * 而且只发一次（发过就打上 receipted，避免每次重绘都广播一遍）。
+ */
+function sendReadReceipts(friendId) {
+  /* 关掉「让对方看到我已读」就一个字节都不发 */
+  if (getPref("readReceipt") === false) return;
+  if (!relay || !relay.isConnected || !relay.isConnected()) return;
+  const friend = friends.find((f) => f.id === friendId);
+  const conv = conversations[friendId];
+  if (!friend || !friend.serverId || !conv) return;
+
+  const ids = conv.messages
+    .filter((m) => m.from === "them" && m.remoteId && !m.receipted)
+    .map((m) => m.remoteId);
+  if (!ids.length) return;
+
+  const sent = new Set(ids.slice(0, 100));
+  for (const m of conv.messages) if (m.remoteId && sent.has(m.remoteId)) m.receipted = true;
+  relay.sendSignal("read", friend.serverId, { ids: [...sent] });
   persistConversations();
 }
 
@@ -2272,7 +2372,7 @@ async function forwardTo(friendId) {
      如实告诉用户「只存到了本机」比让他以为对方收到了要好。 */
   if (source.text && relay?.isConnected()) {
     try {
-      const sent = await sendRemoteText(friend.serverId, source.text);
+      const sent = await sendRemoteText(friend.serverId, source.text, entry.id);
       if (!sent) showToast(`正在与 ${friend.name} 交换密钥，消息稍后送达`);
       else showToast(`已转发给 ${friend.name}`);
     } catch (error) {
@@ -2353,6 +2453,10 @@ document.addEventListener("click", (event) => {
     setPref(key, on);
     settingRow.querySelector(".toggle")?.classList.toggle("is-on", on);
     if (key === "dark") applyTheme();
+    /* 开通知必须借这次点击的手势申请权限，晚了浏览器就不给弹了 */
+    if (key === "notify" && on) requestNotifyPermission();
+    /* 关掉「已读回执」只是不再向外发，不影响本机显示 */
+    if (key === "readReceipt") showToast(on ? "对方可以看到你是否已读" : "对方不会再看到已读状态");
     /* 「在线状态可见」原来是个死开关：能切、能存，但没有任何效果。
        这里把它接上 —— 关掉即按隐身上报，别人看到的就是离线。 */
     if (key === "showOnline") {
@@ -2767,6 +2871,12 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") { event.preventDefault(); $("#friend-search").focus(); }
 });
 
+/* 标签页从后台切回前台：把之前没回执的消息补上。
+   后台时收到的消息不能算已读 —— 用户根本没看到。 */
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && activeId) sendReadReceipts(activeId);
+});
+
 let currentUser = null;
 let _typingTimer = null;
 applySelfStatus(localStorage.getItem("habitat_self_status") || "online");
@@ -2961,7 +3071,8 @@ async function connectRelay() {
           showToast("有一条消息解密失败，已自动重新协商密钥，请对方再发一次");
         }
       }
-      await appendIncoming(key, text);
+      /* 把发送方的消息 id 传下去 —— 已读回执要靠它把两端对上号 */
+      await appendIncoming(key, text, msg.id);
     });
     relay.onKeyExchange((envelope) => {
       window.__kxLog = window.__kxLog || [];
@@ -3038,6 +3149,40 @@ async function connectRelay() {
          事实依据，改了它前端会误判要去走离线队列。展示层交给 statusView 换算。 */
       renderFriends(searchQuery);
       renderInfo();
+    });
+    /* 已读回执：对方看了我发的哪几条，把对应消息标成已读。
+       只匹配 from:"me" 的消息 —— 回执里带的 id 是**我这边**生成的 id。 */
+    relay.onRead((envelope) => {
+      const ids = new Set(envelope.payload?.ids || []);
+      if (!ids.size) return;
+      const friend = friends.find((x) => x.serverId === envelope.from);
+      const key = friend ? friend.id : envelope.from;
+      const conv = conversations[key];
+      if (!conv) return;
+      let changed = false;
+      for (const m of conv.messages) {
+        if (m.from === "me" && ids.has(m.id) && m.status !== "已读") {
+          m.status = "已读";
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      if (key === activeId) renderMessages();
+      persistConversations();
+    });
+    /* 送达回执：服务端确认已投递后才把「已发送」改成「已送达」。
+       之前这个事件根本没人监听，消息状态永远停在「已发送」，
+       于是「已读」也就无从谈起了。 */
+    relay.onAck((envelope) => {
+      if (envelope.status !== "delivered" || !envelope.id) return;
+      for (const [key, conv] of Object.entries(conversations)) {
+        const hit = (conv.messages || []).find((m) => m.id === envelope.id && m.from === "me");
+        if (!hit || hit.status !== "已发送") continue;
+        hit.status = "已送达";
+        if (key === activeId) renderMessages();
+        persistConversations();
+        return;
+      }
     });
     relay.onTyping((fromId) => {
       if (fromId === activeId) {
