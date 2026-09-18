@@ -182,8 +182,8 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
        另一个 carol 用来验证「不是当前会话就不该亮」。 */
     window.__probe.setState(
       [
-        { id: "bob", serverId: "srv-bob", username: "bob", displayName: "鲍勃", avatar: "鲍", online: true },
-        { id: "carol", serverId: "srv-carol", username: "carol", displayName: "卡罗尔", avatar: "卡", online: true },
+        { id: "bob", serverId: "srv-bob", username: "bob", name: "鲍勃", displayName: "鲍勃", avatar: "鲍", online: true },
+        { id: "carol", serverId: "srv-carol", username: "carol", name: "卡罗尔", displayName: "卡罗尔", avatar: "卡", online: true },
       ],
       "bob",
     );
@@ -245,9 +245,35 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     check("撤回后换成撤回占位",
       afterRecall.includes("撤回了一条消息") || !!window.document.querySelector("#message-list .is-recalled"),
       afterRecall.includes("撤回了一条消息") ? "" : `实际「${afterRecall.slice(0, 40)}」`);
+
+    /* 来电界面此前**一个测试都没碰过** —— 对方拨号、这边必须弹出接听界面。
+       这条链路断了的表现就是「对方说打给你了，你这边毫无反应」。 */
+    console.log("\n9. 来电界面");
+    const backdrop = window.document.querySelector("#incoming-backdrop");
+    check("基线：来电弹窗初始是收起的", !!backdrop && backdrop.hidden === true,
+      backdrop ? `hidden=${backdrop.hidden}` : "节点不存在");
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: true } });
+    check("对方拨号后弹出接听界面", !!backdrop && backdrop.hidden === false,
+      backdrop && backdrop.hidden === false ? "" : "弹窗没出来");
+    check("来电人显示的是好友名字",
+      (window.document.querySelector("#incoming-name")?.textContent || "").includes("鲍勃"),
+      `实际「${window.document.querySelector("#incoming-name")?.textContent || ""}」`);
+    check("区分视频 / 语音（payload.video）",
+      (window.document.querySelector("#incoming-type")?.textContent || "").includes("视频"),
+      `实际「${window.document.querySelector("#incoming-type")?.textContent || ""}」`);
+
+    /* 负例：别人的挂断不该收掉我正在看的来电 */
+    relay._emit("callEnd", { from: "srv-carol", payload: {} });
+    /* detail 必须随 ok 变 —— 传固定字符串会在测试**通过**时
+       也打印失败文案，看着像挂了（verify-mobile.js 上栽过一次） */
+    const stillOpen = !!backdrop && backdrop.hidden === false;
+    check("无关人员的挂断不会收起来电界面", stillOpen, stillOpen ? "" : "被不相干的人挂断了");
+    relay._emit("callEnd", { from: "srv-bob", payload: {} });
+    check("对方取消后来电界面收起", !!backdrop && backdrop.hidden === true,
+      backdrop && backdrop.hidden === true ? "" : "对方取消了但界面还挂着");
   }
 
-  console.log("\n8. 运行时错误");
+  console.log("\n10. 运行时错误");
   const realErrors = jsErrors.filter((e) => !/Not implemented|Could not parse CSS|Not implemented: HTMLFormElement/i.test(e));
   check("无脚本运行时错误", realErrors.length === 0, realErrors.slice(0, 2).join(" | ") || "无");
 

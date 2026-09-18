@@ -375,7 +375,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（678 项 / 21 个套件）
+# 另开一个终端：一次跑完所有套件（684 项 / 21 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
