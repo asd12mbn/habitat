@@ -6,21 +6,35 @@
  *
  * 用法：node verify-event-ui-defects.js
  *
- * ⚠️ 本脚本会临时改写 public/app.js。结束时无论如何都会还原（try/finally），
- *    另在 os.tmpdir() 留一份备份兜底。别在跑测试的同时编辑 app.js。
+ * 本脚本**不碰**仓库里的 public/app.js：缺陷版写到 os.tmpdir()，
+ * 用 HABITAT_APP_PATH 指给 verify-event-ui.js 去读。
+ *
+ * 为什么非要绕这一圈：早期版本是就地改写 app.js 再还原，看起来有
+ * try/finally 兜底，实际挡不住中断 —— 进程被信号终止时 finally 不执行，
+ * 而在 Windows 上连信号处理器都收不到（Git Bash 的 kill 走 TerminateProcess）。
+ * 实测过一次：跑到一半被超时掐断，仓库里就留下一份带缺陷的 app.js。
+ * **不去写它，才是唯一靠得住的办法。**
  */
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const crypto = require("crypto");
 const { execSync } = require("child_process");
 
 const ROOT = __dirname;
 const APP = path.join(ROOT, "public", "app.js");
-const BACKUP = path.join(os.tmpdir(), "habitat-app.js.eventui-bak");
+/* 缺陷版落在这里，仓库里的 app.js 一个字节都不动 */
+const PATCHED = path.join(os.tmpdir(), "habitat-app.js.patched");
 const RUN = "node verify-event-ui.js";
 
-const original = fs.readFileSync(APP, "utf8");
-fs.writeFileSync(BACKUP, original);
+const sha = (s) => crypto.createHash("sha1").update(s).digest("hex");
+const appHashBefore = sha(fs.readFileSync(APP, "utf8"));
+
+/* 必须归一化行尾：Windows 工作区里 git（autocrlf）会把 app.js 写成 CRLF，
+   而缺陷目标串里的换行写的是 \n。**所有跨行的目标串都会因此匹配不上**，
+   而且只在这台机器上不报，换个检出方式就成了玄学故障。
+   （早期版本靠「用 LF 就地重写 app.js」歪打正着掩盖了这一点。） */
+const original = fs.readFileSync(APP, "utf8").replace(/\r\n/g, "\n");
 
 // [名称, 目标串, 替换串, 期望失败的断言文字]
 const DEFECTS = [
@@ -149,44 +163,82 @@ const DEFECTS = [
     `  /* DEFECT: 不看开关 */`,
     "提示音关掉后收到消息不出声",
   ],
+  [
+    "D20 状态切换：改了数据但不重绘",
+    `         事实依据，改了它前端会误判要去走离线队列。展示层交给 statusView 换算。 */\n      renderFriends(searchQuery);\n      renderInfo();`,
+    `         事实依据，改了它前端会误判要去走离线队列。展示层交给 statusView 换算。 */\n      /* DEFECT: 不重绘 */`,
+    "对方切成「离开」后会话头跟着变",
+  ],
+  [
+    /* 这条守的是源码注释里那条不变量：隐身只是**看起来**离线，
+       顺手把 f.online 置 false 会让前端误判去走离线队列。 */
+    "D21 状态切换：隐身时顺手把 f.online 置 false（破坏不变量）",
+    `      f.status = status;`,
+    `      f.status = status; if (status === "invisible") f.online = false;`,
+    "隐身时 f.online 仍是 true",
+  ],
+  [
+    "D22 断线：改了数据但不重绘",
+    `      friends.forEach((f) => { f.online = false; f.status = "offline"; });\n      renderFriends(searchQuery);\n      renderInfo();`,
+    `      friends.forEach((f) => { f.online = false; f.status = "offline"; });\n      /* DEFECT: 不重绘 */`,
+    "断线后当前会话头显示「离线」",
+  ],
+  [
+    "D23 断线：压根不把好友置离线",
+    `      friends.forEach((f) => { f.online = false; f.status = "offline"; });`,
+    `      /* DEFECT: 不置离线 */`,
+    "断线后当前会话头显示「离线」",
+  ],
+  [
+    /* 「只处理当前会话、漏掉其他人」是这类循环最容易犯的错，
+       而且当前会话那几条断言照样全绿 —— 只有查**另一个**好友才抓得到。 */
+    "D24 断线：只置当前会话好友离线，漏掉其他人",
+    `      friends.forEach((f) => { f.online = false; f.status = "offline"; });`,
+    `      friends.forEach((f) => { if (f.id === activeId) { f.online = false; f.status = "offline"; } });`,
+    "断线后**其他**好友的状态点也熄灭",
+  ],
 ];
 
 let caught = 0;
 let missed = 0;
 
-try {
-  for (const [name, target, replacement, expect] of DEFECTS) {
-    if (!original.includes(target)) {
-      missed += 1;
-      console.log(`\n● ${name}\n   ! 没匹配到目标代码，注入失败（断言措辞或源码变了？）`);
-      continue;
-    }
-    fs.writeFileSync(APP, original.replace(target, replacement));
-    let out = "";
-    try {
-      out = execSync(RUN, { cwd: ROOT, encoding: "utf8" });
-    } catch (e) {
-      out = String(e.stdout || "");
-    }
-    const failedLines = out.split("\n").filter((l) => l.includes("✗")).map((l) => l.trim());
-    /* 命中判据必须是「✗ 行里出现期望文案」。
-       写成 out.includes(expect) 会连通过的 ✓ 行也算命中 ——
-       于是缺陷没被抓到也报「被抓到」，自检自己给出虚假安全感。 */
-    const hit = failedLines.some((l) => l.includes(expect));
-    if (hit) caught += 1; else missed += 1;
-    console.log(`\n● ${name}`);
-    console.log(`   ${hit ? "✓ 被抓到" : "✗ 没抓到（断言形同虚设）"}`);
-    failedLines.slice(0, 4).forEach((l) => console.log(`     ${l}`));
+for (const [name, target, replacement, expect] of DEFECTS) {
+  if (!original.includes(target)) {
+    missed += 1;
+    console.log(`\n● ${name}\n   ! 没匹配到目标代码，注入失败（断言措辞或源码变了？）`);
+    continue;
   }
-} finally {
-  /* 还原必须放在 finally：中途任何一步抛异常，app.js 都得是好的，
-     否则仓库里会留下一份带缺陷的源码。 */
-  fs.writeFileSync(APP, original);
+  /* 缺陷版只写临时文件，仓库里的 app.js 不动 —— 被中断也不会留脏 */
+  fs.writeFileSync(PATCHED, original.replace(target, replacement));
+  let out = "";
+  try {
+    out = execSync(RUN, {
+      cwd: ROOT,
+      encoding: "utf8",
+      env: { ...process.env, HABITAT_APP_PATH: PATCHED },
+    });
+  } catch (e) {
+    out = String(e.stdout || "");
+  }
+  const failedLines = out.split("\n").filter((l) => l.includes("✗")).map((l) => l.trim());
+  /* 命中判据必须是「✗ 行里出现期望文案」。
+     写成 out.includes(expect) 会连通过的 ✓ 行也算命中 ——
+     于是缺陷没被抓到也报「被抓到」，自检自己给出虚假安全感。 */
+  const hit = failedLines.some((l) => l.includes(expect));
+  if (hit) caught += 1; else missed += 1;
+  console.log(`\n● ${name}`);
+  console.log(`   ${hit ? "✓ 被抓到" : "✗ 没抓到（断言形同虚设）"}`);
+  failedLines.slice(0, 4).forEach((l) => console.log(`     ${l}`));
 }
 
-const restored = fs.readFileSync(APP, "utf8") === original;
+try { fs.unlinkSync(PATCHED); } catch {}
+
+/* 收尾自检：本脚本从头到尾不该碰过仓库里的 app.js。
+   判据落在实际内容哈希上，不落在「我有没有调还原函数」这种标志位上。 */
+const appHashAfter = sha(fs.readFileSync(APP, "utf8"));
+const untouched = appHashAfter === appHashBefore;
+
 console.log(`\n──────────────────────────────`);
 console.log(`抓到 ${caught} / ${DEFECTS.length} 个缺陷`);
-console.log(`源码已还原: ${restored ? "是" : "★ 否 —— 务必手动恢复！备份在 " + BACKUP}`);
-if (restored) fs.unlinkSync(BACKUP);
-process.exit(missed === 0 && restored ? 0 : 1);
+console.log(`仓库 app.js 未被改动: ${untouched ? "是" : "★ 否 —— 请 git checkout 恢复！"}`);
+process.exit(missed === 0 && untouched ? 0 : 1);

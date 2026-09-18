@@ -41,7 +41,8 @@
     "test:prefs": "node verify-prefs-features.js",
     "test:silent": "node verify-silent-failures.js",
     "test:eventui": "node verify-event-ui.js",
-    "test:eventui:defects": "node verify-event-ui-defects.js"
+    "test:eventui:defects": "node verify-event-ui-defects.js",
+    "test:eventui:coverage": "node verify-event-ui-coverage.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

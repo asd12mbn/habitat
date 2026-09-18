@@ -34,7 +34,16 @@ function check(label, ok, detail = "") {
   else { failed += 1; console.log(`   ✗ ${label}${detail ? `  ${detail}` : ""}`); }
 }
 
-const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
+/* HABITAT_APP_PATH：注入缺陷验证时用。
+   缺陷版源码写到**临时目录**、从这里指过去，仓库里的 app.js 一个字节都不动 ——
+   否则脚本被中断（超时 / 被杀）就会把仓库留在缺陷版。 */
+const readSrc = (name) =>
+  fs.readFileSync(
+    name === "app.js" && process.env.HABITAT_APP_PATH
+      ? process.env.HABITAT_APP_PATH
+      : path.join(PUBLIC_DIR, name),
+    "utf8",
+  );
 
 (async () => {
   console.log("\n═══ 事件 → 界面 运行时验证 ═══\n");
@@ -230,6 +239,7 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     session: () => callSession,
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
+    friends: () => friends,
   };
 }); // DOMContentLoaded`;
   const anchor = "}); // DOMContentLoaded";
@@ -463,9 +473,51 @@ const readSrc = (name) => fs.readFileSync(path.join(PUBLIC_DIR, name), "utf8");
     check("提示音关掉后收到消息不出声", muted === 0, `start() 仍调用了 ${muted} 次`);
     window.__probe.setPref("sound", true);
     window.__hidden = false;
+
+    /* onStatus 是用户最早报的那个问题（「自己本端切换状态不能实时在对方更新」）
+       的正主。它守着一条**没有断言**的不变量：隐身对别人呈现为「离线」，
+       但 f.online 必须保持 true —— online 是「消息能不能实时送到」的事实依据，
+       顺手置 false 会让前端误判去走离线队列。源码注释写得很清楚，但没人验。 */
+    console.log("\n12. 对方切换状态");
+    relay._emit("presence", "srv-bob", true, "online");
+    const preOnline = headerText();
+    check("前置：对方在线", preOnline.includes("在线"), `实际「${preOnline}」`);
+
+    relay._emit("status", "srv-bob", "away");
+    const awayOk = headerText().includes("离开");
+    check("对方切成「离开」后会话头跟着变", awayOk, `实际「${headerText()}」`);
+
+    relay._emit("status", "srv-bob", "invisible");
+    const invOk = headerText().includes("离线");
+    check("对方隐身后对这边呈现为「离线」", invOk, `实际「${headerText()}」`);
+
+    /* 关键不变量：隐身只是**看起来**离线，连接其实还在 */
+    const bob = window.__probe.friends().find((f) => f.id === "bob");
+    const stillOnline = bob?.online === true;
+    check("隐身时 f.online 仍是 true（置 false 会误判去走离线队列）",
+      stillOnline, `online=${bob?.online}`);
+
+    /* 负例：不认识的人改状态，不该动我这个好友 */
+    relay._emit("status", "srv-ghost", "away");
+    const ghostStill = headerText().includes("离线");
+    check("无关人员的状态变化不会影响已知好友", ghostStill, ghostStill ? "" : "被不相干的人改掉了");
+
+    console.log("\n13. 断线后好友全部置离线");
+    relay._emit("presence", "srv-bob", true, "online");
+    relay._emit("presence", "srv-carol", true, "online");
+    const carolDot = () =>
+      window.document.querySelector('#friend-list [data-friend="carol"] .avatar')?.className || "";
+    const carolOn = /\bavatar-status\b/.test(carolDot());
+    check("前置：另一个好友也在线", carolOn, `实际「${carolDot()}」`);
+
+    relay._emit("close");
+    const closedOk = headerText().includes("离线");
+    check("断线后当前会话头显示「离线」", closedOk, `实际「${headerText()}」`);
+    const carolOff = !/\bavatar-status\b/.test(carolDot());
+    check("断线后**其他**好友的状态点也熄灭（不只当前会话）", carolOff, `实际「${carolDot()}」`);
   }
 
-  console.log("\n12. 运行时错误");
+  console.log("\n14. 运行时错误");
   const realErrors = jsErrors.filter((e) => !/Not implemented|Could not parse CSS|Not implemented: HTMLFormElement/i.test(e));
   check("无脚本运行时错误", realErrors.length === 0, realErrors.slice(0, 2).join(" | ") || "无");
 
