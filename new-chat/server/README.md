@@ -375,7 +375,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（599 项 / 19 个套件）
+# 另开一个终端：一次跑完所有套件（602 项 / 19 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -390,7 +390,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | `npm run test:file`     | 附件传输与通话计时器                                | 29 |
 | `npm run test:crypto`   | 端到端加密实证（线路上无明文 / 第三方解不开）        | 17 |
 | `npm run test:status`   | 在线状态实时同步 + HSTS 直达（含真实两端往返）        | 57 |
-| `npm run test:prefs`    | 提示音 / 桌面通知 / 已读回执（死开关专项）             | 65 |
+| `npm run test:prefs`    | 提示音 / 桌面通知 / 已读回执（死开关专项）             | 68 |
 | `npm run test:layout`   | 三态响应式布局（6 个视口下的栅格与抽屉定位）                   | 33 |
 | `npm run test:mobile`   | 手机端交互落点与触控尺寸（真实点击底部导航）                    | 30 |
 | `npm run test:login`    | 登录流程、过场动画、连接指示灯                           | 26 |

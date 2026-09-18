@@ -497,6 +497,35 @@ const PWD = "chat123456";
     const autoFrame = of(b, "message").filter((m) => m.id !== MY_ID).pop();
     check("兜底 id 是 UUID 形状", /^[0-9a-f-]{36}$/.test(autoFrame?.id || ""), autoFrame?.id);
 
+    /* 离线补投：对方不在线时发的消息，他上线后要能照样回执。
+       flushOffline 重发的是原始 envelope，所以 id 应当原样保留；
+       一旦哪天改成「重新封装一条」，这批消息就永远没有 remoteId，
+       表现为「他明明看了那几条，我这边始终是已送达」。 */
+    await sleep(300);
+    try { if (b.ws.readyState === 1) b.ws.close(); } catch { /* 已断开 */ }
+    await waitFor(() => of(a, "presence").some((m) => m.userId === idB && m.online === false), 5000);
+
+    const OFF_ID = "mOFFLINE1";
+    send(a, { type: "message", to: idB, id: OFF_ID, payload: { ct: "b2ZmbGluZQ==", iv: "AAAA" } });
+    check("对方离线时消息入队（ack 回 queued 而不是 delivered）",
+      await waitFor(() => of(a, "ack").some((m) => m.id === OFF_ID && m.status === "queued")), "");
+
+    b = await connect(accB.token);
+    const gotOfflineMsg = await waitFor(() => of(b, "message").some((m) => m.id === OFF_ID), 6000);
+    check("上线后补投的消息带着同一个 id", gotOfflineMsg, "");
+
+    /* 回执必须用 **B 实际收到的那个 id**，不能写死 OFF_ID。
+       写死的话，即便服务端把 id 换掉了，这条断言照样通过 ——
+       于是「补投时 id 被换掉」这个缺陷只会被上一条抓到，
+       而真正要验的「端到端能对上号」反而没人守。 */
+    const offlineFrame = of(b, "message").find((m) => m.from === idA && m.id !== MY_ID
+      && !/^[0-9a-f-]{36}$/.test(m.id || ""));
+    const offlineId = offlineFrame?.id;
+    send(b, { type: "read", to: idA, payload: { ids: [offlineId].filter(Boolean) } });
+    check("离线期间的消息也能回执（A 收到 read，且 id 与 A 本地一致）",
+      await waitFor(() => of(a, "read").some((m) => (m.payload?.ids || []).includes(OFF_ID))),
+      `B 实际回执的是 ${offlineId}`);
+
     /* 非法自带 id 不采纳。
        注意要等过 RATE_LIMIT_MS —— 连着发会被限流，
        那会把「服务端没转发」和「客户端没发出去」混为一谈。 */
