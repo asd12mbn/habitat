@@ -234,6 +234,13 @@ const readSrc = (name) =>
        （第 8 节的基线断言就是这么被坑了一次。） */
     setState: (list, id) => { friends = list; activeId = id; renderFriends(); renderInfo(); },
     setConversation: (key, msgs) => { conversations[key] = { id: key, messages: msgs }; },
+    /* 必须是**删掉整个键**，不是设成空数组：
+       「会话不存在」和「会话存在但为空」是两条不同的路径，
+       被测的那句 if (!conversations[key]) 只看前者。
+       第一版用 setConversation(key, []) 建了个空会话，缺陷注入后
+       照样通过 —— 断言等于没写。
+       （另外：这段是模板字符串内部，注释里别用反引号，会把它截断。） */
+    dropConversation: (key) => { delete conversations[key]; },
     render: () => renderMessages(),
     startCall: (video) => startCall(friends.find((f) => f.id === activeId), video),
     session: () => callSession,
@@ -515,9 +522,57 @@ const readSrc = (name) =>
     check("断线后当前会话头显示「离线」", closedOk, `实际「${headerText()}」`);
     const carolOff = !/\bavatar-status\b/.test(carolDot());
     check("断线后**其他**好友的状态点也熄灭（不只当前会话）", carolOff, `实际「${carolDot()}」`);
+
+    /* onMessage 是主路径：收到报文 → 解密 → 落库 → 界面。
+       之前只测了尾巴上的 appendIncoming（直接调），中间「解密失败怎么降级、
+       会话不存在会不会丢消息」这两条没人验 —— 而源码注释里特意警告过。 */
+    console.log("\n14. 收到消息（解密 → 落库 → 界面）");
+    const toastText = () => window.document.querySelector("#toast")?.textContent || "";
+    /* 整个会话键都不存在 = 新设备 / 清过缓存后收到第一条消息的场景 */
+    window.__probe.dropConversation("bob");
+    window.__probe.render();
+
+    /* 没有密钥、也没带 spk → decryptFrom 抛 no-key，走降级分支 */
+    relay._emit("message", { from: "srv-bob", id: "srv-1", payload: { ct: "AAAA" } });
+    await new Promise((r) => setTimeout(r, 150));
+    const afterNoKey = listText();
+    const archived = afterNoKey.includes("无法解密");
+    check("会话不存在时照样建档（消息没被丢掉）", archived,
+      archived ? "" : `实际「${afterNoKey.replace(/\s+/g, " ").trim().slice(0, 40)}」`);
+    const readable = afterNoKey.includes("无法解密") && !afterNoKey.includes("[密文]");
+    check("解密失败给的是能看懂的降级文案，不是「[密文]」", readable,
+      readable ? "" : `实际「${afterNoKey.replace(/\s+/g, " ").trim().slice(0, 40)}」`);
+    const toasted = toastText().includes("解密失败");
+    check("首次解密失败会提示（并说明已自动重协商）", toasted, toasted ? "" : `实际「${toastText()}」`);
+
+    /* 负例：连着失败不该每次都弹 —— 那就成了骚扰。
+       先把 toast 改成哨兵值，若第二次又提示过，哨兵就会被覆盖。 */
+    window.document.querySelector("#toast").textContent = "SENTINEL";
+    relay._emit("message", { from: "srv-bob", id: "srv-2", payload: { ct: "AAAA" } });
+    await new Promise((r) => setTimeout(r, 150));
+    const once = toastText();
+    const onlyOnce = once === "SENTINEL";
+    check("连续解密失败只提示一次（不反复骚扰）", onlyOnce, onlyOnce ? "" : `实际「${once}」`);
+
+    /* 正常路径：带上 spk 让 decryptFrom 能解出明文。
+       密码学桩件的 decrypt 是「原样返回」，所以 ct 放明文的 base64 即可 ——
+       这里验的是**链路通不通**，不是密码学对不对。 */
+    const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+    relay._emit("message", {
+      from: "srv-bob", id: "srv-3",
+      /* spk 必须是**合法 base64**：解密前会先 b64decode 它，
+         传个 "stub-spk" 这种非 base64 串会当场抛错，又走回降级分支
+         （第一版就是这么写的，失败信息还指错了方向）。 */
+      payload: { ct: b64("这条是解密出来的明文"), iv: b64("123456789012"), spk: b64("stub-public-key") },
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    const got = listText();
+    const plain = got.includes("这条是解密出来的明文");
+    check("能解密时显示真正的消息内容", plain,
+      plain ? "" : `实际「${got.replace(/\s+/g, " ").trim().slice(-60)}」`);
   }
 
-  console.log("\n14. 运行时错误");
+  console.log("\n15. 运行时错误");
   const realErrors = jsErrors.filter((e) => !/Not implemented|Could not parse CSS|Not implemented: HTMLFormElement/i.test(e));
   check("无脚本运行时错误", realErrors.length === 0, realErrors.slice(0, 2).join(" | ") || "无");
 

@@ -197,6 +197,32 @@ const DEFECTS = [
     `      friends.forEach((f) => { if (f.id === activeId) { f.online = false; f.status = "offline"; } });`,
     "断线后**其他**好友的状态点也熄灭",
   ],
+  [
+    /* 源码注释特意警告过：不能因为「会话还不存在」就把消息丢了 ——
+       新设备 / 清过缓存后收到的第一条消息必然没有对应会话。 */
+    "D25 收到消息：会话不存在时直接丢弃",
+    `  if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };`,
+    `  if (!conversations[key]) return;`,
+    "会话不存在时照样建档",
+  ],
+  [
+    "D26 解密失败：回退成无信息量的「[密文]」",
+    `        text = msg.payload?.ct ? "[收到一条加密消息，当前设备无法解密]" : "[密文]";`,
+    `        text = "[密文]";`,
+    "解密失败给的是能看懂的降级文案",
+  ],
+  [
+    "D27 解密失败：每次都提示（反复骚扰）",
+    `        if (window.__decryptFail === 1) {`,
+    `        if (true) {`,
+    "连续解密失败只提示一次",
+  ],
+  [
+    "D28 收到消息：把 serverId 当成本地 key（不映射）",
+    `      const friend = friends.find((f) => f.serverId === msg.from);\n      const key = friend ? friend.id : msg.from;\n      /* 这里**不能**因为「会话还不存在」就 return 丢弃消息。`,
+    `      const key = msg.from;\n      /* 这里**不能**因为「会话还不存在」就 return 丢弃消息。`,
+    "能解密时显示真正的消息内容",
+  ],
 ];
 
 let caught = 0;
