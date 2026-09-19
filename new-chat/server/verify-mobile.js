@@ -337,6 +337,16 @@ const MOBILE_W = 390;
   check("背景滚动仍然会被拦住（原本的意图不能丢）",
     /e\.preventDefault\(\)/.test(touchmoveBody), "");
 
+  /* —— 会话列表的菜单在触屏上也要能打开 ——
+     它原来**只绑了 contextmenu（右键）**，而手机浏览器长按 <button> 基本不触发它，
+     于是「清空聊天记录」「删除会话」在手机端根本点不到 —— 又一处「电脑端有、手机端没有」。
+     断言：绑定里必须同时有 touchstart 和长按定时器。 */
+  const friendBinding = (appSrc.match(/querySelectorAll\("\[data-friend\]"\)[\s\S]*?\n  \}\);/) || [])[0] || "";
+  check("能定位到会话列表的监听绑定", friendBinding.length > 0, "");
+  check("会话列表支持长按打开菜单（否则手机端点不到「删除会话」）",
+    /addEventListener\("touchstart"/.test(friendBinding) && /setTimeout\(/.test(friendBinding),
+    /addEventListener\("touchstart"/.test(friendBinding) ? "" : "只有 contextmenu，触屏打不开");
+
   console.log(`\n═══ 验证完成：通过 ${pass} 项，失败 ${fail} 项 ═══\n`);
   process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => {

@@ -965,7 +965,51 @@ function renderFriends(query = "") {
     </button>
   `; }).join("") : `<div class="empty-media">${searchingMessages && needle ? "没有好友的聊天记录包含该关键词" : "没有匹配的好友"}</div>`;
   document.querySelectorAll("[data-friend]").forEach((item) => {
-    item.addEventListener("click", () => selectFriend(item.dataset.friend));
+    /* 长按（触屏）也要能打开这个菜单。
+       它原来**只绑了 contextmenu（右键）**，而手机浏览器长按 <button>
+       基本不会触发 contextmenu —— 于是「清空聊天记录」「删除会话」这两项
+       在手机端根本点不到。
+       这和消息操作条是同一个道理（CSS 里早就用 @media (hover:none)
+       给消息操作条做了兜底），只是会话列表这一处漏了。 */
+    let pressTimer = null;
+    let pressOrigin = null;
+    let longPressed = false;
+
+    const cancelPress = () => {
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      pressOrigin = null;
+    };
+
+    item.addEventListener("touchstart", (event) => {
+      if (event.touches.length !== 1) return;
+      const t = event.touches[0];
+      pressOrigin = { x: t.clientX, y: t.clientY };
+      longPressed = false;
+      if (pressTimer) clearTimeout(pressTimer);
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        longPressed = true;
+        contextFriendId = item.dataset.friend;
+        showContextMenu(pressOrigin.x, pressOrigin.y);
+      }, 500);
+    }, { passive: true });
+
+    /* 手指一滑动就取消 —— 否则滚动列表会一路误触菜单 */
+    item.addEventListener("touchmove", (event) => {
+      if (!pressOrigin || !event.touches.length) return;
+      const t = event.touches[0];
+      if (Math.hypot(t.clientX - pressOrigin.x, t.clientY - pressOrigin.y) > 10) cancelPress();
+    }, { passive: true });
+
+    item.addEventListener("touchend", cancelPress);
+    item.addEventListener("touchcancel", cancelPress);
+
+    item.addEventListener("click", () => {
+      /* 长按已经弹过菜单了，紧跟着的那次 click 不该再打开会话 */
+      if (longPressed) { longPressed = false; return; }
+      selectFriend(item.dataset.friend);
+    });
+
     item.addEventListener("contextmenu", (event) => {
       event.preventDefault();
       contextFriendId = item.dataset.friend;
