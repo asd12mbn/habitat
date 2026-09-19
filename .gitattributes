@@ -1,0 +1,41 @@
+# ─────────────────────────────────────────────────────────────
+# 统一行尾符
+#
+# 为什么需要：开发机是 Windows，代码跑在 Linux 上，而仓库所在的机器
+# core.autocrlf=true —— checkout 时会把工作区文件转成 CRLF。
+# 后果分两档：
+#
+#   · 对 .sh 是**致命**的。Linux 上会直接报
+#       /bin/bash^M: bad interpreter: No such file or directory
+#
+#   · 对配置类文件是**隐蔽**的：值末尾会多一个 \r。
+#     读取方若会 trim（server.js 的 line.trim() 就是）则平安无事；
+#     若直接按行取值（`cut -d= -f2`、`awk -F=`）就会把 \r 一起带走 ——
+#     表现为「两边看起来一模一样，就是认证不过」。
+#
+#     2026-09-19 那次 TURN 密码不一致就是这么来的：
+#     .env.example 在工作区是 CRLF，cp 成 .env 之后密码末尾带了回车，
+#     于是 coturn 里存的和应用下发的是两个不同的字符串。
+#
+# 所以这里显式声明：**版本库与工作区一律用 LF**，
+# 不再依赖每台机器的 core.autocrlf 设置。
+# ─────────────────────────────────────────────────────────────
+
+* text=auto eol=lf
+
+# Windows 批处理必须保持 CRLF，否则 cmd.exe 解析会出问题
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 明确标记为二进制，避免被当文本做行尾转换
+*.onnx binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.webp binary
+*.ico  binary
+*.woff binary
+*.woff2 binary
+*.ttf  binary
+*.pdf  binary
