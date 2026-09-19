@@ -281,6 +281,22 @@ const SCRIPTS = discoverScripts();
     new RegExp(`\\|\\|\\s*${target.port}\\b`).test(firewallSrc),
     `期望兜底 ${target.port}`);
 
+  /* nginx 模板也要对齐 —— 它恰恰是**最容易漏**的一处：
+     .env / pm2 / 防火墙脚本都改了，唯独模板里还留着旧端口。
+     部署完就是 502，而应用本身好好的，排查方向很容易跑偏。
+     （这条以前没有，于是 nginx.conf.example 里的 3000 一直没人发现，
+       直到有人照着模板部署才暴露。） */
+  const nginxSrc = read("nginx.conf.example");
+  const nginxPorts = [...nginxSrc.matchAll(/proxy_pass\s+http:\/\/127\.0\.0\.1:(\d+)/g)].map((m) => m[1]);
+  check("nginx.conf.example 有反代目标", nginxPorts.length > 0, `${nginxPorts.length} 处`);
+  check("nginx.conf.example 的反代端口与实际一致",
+    nginxPorts.length > 0 && nginxPorts.every((p) => p === String(target.port)),
+    nginxPorts.length === 0
+      ? "没找到 proxy_pass"
+      : (nginxPorts.every((p) => p === String(target.port))
+        ? `均为 ${target.port}`
+        : `实际是 ${[...new Set(nginxPorts)].join(", ")}，应为 ${target.port}`));
+
   /* ── 6b. README 里的套件数 ──
      这个数改一次就容易错一次（加 test:fresh 时就写错过），而错的地方
      恰恰是别人读 README 判断规模时最依赖的数字。让它自己核对：
