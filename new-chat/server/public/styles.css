@@ -272,7 +272,17 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .message-text { font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
 .message-meta { align-items: center; color: #9aa59f; display: flex; font-size: 10px; gap: 7px; justify-content: flex-end; margin-top: 6px; }
 .message-row:not(.is-me) .message-meta { justify-content: flex-start; }
-.message-status { color: var(--green); display: inline-flex; gap: 1px; }
+.message-status { color: var(--green); display: inline-flex; gap: 1px; transition: color .3s ease; }
+/* 已读 / 未读切换的柔和过渡。
+   文字**立刻**换掉，随后播一段淡入 + 上移归位的动画 ——
+   比直接跳变舒服，又不会让 DOM 在一小段时间里与真实状态不一致。
+   配合 app.js 的 updateMessageStatusUI（只动这一个节点，不整页重绘）。 */
+.message-status-text { display: inline-block; }
+@keyframes messageStatusIn {
+  from { opacity: 0; transform: translateY(-3px); }
+  to   { opacity: 1; transform: none; }
+}
+.message-status.is-changing .message-status-text { animation: messageStatusIn .34s ease; }
 .message-file { align-items: center; display: flex; gap: 10px; min-width: 210px; }
 .file-icon { align-items: center; background: var(--green-soft); border-radius: 8px; color: var(--green); display: flex; height: 36px; justify-content: center; width: 36px; }
 .message-file strong { display: block; font-size: 12px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -81,6 +81,10 @@ class RelayClient {
     this.reconnectDelay = 1500;
     this.maxReconnectDelay = 30000;
     this.pingInterval = null;
+    /* 最近一次收到 pong 的时刻。用它判断连接是不是「半死」——
+       见 _startPing 里的说明。 */
+    this.lastPongAt = 0;
+    this.pongTimeout = 60000;
     this.manuallyClosed = false;
     this.lastError = null;
     this._connecting = false;
@@ -347,7 +351,7 @@ class RelayClient {
       case "read": this._emit("read", envelope); break;
       case "file": this._emit("file", envelope); break;
       case "error": this._emit("error", envelope); break;
-      case "pong": break;
+      case "pong": this.lastPongAt = Date.now(); break;
       default: break;
     }
   }
@@ -356,9 +360,53 @@ class RelayClient {
 
   _startPing() {
     this._stopPing();
+    this.lastPongAt = Date.now();
     this.pingInterval = setInterval(() => {
-      if (this.isConnected()) this._send({ type: "ping" });
+      if (!this.isConnected()) return;
+      /* ★ 半死连接检测。
+         手机切后台、进隧道、Wi-Fi 换 4G 之后，这条 TCP 常常既收不到 close
+         也收不到 error —— readyState 仍是 1，isConnected() 依旧返回 true，
+         于是界面一直显示「已连接」，而消息一条都进不来。
+         服务端收到 ping 会回 pong（src/relay.js），所以用「多久没收到 pong」
+         来判断它是不是真的还活着；超时就主动关掉，让 onclose 走正常重连。 */
+      if (Date.now() - this.lastPongAt > this.pongTimeout) {
+        console.warn("[relay] 心跳超时，判定连接已死，主动断开以触发重连");
+        try { this.ws.close(4000, "心跳超时"); } catch { /* ignore */ }
+        return;
+      }
+      this._send({ type: "ping" });
     }, 25000);
+  }
+
+  /**
+   * 应用回到前台 / 网络恢复时调用。
+   *
+   * 手机浏览器会在后台冻结页面，WebSocket 往往已经断了却**不会**触发 onclose
+   * （进程被挂起，事件没人处理）。等用户切回来，界面还停在「已连接」，
+   * 消息一条也收不到 —— 只能刷新页面。这就是「一端上线后两端都要刷新」的来源。
+   *
+   * 这里主动检查一次：没连上就立刻重连，并把退避清零，
+   * 否则可能要干等最多 30 秒才轮下一次重试。
+   */
+  resume() {
+    if (this.manuallyClosed || !this.token) return;
+    if (this._connecting) return;
+
+    if (this.isConnected()) {
+      /* 还连着，但可能已经半死：太久没 pong 就当作断了，主动关掉重连；
+         否则补打一次 ping，让 lastPongAt 尽快更新。 */
+      if (Date.now() - this.lastPongAt > this.pongTimeout) {
+        console.warn("[relay] 回到前台：心跳已超时，主动重连");
+        try { this.ws.close(4000, "心跳超时"); } catch { /* ignore */ }
+      } else {
+        this._send({ type: "ping" });
+      }
+      return;
+    }
+
+    /* 退避清零：用户刚回到前台，应该立刻连上，而不是等上一轮退避走完。 */
+    this._clearReconnect();
+    this.connect(this.token).catch(() => this._scheduleReconnect());
   }
 
   _stopPing() {

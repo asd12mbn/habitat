@@ -200,6 +200,10 @@ function extractFunction(source, name) {
       "var showToast = window.__t.showToast;",
       "let pendingQuote = null;",
       "function escapeHtml(v){ return String(v).replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#039;'}[c])); }",
+      /* renderQuotePreview 里会调 hydrateIcons 给「取消引用」的 × 补 svg。
+         这里只注入三个函数的片段，图标系统不在场，给个桩即可 ——
+         图标接线本身由下面那条源码级断言守着。 */
+      "function hydrateIcons(){}",
       bodyOf("startReply"),
       bodyOf("clearReply"),
       bodyOf("renderQuotePreview"),
@@ -216,6 +220,17 @@ function extractFunction(source, name) {
     check("预览条显示出来", doc.querySelector("#quote-preview")?.classList.contains("is-visible"));
     check("预览条渲染了摘要文本", (doc.querySelector("#quote-preview")?.textContent || "").includes("这是一条要被引用的消息"));
     check("预览条带取消按钮", !!doc.querySelector("[data-cancel-reply]"));
+
+    /* 取消按钮里的 × 是靠 hydrateIcons 补 svg 的 —— 而预览条是整段 innerHTML
+       重建的，新塞进去的 <span class="icon"> 里没有 svg。
+       漏掉这一句，按钮就是个 20×20 的透明方块：在、能点、但看不见，
+       用户只会觉得「引用之后取消不掉」。这里从源码层面钉住它。 */
+    {
+      const fnBody = extractFunction(appSource, "renderQuotePreview") || "";
+      check("renderQuotePreview 会给取消按钮补图标（否则 × 看不见）",
+        /hydrateIcons\s*\(/.test(fnBody),
+        /hydrateIcons\s*\(/.test(fnBody) ? "" : "renderQuotePreview 里没有 hydrateIcons 调用");
+    }
 
     api.clearReply();
     check("clearReply 后退出引用态", api.getPending() === null);

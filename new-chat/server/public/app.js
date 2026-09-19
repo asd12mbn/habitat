@@ -713,6 +713,10 @@ function renderQuotePreview() {
       <span class="icon icon-close"></span>
     </button>`;
   bar.classList.add("is-visible");
+  /* ⚠️ 上面是整段 innerHTML 重建的，新塞进去的 <span class="icon"> 里**没有 svg**。
+     不补这一句，那个「取消引用」的 × 就是一个 20×20 的透明方块 ——
+     按钮在、能点，但看不见，用户只会觉得「引用之后取消不掉」。 */
+  hydrateIcons(bar);
 }
 
 /**
@@ -1074,7 +1078,7 @@ function renderMessages() {
       </div>`;
     return `<div class="message-row ${isMe ? "is-me" : ""}" data-msg-id="${msgId}">
       ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
-      <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status">${escapeHtml(message.status || "已发送")} <span class="icon icon-check-double"></span></span>` : ""}</div></div>
+      <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status"><span class="message-status-text">${escapeHtml(message.status || "已发送")}</span><span class="icon icon-check-double"></span></span>` : ""}</div></div>
       ${actions}
     </div>`;
   }).join("");
@@ -2036,11 +2040,10 @@ function sendReadReceipts(friendId) {
   persistConversations();
 }
 
-/* 切回页面 = 真的看了一眼：把当前会话攒着的回执补发出去。
-   没有这一步的话，后台期间收到的消息要等下一条消息到来才有机会标已读。 */
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && activeId) sendReadReceipts(activeId);
-});
+/* 注意：切回页面的处理**只在这里写一次**（见文件后段 connectRelay 附近）。
+   这里曾经重复注册过同一个 visibilitychange，两份一模一样 —— 于是每次切回
+   前台都会把回执发两遍。同一个事件注册两处，是这类「看着没问题、实际重复执行」
+   的经典来源。 */
 
 /* ── 音视频通话（WebRTC，信令经中继转发） ── */
 
@@ -2514,8 +2517,42 @@ function setVoicePlayingUI(messageId, playing) {
   if (icon) {
     icon.classList.toggle("icon-pause", playing);
     icon.classList.toggle("icon-play", !playing);
+    /* ⚠️ 必须先清掉里面已有的 svg。
+       hydrateIcons 开头有 `if (el.querySelector("svg")) return` ——
+       不清的话它会认为「这个图标已经渲染过了」直接跳过，
+       于是**类名换了、图标却没换**，表现就是「点了暂停，图标还是暂停」。 */
+    icon.innerHTML = "";
     hydrateIcons(bubble.querySelector(".voice-play"));
   }
+}
+
+/**
+ * 就地更新一条消息的送达状态（已发送 → 已读），带柔和过渡。
+ *
+ * 和 setVoicePlayingUI 是同一个思路：只动那一个节点，不整页重绘 ——
+ * 整页重绘会把 DOM 整个换掉，CSS 过渡根本没机会播（元素都是新的），
+ * 顺带还会把滚动位置拽到底部。
+ *
+ * ⚠️ 文字是**立刻**换掉的，动画只是随后的淡入上移。
+ * 刻意不用「先淡出、再换字」那种写法 —— 那要靠 setTimeout 推迟更新，
+ * 会让 DOM 在一小段时间里与真实状态不一致（同步断言会读到旧值）。
+ * 状态正确性不该被动画推迟。
+ */
+function updateMessageStatusUI(messageId) {
+  if (!messageId) return;
+  const row = document.querySelector(`[data-msg-id="${CSS.escape(messageId)}"]`);
+  const status = row?.querySelector(".message-status");
+  const text = status?.querySelector(".message-status-text");
+  if (!status || !text) return;
+  if (text.textContent === "已读") return;
+
+  text.textContent = "已读";
+  /* 摘掉再加回，配合强制重排让动画可以重复播放
+     （否则同一元素第二次切换时动画不会重放）。 */
+  status.classList.remove("is-changing");
+  void status.offsetWidth;
+  status.classList.add("is-changing");
+  window.setTimeout(() => status.classList.remove("is-changing"), 400);
 }
 
 /* ── 录音 ── */
@@ -3425,11 +3462,26 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") { event.preventDefault(); $("#friend-search").focus(); }
 });
 
-/* 标签页从后台切回前台：把之前没回执的消息补上。
-   后台时收到的消息不能算已读 —— 用户根本没看到。 */
+/* 切回页面 = 真的看了一眼：把当前会话攒着的回执补发出去。
+   后台时收到的消息不能算已读 —— 用户根本没看到。
+
+   ★ 同时**必须检查并恢复连接**。手机浏览器会把后台页面冻结，
+   WebSocket 往往已经断了却不触发 onclose（事件没人处理）。
+   等用户切回来，界面还停在「已连接」，消息一条也收不到 ——
+   只能刷新页面。这正是「一端上线后两端都要刷新才连上」的来源。
+   relay.resume() 会立刻重连并把退避清零，不用干等最多 30 秒。 */
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && activeId) sendReadReceipts(activeId);
+  if (document.hidden) return;
+  if (activeId) sendReadReceipts(activeId);
+  relay?.resume();
 });
+
+/* 网络恢复（比如地铁出隧道、Wi-Fi 切回 4G）时立刻重连，
+   不用等心跳超时（最长 60 秒）或下一轮退避。 */
+window.addEventListener("online", () => relay?.resume());
+/* 桌面端切回窗口同理。visibilitychange 已经覆盖了标签页切换，
+   focus 补上「同一标签页内从别的窗口切回来」这种情况。 */
+window.addEventListener("focus", () => relay?.resume());
 
 let currentUser = null;
 let _typingTimer = null;
@@ -3746,14 +3798,19 @@ async function connectRelay() {
       const conv = conversations[key];
       if (!conv) return;
       let changed = false;
+      const changedIds = [];
       for (const m of conv.messages) {
         if (m.from === "me" && ids.has(m.id) && m.status !== "已读") {
           m.status = "已读";
+          changedIds.push(m.id);
           changed = true;
         }
       }
       if (!changed) return;
-      if (key === activeId) renderMessages();
+      /* 只改那几条消息的状态，**不整页重绘**。
+         整页重绘会把 DOM 整个换掉：过渡动画没机会播（元素是全新的），
+         滚动位置还会被拽到底部 —— 正在翻历史消息时尤其烦。 */
+      if (key === activeId) changedIds.forEach(updateMessageStatusUI);
       persistConversations();
     });
     /* 送达回执：服务端确认已投递后才把「已发送」改成「已送达」。
