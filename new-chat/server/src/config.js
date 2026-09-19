@@ -31,7 +31,11 @@ const NODE_ENV = unquote(process.env.NODE_ENV) || "development";
 const IS_PROD = NODE_ENV === "production";
 
 const WS_PATH = "/relay";
-const HTTP_PORT = num(process.env.PORT, 3000);
+/* 兜底值必须和项目约定一致。
+   这里以前是 3000 —— 忘了 `cp .env.example .env` 时应用会静默监听 3000，
+   而 nginx 反代的是 3101，于是 502；现象和「服务没起来」一模一样，
+   很容易往错误方向排查。兜底值没有理由跟别处不一样。 */
+const HTTP_PORT = num(process.env.PORT, 3101);
 const HOST = unquote(process.env.HOST) || "0.0.0.0";
 
 /* 数据库路径：环境变量优先，默认落在项目内 data/ 目录（跨平台，无需 D 盘） */

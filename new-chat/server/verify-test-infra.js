@@ -311,6 +311,16 @@ const SCRIPTS = discoverScripts();
     new RegExp(`127\\.0\\.0\\.1:${target.port}/healthz`).test(deploySrc),
     `期望探 ${target.port}`);
 
+  /* config.js 的**兜底值**也要是同一个端口。
+     它以前是 3000：忘了 `cp .env.example .env` 时应用会静默监听 3000，
+     而 nginx 反代的是 3101，于是 502 —— 现象和「服务没起来」一模一样。
+     兜底值没有任何理由跟别处不一样。 */
+  const configSrc = stripComments(read("src/config.js"));
+  const configFallback = (configSrc.match(/num\(process\.env\.PORT,\s*(\d+)\)/) || [])[1];
+  check("config.js 的 PORT 兜底值与项目一致",
+    configFallback === String(target.port),
+    `兜底是 ${configFallback}，应为 ${target.port}`);
+
   /* ── 6b. README 里的套件数 ──
      这个数改一次就容易错一次（加 test:fresh 时就写错过），而错的地方
      恰恰是别人读 README 判断规模时最依赖的数字。让它自己核对：

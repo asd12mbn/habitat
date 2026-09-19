@@ -56,10 +56,13 @@ npm run dev               # 端口取自 .env 的 PORT，本项目统一用 3101
 互相发消息即可看到实时投递；点通话按钮可验证 WebRTC 信令。
 
 > **端口口径**：`PORT` 只在 `.env` 里定义（当前 3101），  
-> `src/config.js` 的 `3000` 仅仅是「连 `.env` 都没有」时的兜底。  
-> 历史上脚本、`start.bat` 文案和 `.env` 写过三个不同的端口，  
-> 导致测试连错服务、把假失败当成真故障 —— 现已统一，  
-> 并由 `npm run test:infra` 守住这个约定。
+> `src/config.js` 的兜底值**也是 3101** —— 兜底值没有理由跟别处不一样。  
+> 历史上脚本、`start.bat` 文案、`ecosystem.config.js`、`nginx.conf.example`
+> 和 `deploy.sh` 各写过不同的端口（3000 / 3010 / 3090 / 3101），
+> 导致测试连错服务、把假失败当成真故障；部署时更是直接 502。
+> 现已统一，并由 `npm run test:infra` 守住这个约定 ——
+> 它会逐个检查 `.env` / `start.bat` / `ecosystem.config.js` / `check-firewall.js` /
+> `nginx.conf.example` / `deploy.sh` / `src/config.js` 七处。
 
 ### 局域网 / 手机访问：必须用 HTTPS
 
@@ -391,7 +394,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（778 项 / 22 个套件）
+# 另开一个终端：一次跑完所有套件（779 项 / 22 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -401,7 +404,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | ----------------------- | ----------------------------------------- | -- |
 | `npm run test:actions`  | 消息操作（引用 / 撤回 / 转发 / 保存图片的接线与行为）           | 80 |
 | `npm test`              | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全 / ICE 组装） | 55 |
-| `npm run test:infra`    | 测试基础设施自检（端口口径（含 nginx 模板与 deploy.sh）/ 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 70 |
+| `npm run test:infra`    | 测试基础设施自检（端口口径（含 nginx 模板与 deploy.sh）/ 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 71 |
 | `npm run test:fresh`    | 运行中的服务跑的是不是当前代码（服务自报启动时刻 vs 源码 mtime） | 4 |
 | `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 35 |
 | `npm run test:file`     | 附件传输与通话计时器                                | 29 |
