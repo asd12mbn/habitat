@@ -352,6 +352,23 @@ const SCRIPTS = discoverScripts();
   check("每个 verify-*.js 都串进了 test:all（豁免的另列）", orphan.length === 0,
     orphan.length ? `未串入: ${orphan.join(", ")}` : `豁免 ${NOT_IN_ALL.size} 个`);
 
+  /* 再反过来：test:all 里每个套件都该在 README 的表格里有自己一行。
+     加了套件却忘了写文档，读者就不知道它存在、更不知道它有多少项。
+     （项数本身这里核不了 —— 要知道别的套件有几项就得把它们都跑一遍，
+       而本套件正是 test:all 的第一棒。至少先把「有没有这一行」守住。） */
+  const chainedCmds = (scripts["test:all"] || "").split("&&").map((s) => s.trim());
+  const nameByCmd = {};
+  for (const [name, cmd] of Object.entries(scripts)) if (name !== "test:all") nameByCmd[cmd] = name;
+  const missingRows = [];
+  for (const cmd of chainedCmds) {
+    const name = nameByCmd[cmd];
+    if (!name) continue;
+    const label = name === "test" ? "npm test" : `npm run ${name}`;
+    if (!readmeSrc.includes(`\`${label}\``)) missingRows.push(label);
+  }
+  check("test:all 里每个套件都在 README 表格里有对应行", missingRows.length === 0,
+    missingRows.length ? `缺: ${missingRows.join(", ")}` : `${chainedCmds.length} 个都有`);
+
   /* ── 7. 数据库保持干净 ── */
   console.log("\n7. 数据库无测试残留");
   try {

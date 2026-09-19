@@ -394,7 +394,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（779 项 / 22 个套件）
+# 另开一个终端：一次跑完所有套件（780 项 / 22 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -404,9 +404,9 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | ----------------------- | ----------------------------------------- | -- |
 | `npm run test:actions`  | 消息操作（引用 / 撤回 / 转发 / 保存图片的接线与行为）           | 80 |
 | `npm test`              | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全 / ICE 组装） | 55 |
-| `npm run test:infra`    | 测试基础设施自检（端口口径（含 nginx 模板与 deploy.sh）/ 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 71 |
+| `npm run test:infra`    | 测试基础设施自检（端口口径（含 nginx 模板与 deploy.sh）/ 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致 + 每个套件都有表格行） | 72 |
 | `npm run test:fresh`    | 运行中的服务跑的是不是当前代码（服务自报启动时刻 vs 源码 mtime） | 4 |
-| `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 35 |
+| `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 36 |
 | `npm run test:file`     | 附件传输与通话计时器                                | 29 |
 | `npm run test:crypto`   | 端到端加密实证（线路上无明文 / 第三方解不开）        | 17 |
 | `npm run test:status`   | 在线状态实时同步 + HSTS 直达 + 重连指示灯（含真实两端往返） | 69 |
