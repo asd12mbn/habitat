@@ -505,9 +505,31 @@ app.post("/api/stt", apiLimiter, authMiddleware, express.raw({ type: "audio/*", 
   }
 });
 
-/* --- 健康检查 --- */
+/* --- 健康检查 ---
+ *
+ * 这个端点是**未认证**的（监控要能匿名探活），所以生产环境下不能把内部细节吐出去：
+ *
+ *   onlineUsers —— 未登录就能读到在线用户的**用户名**。对「私密聊天」这种应用
+ *                  等于把在线花名册公开出去；更要命的是它直接给出了
+ *                  一批**确认存在的用户名**，省掉了攻击者猜账号那一步。
+ *   dbPath      —— 泄漏服务器上的绝对路径（顺带暴露了部署目录结构）。
+ *   env         —— 等于告诉对方当前运行模式。这一条尤其讽刺：
+ *                  它正是「当前是开发模式 → 去试 /api/testing/reset-limits」的指路牌。
+ *
+ * 为什么保留 startedAt：lib-resolve-target.js 靠它识别「这个地址是不是栖息地服务」，
+ * 去掉会让目标探测失效。status / users / online / uptimeSec 是监控真正需要的聚合值。 */
 app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", startedAt: STARTED_AT, ...store.debug() });
+  const detail = store.debug();
+  if (CONFIG.IS_PROD) {
+    return res.json({
+      status: "ok",
+      startedAt: STARTED_AT,
+      users: detail.users,
+      online: detail.online,
+      uptimeSec: detail.uptimeSec,
+    });
+  }
+  res.json({ status: "ok", startedAt: STARTED_AT, ...detail });
 });
 
 /* --- 存活探针（供负载均衡/监控使用，极轻量） --- */

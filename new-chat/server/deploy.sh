@@ -11,7 +11,15 @@
 set -euo pipefail
 
 APP_NAME="habitat-relay"
-APP_DIR="/opt/habitat-relay"
+
+# 实际部署目录。
+# 本项目的线上服务器用**宝塔的 Node 项目管理器**托管，目录是
+#   /www/node/chat/habitat
+# 而不是脚本最初写的 /opt/habitat-relay —— 照原样跑会往 /opt 里塞一份新代码，
+# 线上跑的却还是旧文件，症状就是「明明部署了却不生效」。
+# 换机器时用环境变量覆盖：APP_DIR=/your/path sudo -E bash deploy.sh
+APP_DIR="${APP_DIR:-/www/node/chat/habitat}"
+
 NODE_MAJOR=20
 
 info()  { echo -e "\033[32m[✓]\033[0m $*"; }
@@ -20,6 +28,17 @@ fail()  { echo -e "\033[31m[✗]\033[0m $*" >&2; exit 1; }
 
 # ── 0. 前置检查 ──────────────────────────────────────────────
 [[ $EUID -eq 0 ]] || fail "请用 root 或 sudo 运行本脚本"
+
+# 禁止「在目标目录里跑自己」。
+# 第 2 步是「先 rm -rf 目标文件，再从**当前目录** cp 过去」——
+# 如果 cwd 恰好就是 APP_DIR，那就是先删掉源文件、再去复制一个已经不存在的文件，
+# server.js 会被直接删没，而且因为 set -e 会立刻中断，连回滚的机会都没有。
+# 这个脚本必须在一个**独立的代码副本目录**里运行。
+if [[ -d "$APP_DIR" && "$(realpath .)" == "$(realpath "$APP_DIR")" ]]; then
+    fail "当前目录就是 APP_DIR（$APP_DIR）。
+         在目标目录里运行会把源文件删掉。
+         请把代码放到另一个目录（例如 /root/habitat-src）再运行。"
+fi
 
 # 判断发行版包管理器（阿里云 ECS 常见 Alibaba Cloud Linux / CentOS / Ubuntu）
 if command -v apt-get >/dev/null 2>&1; then
@@ -107,13 +126,26 @@ if ! command -v pm2 >/dev/null 2>&1; then
 fi
 
 info "启动 / 重载服务 ..."
+
+# 判断 3101 是否已被**别的**托管方式占着 —— 宝塔的 Node 项目管理器就是这种。
+# 如果不管三七二十一 pm2 start，就会变成两个进程抢同一个端口，
+# 症状是「一会儿能连一会儿连不上」，比服务彻底挂掉还难查。
+# （用 grep -q 直接吃退出码，避免 `set -e` 在「没匹配到」时把脚本带崩。）
+port_in_use() { ss -ltn 2>/dev/null | grep -q ":${1}[[:space:]]"; }
+
 if pm2 describe "$APP_NAME" >/dev/null 2>&1; then
     pm2 reload ecosystem.config.js --env production --update-env
+    pm2 save
+elif port_in_use "${PORT:-3101}"; then
+    warn "端口 ${PORT:-3101} 已被占用，但 pm2 里没有 $APP_NAME"
+    warn "  → 说明服务由别的方式托管（宝塔 Node 项目管理器属于这种）"
+    warn "  → 已跳过 pm2 启动，避免两个进程抢同一端口"
+    warn "  → 请到面板点「重启」，新代码才会生效"
 else
     pm2 start ecosystem.config.js --env production
+    pm2 save
+    pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || warn "开机自启配置失败，可手动执行 pm2 startup"
 fi
-pm2 save
-pm2 startup systemd -u root --hp /root >/dev/null 2>&1 || warn "开机自启配置失败，可手动执行 pm2 startup"
 
 # ── 6. 冒烟验证 ──────────────────────────────────────────────
 sleep 2
@@ -133,8 +165,8 @@ cat <<EOF
   部署完成
 ════════════════════════════════════════════
   直连试运行 : http://$PUBLIC_IP:3101
-  查看日志   : pm2 logs $APP_NAME
-  重启服务   : pm2 restart $APP_NAME
+  查看日志   : pm2 logs $APP_NAME   /   宝塔面板 → Node 项目 → 日志
+  重启服务   : pm2 restart $APP_NAME   /   宝塔面板 → Node 项目 → 重启
   配置目录   : $APP_DIR/.env
   数据文件   : $APP_DIR/data/habitat.db
 
