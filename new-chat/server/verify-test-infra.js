@@ -327,7 +327,11 @@ const SCRIPTS = discoverScripts();
      test:all 里到底串了几个套件，README 就得写几。 */
   console.log("\n6b. README 与 test:all 的套件数一致");
   const scripts = JSON.parse(read("package.json")).scripts || {};
-  const chained = (scripts["test:all"] || "").split("&&").length;
+  /* test:all 现在是一层包装（run-all.js，跑完顺便核对 README 的项数），
+     真正的链在 test:all:chain 里。这里要读**链**，不是包装。
+     留个兜底：万一有人把包装去掉、链改回 test:all，也别因此报错。 */
+  const chainScript = scripts["test:all:chain"] || scripts["test:all"] || "";
+  const chained = chainScript.split("&&").length;
   const readmeSrc = read("README.md");
   /* 括号可能是全角也可能是半角，别只认一种 —— 第一版只认全角，
      README 里换了个括号就报「没找到」，而数其实写对了。 */
@@ -348,7 +352,7 @@ const SCRIPTS = discoverScripts();
     .readdirSync(__dirname)
     .filter((f) => /^verify-.*\.js$/.test(f))
     .filter((f) => !NOT_IN_ALL.has(f));
-  const orphan = allSuiteFiles.filter((f) => !(scripts["test:all"] || "").includes(f));
+  const orphan = allSuiteFiles.filter((f) => !chainScript.includes(f));
   check("每个 verify-*.js 都串进了 test:all（豁免的另列）", orphan.length === 0,
     orphan.length ? `未串入: ${orphan.join(", ")}` : `豁免 ${NOT_IN_ALL.size} 个`);
 
@@ -356,7 +360,7 @@ const SCRIPTS = discoverScripts();
      加了套件却忘了写文档，读者就不知道它存在、更不知道它有多少项。
      （项数本身这里核不了 —— 要知道别的套件有几项就得把它们都跑一遍，
        而本套件正是 test:all 的第一棒。至少先把「有没有这一行」守住。） */
-  const chainedCmds = (scripts["test:all"] || "").split("&&").map((s) => s.trim());
+  const chainedCmds = chainScript.split("&&").map((s) => s.trim());
   const nameByCmd = {};
   for (const [name, cmd] of Object.entries(scripts)) if (name !== "test:all") nameByCmd[cmd] = name;
   const missingRows = [];
