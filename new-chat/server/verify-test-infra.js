@@ -297,6 +297,20 @@ const SCRIPTS = discoverScripts();
         ? `均为 ${target.port}`
         : `实际是 ${[...new Set(nginxPorts)].join(", ")}，应为 ${target.port}`));
 
+  /* deploy.sh 同样要对齐，而且它的错法特别阴：
+     它一边往 .env 写 PORT，一边用**同一个端口**做健康检查。
+     写错的话 —— pm2 注入的 PORT 优先级高于 .env，会盖掉 .env 里的值 ——
+     应用实际监听的端口和脚本探测的端口不一致，脚本就报「健康检查失败」，
+     而服务本身好好的。排查方向会完全跑偏到「服务没起来」上。 */
+  const deploySrc = read("deploy.sh");
+  const deployPort = (deploySrc.match(/^PORT=(\d+)/m) || [])[1];
+  check("deploy.sh 写进 .env 的 PORT 与实际一致",
+    deployPort === String(target.port),
+    `脚本里是 ${deployPort}，实际 ${target.port}`);
+  check("deploy.sh 的健康检查探的是同一个端口",
+    new RegExp(`127\\.0\\.0\\.1:${target.port}/healthz`).test(deploySrc),
+    `期望探 ${target.port}`);
+
   /* ── 6b. README 里的套件数 ──
      这个数改一次就容易错一次（加 test:fresh 时就写错过），而错的地方
      恰恰是别人读 README 判断规模时最依赖的数字。让它自己核对：

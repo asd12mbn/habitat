@@ -209,7 +209,7 @@ new-chat/server/
 | 22   | SSH             | 必须                 |
 | 80   | HTTP（证书校验 + 跳转） | 必须                 |
 | 443  | HTTPS / WSS     | 必须                 |
-| 3000 | 直连试运行           | 仅调试期，套上 nginx 后请关闭 |
+| 3101 | 直连试运行           | 仅调试期，套上 nginx 后请关闭 |
 
 ### 2. 上传代码
 
@@ -231,7 +231,7 @@ sudo bash deploy.sh
 
 脚本是**幂等**的，重复执行只会更新代码并重载服务，不会重复安装或覆盖你的 `.env`。
 
-部署完成后可直接访问 `http://<公网IP>:3000` 验证。
+部署完成后可直接访问 `http://<公网IP>:3101` 验证。
 
 ### 4. 配置域名与 HTTPS（强烈建议）
 
@@ -256,7 +256,7 @@ sudo certbot --nginx -d 你的域名
 
 完成后访问 `https://你的域名`。前端会自动推导 `wss://` 地址，无需修改任何配置。
 
-最后回到阿里云控制台，**删除 3000 端口的安全组规则**，只保留 80 / 443。
+最后回到阿里云控制台，**删除 3101 端口的安全组规则**，只保留 80 / 443。
 
 ### 5. 日常运维
 
@@ -284,7 +284,7 @@ sqlite3 /opt/habitat-relay/data/habitat.db ".backup '/root/backup/habitat-$(date
 | 变量                                                | 默认                 | 说明                                                                                           |
 | ------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------- |
 | `NODE_ENV`                                        | `development`      | `production` 时强制校验 `TOKEN_SECRET` 强度                                                         |
-| `PORT`                                            | `3000`             | 监听端口                                                                                         |
+| `PORT`                                            | `3101`             | 监听端口                                                                                         |
 | `HOST`                                            | `0.0.0.0`          | 监听地址                                                                                         |
 | `TOKEN_SECRET`                                    | —                  | **生产必改**。生成：`node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"` |
 | `PUBLIC_URL`                                      | 空                  | 留空 = 按请求 Host 自动推导（推荐）。用了 CDN / 端口映射时才手动填                                                    |
@@ -391,7 +391,7 @@ cd new-chat/server
 # 启动一个测试实例
 PORT=3011 node server.js
 
-# 另开一个终端：一次跑完所有套件（776 项 / 22 个套件）
+# 另开一个终端：一次跑完所有套件（778 项 / 22 个套件）
 BASE=http://127.0.0.1:3011 npm run test:all
 ```
 
@@ -401,7 +401,7 @@ BASE=http://127.0.0.1:3011 npm run test:all
 | ----------------------- | ----------------------------------------- | -- |
 | `npm run test:actions`  | 消息操作（引用 / 撤回 / 转发 / 保存图片的接线与行为）           | 80 |
 | `npm test`              | 服务端端到端（健康检查 / 鉴权 / 中继 / 信令 / 离线补投 / 边界安全 / ICE 组装） | 55 |
-| `npm run test:infra`    | 测试基础设施自检（端口口径**含 nginx 模板** / 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 68 |
+| `npm run test:infra`    | 测试基础设施自检（端口口径（含 nginx 模板与 deploy.sh）/ 清理逻辑 / 限流器 / 脚本接线 / README 与 test:all 套件数一致） | 70 |
 | `npm run test:fresh`    | 运行中的服务跑的是不是当前代码（服务自报启动时刻 vs 源码 mtime） | 4 |
 | `npm run test:perf`     | 加载性能（gzip 压缩 / 缓存策略 / 启动并发）               | 35 |
 | `npm run test:file`     | 附件传输与通话计时器                                | 29 |
@@ -805,7 +805,7 @@ HABITAT_ALLOW_STALE_SERVER=1 npm run test:all
 ```
 
 **服务起不来，日志报 `EADDRINUSE`**  
-端口被占用。`lsof -i:3000` 找到进程，或换 `PORT=3011`。
+端口被占用。`lsof -i:3101` 找到进程，或换 `PORT=3111`。
 
 **手机能打开页面但消息发不出去**  
 检查 WebSocket 是否被拦。浏览器 → F12 → Network → WS，  
@@ -975,7 +975,7 @@ npm run gen:cert     # 生成含局域网 IP 的自签证书
 - [ ] `TOKEN_SECRET` 已改为随机值，且未提交进版本库
 - [ ] `.env` 与 `data/` 已在 `.gitignore` 中（本仓库已配置）
 - [ ] 已配置 HTTPS，且访问时无证书警告
-- [ ] 阿里云安全组已关闭 3000 端口，只留 80 / 443
+- [ ] 阿里云安全组已关闭 3101 端口，只留 80 / 443
 - [ ] `TRUST_PROXY` 设置为实际代理层数（不是 `true`）
 - [ ] 数据库有定期备份
 - [ ] 若不需要开放注册，已设 `ALLOW_REGISTER=false`
