@@ -2162,6 +2162,44 @@ function currentIceServers() {
 const CALL_DROP_GRACE_MS = 3000;
 /* 呼叫无人接听的超时。注意它只在**呼叫阶段**有效，接通即撤（见 createPC）。 */
 const CALL_RING_TIMEOUT_MS = 45000;
+/* ICE 协商阶段的超时。它和「无人接听」是**两件事**：
+   对方可能已经接听了，但两端一直协商不出可用的候选对。
+   原来只有呼叫阶段那个 45s 超时，这种情况下会误报「对方无响应」——
+   而对方明明接了。给一个独立的、更短的连接超时，才能把话说准。 */
+const CALL_CONNECT_TIMEOUT_MS = 22000;
+
+/**
+ * 把「连不上」翻译成一句**能照着排查**的话。
+ *
+ * 判据是候选类型：跨网络通话能不能通，取决于有没有 relay 候选
+ * （即流量有没有走 TURN 转发）。只有 host/srflx 时，双方都在对称型 NAT
+ * 后面就永远连不上 —— 而界面只会一直显示「正在连接」，用户完全无从判断
+ * 该去查什么。这里把「卡住」变成一句可执行的话。
+ */
+function describeIceFailure(stats = {}) {
+  const relayCount = stats.relay || 0;
+  const direct = (stats.host || 0) + (stats.srflx || 0) + (stats.prflx || 0);
+  if (relayCount) {
+    return "连接超时：已拿到中继候选但没连通 —— TURN 服务可能不可达或凭据无效。看服务端启动日志有没有 TURN 告警";
+  }
+  if (direct) {
+    return "连接超时：只有直连候选、没有中继候选 —— TURN 没生效。请检查 TURN_URLS / TURN_USERNAME / TURN_CREDENTIAL，以及 3478、5349 端口是否放行";
+  }
+  return "连接超时：一个 ICE 候选都没收集到 —— 检查麦克风权限，以及 STUN 是否可达";
+}
+
+/** 给通话装上 ICE 阶段的连接超时（callSession 建好之后才能调用） */
+function armConnectTimer(pc) {
+  if (!callSession || callSession.pc !== pc) return;
+  if (callSession.connectTimer) clearTimeout(callSession.connectTimer);
+  callSession.connectTimer = setTimeout(() => {
+    if (!callSession || callSession.pc !== pc) return;
+    if (pc.connectionState === "connected") return;
+    const detail = describeIceFailure(pc.__iceStats);
+    endCall(false);
+    showToast(detail);
+  }, CALL_CONNECT_TIMEOUT_MS);
+}
 
 let callSession = null;
 let incomingOffer = null;
@@ -2248,6 +2286,7 @@ function showCallOverlay(friend, video) {
 function teardownCall() {
   if (callSession?.ringTimer) clearTimeout(callSession.ringTimer);
   if (callSession?.dropTimer) clearTimeout(callSession.dropTimer);
+  if (callSession?.connectTimer) clearTimeout(callSession.connectTimer);
   callSession?.localStream?.getTracks().forEach((t) => t.stop());
   try { callSession?.pc?.close(); } catch {}
   const remote = $("#call-remote-video");
@@ -2280,8 +2319,15 @@ function createPC(serverId, wantVideo) {
   if (!wantVideo) {
     try { pc.addTransceiver("video", { direction: "sendrecv" }); } catch { /* 老浏览器忽略 */ }
   }
+  /* 记下拿到的候选类型 —— 连接超时时靠它判断到底是
+     「TURN 没生效」还是「网络根本不通」，而不是笼统地说一句「连接失败」。 */
+  const iceStats = { host: 0, srflx: 0, prflx: 0, relay: 0 };
+  pc.__iceStats = iceStats;
   pc.onicecandidate = (event) => {
-    if (event.candidate && relay) relay.sendSignal("call-ice", serverId, { candidate: event.candidate.toJSON() });
+    if (!event.candidate) return;
+    const type = event.candidate.type || "unknown";
+    iceStats[type] = (iceStats[type] || 0) + 1;
+    if (relay) relay.sendSignal("call-ice", serverId, { candidate: event.candidate.toJSON() });
   };
   pc.ontrack = (event) => {
     const remote = $("#call-remote-video");
@@ -2317,13 +2363,16 @@ function createPC(serverId, wantVideo) {
          同时撤掉抖动宽限计时器，避免它迟到一步把已经恢复的通话挂掉。 */
       if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }
       if (callSession.dropTimer) { clearTimeout(callSession.dropTimer); callSession.dropTimer = null; }
+      if (callSession.connectTimer) { clearTimeout(callSession.connectTimer); callSession.connectTimer = null; }
       setCallStatus("通话中"); lastCallError = "";
       /* 接通后按钮要「亮起来」—— 这是「正在呼叫」和「通话中」唯一的状态分界点 */
       syncCallButtons();
     }
     if (pc.connectionState === "failed") {
+      if (callSession.connectTimer) { clearTimeout(callSession.connectTimer); callSession.connectTimer = null; }
+      const detail = describeIceFailure(pc.__iceStats);
       endCall(false);
-      showToast(lastCallError || "通话连接失败，可能是网络不通（如双方均在严格 NAT 下需服务器配置 TURN）");
+      showToast(lastCallError || detail);
     }
     if (pc.connectionState === "disconnected") {
       /* WebRTC 的 disconnected 经常是**短暂**的：切 WiFi、弱网抖动、
@@ -2359,12 +2408,15 @@ async function startCall(friend, video) {
   }
   const pc = createPC(friend.serverId, video);
   localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
-  callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null };
+  callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null, connectTimer: null };
   showCallOverlay(friend, video);
   setCallStatus("正在呼叫…");
   callSession.ringTimer = setTimeout(() => {
     if (callSession) { endCall(true); showToast("对方无响应，通话已取消"); }
   }, CALL_RING_TIMEOUT_MS);
+  /* 独立的 ICE 连接超时：对方接了但一直协商不出候选对时，
+     靠它给出可执行的提示，而不是让界面无限停在「正在连接」。 */
+  armConnectTimer(pc);
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   relay.sendSignal("call-offer", friend.serverId, { sdp: offer.sdp, video, fromName: currentUser?.displayName || "好友" });
@@ -2385,12 +2437,13 @@ async function acceptIncomingCall() {
   }
   const pc = createPC(from, !!payload.video);
   localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
-  callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null };
+  callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null, connectTimer: null };
   /* 这里必须传 friend（有 name / avatar 的对象），不能传 callSession ——
      showCallOverlay 读的是 friend.name / friend.avatar，而 callSession 上
      只有 peerName，结果接听方看到的对方名字是 undefined。 */
   showCallOverlay(friend || { name: "好友", avatar: "友" }, callSession.video);
   setCallStatus("正在接通…");
+  armConnectTimer(pc);
   try {
     await pc.setRemoteDescription({ type: "offer", sdp: payload.sdp });
     const answer = await pc.createAnswer();
