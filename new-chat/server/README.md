@@ -312,6 +312,37 @@ sqlite3 /opt/habitat-relay/data/habitat.db ".backup '/root/backup/habitat-$(date
 
 默认只配了 Google STUN。**只有 STUN 时，两台设备若都在对称型 NAT（常见于 4G / 企业网）后面，通话会连不通** —— 表现为"对方响铃但接通后无画面/无声音"。
 
+### ⚠️ 最容易漏的一步：中继端口范围
+
+TURN 有**两个**平面，很多人只开了第一个就以为配好了：
+
+| 平面 | 走什么端口 | 只开它会怎样 |
+| --- | --- | --- |
+| **控制面**（Allocate，分配中继地址） | 3478 | `npm run check:turn` **全绿** |
+| **媒体面**（音视频真正传输） | coturn 的 `min-port`~`max-port`，默认 **49152-65535/UDP** | **跨网络通话一直连不上** |
+
+**关键在于中继端口是随机分配的。** 实测遇到过安全组只放行了 `49160-49200`（41 个端口）
+而 coturn 默认范围是 16384 个 —— 于是只有约 **0.25%** 的通话能成功；
+而 `check:turn` 恰好分到放行范围内的端口时，它会**全绿**，极具误导性。
+
+**正确做法**：让安全组放行的范围与 coturn 的 `min-port`/`max-port` **完全一致**。
+
+```bash
+# 先看 coturn 实际用哪个范围（没配就是默认 49152-65535）
+grep -E "min-port|max-port|external-ip|listening-port" /etc/turnserver.conf
+```
+
+然后在云安全组放行：
+
+- **UDP 3478** + **TCP 3478**（控制面）
+- **UDP 49152-65535**（媒体面，**别只开一小段**）
+
+另外：coturn 在 NAT 后面时必须正确配置 `external-ip=公网IP/内网IP`，
+否则它会把自己的内网地址当成中继地址发出去，外面根本连不上。
+
+**排查顺序**：`npm run check:turn`（控制面）→ 启动日志里的
+`[config] ICE: STUN + TURN 已下发`（确认下发到客户端）→ 安全组端口范围（媒体面）。
+
 生产环境建议补一个 TURN 中继：
 
 **方案 A：自建 coturn**

@@ -327,11 +327,21 @@ async function checkOne(url, creds) {
          check:turn 全绿、但跨网络通话一直连不上 ——
        因为「能分配地址」和「媒体能通过」是两件事。 */
     console.log("");
-    console.log("  ⚠️ 但这份检查只证明**控制面**通（Allocate 走 3478）。");
-    console.log("     通话的音视频走的是 TURN 分配的**中继端口范围**（默认 49152-65535/UDP）。");
-    console.log("     如果云安全组只放行了 3478，会出现「这里全绿、跨网络却一直连不上」——");
-    console.log("     请确认安全组/防火墙放行：UDP 3478 + UDP 49152-65535（+ TCP 3478 备用）。");
-    console.log("     另：coturn 若在 NAT 后面，还需正确配置 external-ip。");
+    /* ★ 这里说的「中继端口范围」是本项目踩过的最大一个坑，务必读完。
+       中继端口是**随机分配**的。如果安全组只放行了一小段（实测遇到过
+       只开 49160-49200 的），那么绝大多数通话的中继端口都会被拦 ——
+       而**这次检查恰好分到放行范围内的端口时，它会全绿**，极具误导性。
+       正确做法：让安全组放行的范围与 coturn 的 min-port/max-port **完全一致**。
+       先确认 coturn 的实际范围：
+         grep -E "min-port|max-port|external-ip|listening-port" /etc/turnserver.conf
+       没配就是默认 49152-65535，建议整段放行 UDP。 */
+    console.log("  ⚠️ 这份检查只证明**控制面**通（Allocate 走 3478）。");
+    console.log("     通话的音视频走 TURN 分配的**中继端口**，而它是**随机**的 ——");
+    console.log("     安全组只放行一小段时，绝大多数通话会被拦，");
+    console.log("     而这次检查恰好分到放行内的端口就会全绿（极具误导性）。");
+    console.log("     请让安全组放行范围与 coturn 的 min-port/max-port 完全一致：");
+    console.log("       grep -E \"min-port|max-port|external-ip\" /etc/turnserver.conf");
+    console.log("     没配即默认 49152-65535，建议整段放行 UDP。");
     process.exit(0);
   }
   console.log("  ✗ 有未通过项，见上面逐条说明。");
