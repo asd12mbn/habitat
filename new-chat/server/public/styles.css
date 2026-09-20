@@ -1141,3 +1141,77 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
 .auth-page-enter { animation: authIn .4s cubic-bezier(.33, 1, .38, 1); }
 .auth-page-exit { animation: authOut .3s ease forwards; }
 @keyframes authOut { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-16px); } }
+
+/* ══════════════════════════════════════════════════════════════
+   入场过渡（#6）
+
+   本文件里大量元素靠 `[hidden] { display: none !important }` 或
+   `.is-visible { display: flex }` 切显隐。**display 从 none 变回来的那一帧，
+   元素上一帧还不在渲染树里，普通 transition 根本不会跑** ——
+   所以这些地方一直是「啪」地出现，一点过渡都没有。
+
+   @starting-style 正好补这个洞：它提供「元素首次进入渲染树时的起始值」，
+   于是入场也有过渡，而且**不需要改任何 JS**。
+   （改 JS 的话得在几十个 show 调用点手动加类、动画结束再摘掉，必然漏。）
+
+   出口（淡出）这里不做：那必须延迟设置 hidden，等于把显隐逻辑从 CSS
+   拖进 JS。入场才是用户真正感知到的那一半。
+
+   注：消息入场已经由 `.message-row:last-child { animation: msgIn }` 覆盖，
+   不在这里重复 —— 只让最后一条动，整体重绘时不会全列表一起闪。
+   ══════════════════════════════════════════════════════════════ */
+
+/* 遮罩层：预览 / 来电 / 安全说明 / 个人主页 / 隐私设置 —— 五处共用 */
+.modal-backdrop { opacity: 1; transition: opacity .2s ease; }
+.modal-backdrop > [role="dialog"] { transition: opacity .24s ease, transform .24s cubic-bezier(.33, 1, .38, 1); }
+@starting-style {
+  .modal-backdrop { opacity: 0; }
+  .modal-backdrop > [role="dialog"] { opacity: 0; transform: translateY(12px) scale(.98); }
+}
+
+/* 「+」功能面板：从输入区上方浮起 */
+.attach-panel { transition: opacity .18s ease, transform .2s cubic-bezier(.33, 1, .38, 1); }
+@starting-style { .attach-panel { opacity: 0; transform: translateY(8px) scale(.98); } }
+
+/* 搜索工具条：从上方压下来 */
+.search-toolbar { transition: opacity .18s ease, transform .18s ease; }
+@starting-style { .search-toolbar { opacity: 0; transform: translateY(-5px); } }
+
+/* 录音条 */
+.voice-recording { transition: opacity .18s ease, transform .18s ease; }
+@starting-style { .voice-recording { opacity: 0; transform: translateY(6px); } }
+
+/* 引用预览：从输入框上方浮起 */
+.quote-preview { transition: opacity .16s ease, transform .16s ease; }
+@starting-style { .quote-preview { opacity: 0; transform: translateY(5px); } }
+
+/* 「对方正在输入」 */
+.typing-indicator { transition: opacity .2s ease, transform .2s ease; }
+@starting-style { .typing-indicator { opacity: 0; transform: translateY(4px); } }
+
+/* 通话浮层：整屏淡入 */
+.call-overlay { transition: opacity .25s ease; }
+@starting-style { .call-overlay { opacity: 0; } }
+
+/* 底部导航：从屏幕下方滑上来 */
+.mobile-nav { transition: opacity .22s ease, transform .26s cubic-bezier(.33, 1, .38, 1); }
+@starting-style { .mobile-nav { opacity: 0; transform: translateY(100%); } }
+
+/* 个人主页的分区切换（资料 / 通知 / 隐私 / 偏好） */
+.ptab { transition: opacity .18s ease, transform .18s ease; }
+@starting-style { .ptab { opacity: 0; transform: translateY(5px); } }
+
+/* ⚠️ 关掉入场动画的规则必须声明在**这些规则之后**，否则会被覆盖。
+   再加 !important 兜底，不依赖书写顺序。 */
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop,
+  .modal-backdrop > [role="dialog"],
+  .attach-panel,
+  .search-toolbar,
+  .voice-recording,
+  .quote-preview,
+  .typing-indicator,
+  .call-overlay,
+  .mobile-nav,
+  .ptab { transition: none !important; }
+}
