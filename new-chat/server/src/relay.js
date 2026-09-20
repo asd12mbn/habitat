@@ -146,7 +146,7 @@ function createRelayServer(httpServer) {
     }
 
     const userId = user.id;
-    const client = { userId, lastMessageTime: 0, signalWindow: [], isAlive: true };
+    const client = { userId, lastMessageTime: 0, lastTypingTime: 0, signalWindow: [], isAlive: true };
     clients.set(ws, client);
     store.setOnline(userId, ws, /Mobi|Android|iPhone|iPad/i.test(req.headers["user-agent"] || "") ? "mobile" : "desktop");
     broadcastPresence(userId, true);
@@ -336,13 +336,15 @@ function createRelayServer(httpServer) {
       return;
     }
 
-    /* 普通消息：保持最小发送间隔 */
+    /* 普通消息：保持最小发送间隔。
+       ⚠️ typing 必须排除在外 —— 理由见下面 typing 分支的注释。 */
     const now = Date.now();
-    if (now - client.lastMessageTime < CONFIG.RATE_LIMIT_MS) {
+    const isTyping = envelope.type === "typing";
+    if (!isTyping && now - client.lastMessageTime < CONFIG.RATE_LIMIT_MS) {
       safeSend(ws, { type: "error", code: "RATE_LIMITED", message: "发送太频繁" });
       return;
     }
-    client.lastMessageTime = now;
+    if (!isTyping) client.lastMessageTime = now;
 
     switch (envelope.type) {
       case "message": {
@@ -370,6 +372,19 @@ function createRelayServer(httpServer) {
 
       case "typing": {
         if (!envelope.to) return;
+        /* typing 走**独立**的节流，不占消息的发送预算。
+           这是「消息明明发出去了、对方却收不到」的真根因：
+
+             客户端在输入过程中会持续发 typing；用户打完字点发送时，
+             那条 message 距离上一个 typing 往往不足 RATE_LIMIT_MS(200ms)，
+             于是被上面那道限流**直接拒掉** —— 消息永远到不了对方。
+             而本机因为先建了本地记录、显示「已发送」，看起来一切正常，
+             用户完全无从察觉。
+
+           typing 本身是低价值的高频信号（对方只看到一个「正在输入」），
+           单独按 500ms 节流足够，不需要跟真正的消息抢同一个窗口。 */
+        if (now - (client.lastTypingTime || 0) < 500) return;
+        client.lastTypingTime = now;
         relayMessage(userId, envelope.to, { type: "typing", from: userId });
         break;
       }
