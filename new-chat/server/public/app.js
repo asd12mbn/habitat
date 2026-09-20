@@ -2918,12 +2918,21 @@ function teardownCall() {
   $("#call-overlay").hidden = true;
   $("#incoming-backdrop").hidden = true;
 }
-function endCall(notify = true) {
+/**
+ * 结束当前通话。
+ *
+ * @param {boolean} notify  是否给对方发 call-end
+ * @param {string}  message 自定义提示语。**给了就只说这一句** ——
+ *   否则一次结束会连弹两条 toast（「与 XX 的通话已结束」+ 调用方那句），
+ *   后者把前者盖掉，用户看到的是一闪而过的错乱。
+ */
+function endCall(notify = true, message = "") {
   const serverId = callSession?.serverId;
   const peerName = callSession?.peerName;
   teardownCall();
   if (notify && serverId && relay) relay.sendSignal("call-end", serverId, { reason: "hangup" });
-  if (peerName) showToast(`与 ${peerName} 的通话已结束`);
+  if (message) showToast(message);
+  else if (peerName) showToast(`与 ${peerName} 的通话已结束`);
 }
 function createPC(serverId, wantVideo) {
   const pc = new RTCPeerConnection(currentIceServers());
@@ -3068,8 +3077,9 @@ async function startCall(friend, video) {
   setCallStatus("正在呼叫…");
   callSession.ringTimer = setTimeout(() => {
     /* 一直没人接：结束呼叫并**明确告诉对方**（endCall(true) 会发 call-end）。
-       不带这句的话，主叫这边界面关了，被叫那边还在一直响 —— 双方都挂着。 */
-    if (callSession) { endCall(true); showToast("暂时无人接听"); }
+       不带这句的话，主叫这边界面关了，被叫那边还在一直响 —— 双方都挂着。
+       message 直接传进去，避免 endCall 再补一句「通话已结束」把这条盖掉。 */
+    if (callSession) endCall(true, "暂时无人接听");
   }, CALL_RING_TIMEOUT_MS);
   /* ⚠️ 连接超时**不能**在这里启动。
      它衡量的是「对方接了之后，多久协商不出可用的候选对」，
@@ -5197,6 +5207,27 @@ async function connectRelay() {
       persistConversations();
     });
     relay.onPresence(async (userId, online, status) => {
+      /* ── 对方「突然消失」时立刻收场 ──
+         关掉应用 / 断网时他不会发 call-end，两端就都挂在那儿：
+         主叫一直停在「正在呼叫…」，被叫一直响。
+         只靠超时兜底要干等 60 秒，而对方其实**已经不可能接了**
+         （没有 WS 就收不到 call-offer，更没法应答）。
+         所以只要看到对方离线就立刻结束 —— 这就是「随着信道切断自动挂断」。 */
+      if (!online) {
+        /* 主叫：还在呼叫阶段（ringTimer 非空 = 对方还没接）时对方离线 */
+        if (callSession && callSession.ringTimer && callSession.serverId === userId) {
+          endCall(false, "对方已离线，通话结束");
+        }
+        /* 被叫：来电还没接（incomingOffer 还在）时对方离线 */
+        if (incomingOffer && incomingOffer.from === userId) {
+          clearTimeout(incomingOffer.timer);
+          incomingOffer = null;
+          $("#incoming-backdrop").hidden = true;
+          stopRingtone();
+          showToast("对方已离线，来电已取消");
+        }
+      }
+
       /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
       if (!friends.length) await friendsReady;
       const f = friends.find((x) => x.serverId === userId);

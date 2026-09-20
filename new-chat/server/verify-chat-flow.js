@@ -70,8 +70,13 @@ const appCode = stripComments(appSrc);
      导致先上线的一方永远不会再向后来上线的对方发公钥，
      双方的密钥交换就此卡死 —— 消息一直躺在 pendingOutbound 里。 */
   const presenceIdx = appCode.indexOf("relay.onPresence(");
+  /* ⚠️ 这个窗口不能太小。
+     onPresence 回调里现在**先**处理「对方离线时自动挂断通话」（见 app.js），
+     key-exchange 被推到 1600+ 字符处 —— 窗口只有 800 时会误报
+     「上线时不发公钥」，而代码其实好好的。
+     固定长度窗口每次插代码都要重新调，所以给足余量（2400）。 */
   const presenceBlock = presenceIdx > -1
-    ? appCode.slice(presenceIdx, presenceIdx + 800)
+    ? appCode.slice(presenceIdx, presenceIdx + 2400)
     : "";
   check("找到 onPresence 回调", presenceBlock.length > 0, "");
   const hasKeyHandshakeOnPresence =
