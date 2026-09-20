@@ -2371,19 +2371,22 @@ async function handleFiles(files) {
     const item = { id: crypto.randomUUID(), name: file.name, size: formatBytes(file.size), type: kind, rawType: file.type };
     if (encrypted && await writeVaultFile({ ...item, cipher: encrypted.cipher, iv: encrypted.iv })) encryptedCount += 1;
     conversation.files.unshift(item);
-    if (kind === "image" || kind === "video") {
-      const src = URL.createObjectURL(file);
-      conversation.media.unshift({ fileId: item.id, src, type: kind });
-      conversation.messages.push({ id: newMessageId(), from: "me", media: { fileId: item.id, src, type: kind }, time: nowTime(), status: "已发送" });
-    } else {
-      conversation.messages.push({ id: newMessageId(), from: "me", file: item, time: nowTime(), status: "已发送" });
-    }
+    /* 先建好本地消息、拿到它的 id，再把它随 meta 一起发给对方 ——
+       对端靠这个 id（remoteId）回已读回执。
+       少了这一步，附件永远进不了回执，发送方看到的就一直是「已送达」。 */
+    const isVisual = kind === "image" || kind === "video";
+    const src = isVisual ? URL.createObjectURL(file) : "";
+    const localMsg = isVisual
+      ? { id: newMessageId(), from: "me", media: { fileId: item.id, src, type: kind }, time: nowTime(), status: "已发送" }
+      : { id: newMessageId(), from: "me", file: item, time: nowTime(), status: "已发送" };
+    if (isVisual) conversation.media.unshift({ fileId: item.id, src, type: kind });
+    conversation.messages.push(localMsg);
     renderMessages();
     renderInfo();
     await persistConversations();
     /* 附件必须真的发过去 —— 只写本机保险库的话，
        表现就是「自己看得到、对方永远收不到」。 */
-    if (friend) await transferFileTo(friend, file);
+    if (friend) await transferFileTo(friend, file, { mid: localMsg.id });
   }
   showToast(encryptedCount === files.length ? `${files.length} 个附件已发送并保存到本机` : `${files.length} 个附件已加入会话`);
 }
@@ -2574,7 +2577,10 @@ async function assembleIncomingFile(transfer) {
   conversation.files.unshift(record);
   const isVisual = record.type === "image" || record.type === "video";
   const src = URL.createObjectURL(blob);
-  const message = { id: newMessageId(), from: "them", time: nowTime(), status: "已送达" };
+  /* remoteId = 发送方那条消息的 id，已读回执靠它对上号。
+     这里原先漏了（文字消息走的 appendIncoming 是有 remoteId 的），
+     于是图片 / 文件永远进不了回执 —— 对方看了，发送方也一直停在「已送达」。 */
+  const message = { id: newMessageId(), remoteId: meta.mid || undefined, from: "them", time: nowTime(), status: "已送达" };
   if (meta.voice) {
     /* 语音消息：独立成语音气泡（播放键 + 时长 + 转写文字），不进「共享文件」列表 */
     message.voice = {
