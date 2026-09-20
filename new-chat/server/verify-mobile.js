@@ -45,8 +45,12 @@ const MOBILE_W = 390;
   check("找到底部导航容器", navHtml.length > 0, "");
 
   const tabs = [...navHtml.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
-  check("底部导航包含 消息/通讯录/设置/我 四个 tab",
-    ["chats", "contacts", "settings", "profile"].every((t) => tabs.includes(t)),
+  /* 「我」和「设置」已移除（用户要求）：个人主页改从侧栏顶部的头像/昵称那一行
+     进（那里本来就是 open-profile），底部不再单占一格。
+     现在只剩「消息 / 好友」两个页面级 tab，外加一个「加好友」动作按钮
+     （它没有 data-tab，所以不在这里出现）。 */
+  check("底部导航只剩 消息 / 好友 两个 tab",
+    tabs.length === 2 && tabs.includes("chats") && tabs.includes("contacts"),
     tabs.join(", "));
 
   /* 关键断言：源码里不能再出现「settings 与 profile 走同一分支」的写法。
@@ -245,46 +249,50 @@ const MOBILE_W = 390;
     await wait(80);
   };
 
-  /* —— 点「我」：必须打开自己的个人主页 —— */
-  await clickNav("profile");
-  check("点「我」有反应（个人主页弹窗打开）", profileBackdrop.hidden === false,
-    profileBackdrop.hidden ? "弹窗仍是 hidden，点了没反应" : "");
+  /* —— 个人主页入口：底部已无「我」，改从侧栏顶部的头像 / 昵称那一行进 ——
+     （用户明确要求：「栖息地」那一栏改成个人入口） */
+  const selfEntry = d.querySelector(".profile-enter") || d.querySelector(".profile-row .avatar");
+  check("侧栏顶部有个人主页入口", !!selfEntry, selfEntry ? selfEntry.className : "未找到");
   const activePtab = d.querySelector(".profile-tab.is-active")?.dataset?.ptab;
-  check("点「我」落在「资料」分区（不是好友详情）", activePtab === "profile",
-    `实际 ${activePtab}`);
-  check("点「我」不会误开联系人详情面板",
-    !infoPanel.classList.contains("is-open"),
-    infoPanel.classList.contains("is-open") ? "#info-panel 被误打开了" : "");
-  await closeProfile();
+  if (selfEntry) {
+    selfEntry.click();
+    await wait(220);
+    check("点个人主页入口有反应（弹窗打开）", profileBackdrop.hidden === false,
+      profileBackdrop.hidden ? "弹窗仍是 hidden，点了没反应" : "");
+    const ptab = d.querySelector(".profile-tab.is-active")?.dataset?.ptab;
+    check("落在「资料」分区（不是好友详情）", ptab === "profile", `实际 ${ptab}`);
+    check("不会误开联系人详情面板",
+      !infoPanel.classList.contains("is-open"),
+      infoPanel.classList.contains("is-open") ? "#info-panel 被误打开了" : "");
+    await closeProfile();
+  }
 
-  /* —— 点「设置」：必须打开设置分区，且不能和「我」是同一块 —— */
-  await clickNav("settings");
-  check("点「设置」有反应（设置弹窗打开）", profileBackdrop.hidden === false,
-    profileBackdrop.hidden ? "弹窗仍是 hidden" : "");
-  const activePtab2 = d.querySelector(".profile-tab.is-active")?.dataset?.ptab;
-  check("点「设置」落在「偏好」分区（与「我」不同）", activePtab2 === "prefs",
-    `实际 ${activePtab2}`);
-  check("「我」与「设置」确实打开了不同分区",
-    activePtab !== activePtab2, `我=${activePtab} 设置=${activePtab2}`);
-  await closeProfile();
+  /* —— 弹窗关闭后高亮**应该保留** ——
+     高亮现在跟着板块走：关掉弹窗后用户仍在「消息」板块，
+     高亮消失反而让人不知道自己在哪。
+     （旧版本这里断言「无残留高亮」，因为「我」是弹窗式 tab；那个 tab 已移除。） */
+  check("弹窗关闭后仍停在「消息」板块（高亮保留）",
+    nav.querySelectorAll(".nav-item.is-active").length === 1
+    && nav.querySelector(".nav-item.is-active")?.dataset?.tab === "chats",
+    [...nav.querySelectorAll(".nav-item.is-active")].map((b) => b.dataset.tab).join(",") || "(无)");
 
-  /* —— 弹窗关闭后不应残留高亮 —— */
-  check("弹窗关闭后底部导航无残留高亮",
-    nav.querySelectorAll(".nav-item.is-active").length === 0,
-    [...nav.querySelectorAll(".nav-item.is-active")].map((b) => b.dataset.tab).join(",") || "");
-
-  /* —— 点「通讯录」：打开侧栏抽屉 —— */
+  /* —— 点「好友」：切到**好友板块**，不是打开抽屉 ——
+     手机端侧边栏本身就是全屏列表页，再 openDrawer 会盖一层遮罩，
+     表现就是「点了没反应」。现在改成切换板块内容。 */
   await clickNav("contacts");
-  check("点「通讯录」打开侧栏抽屉", sidebar.classList.contains("is-open"),
-    sidebar.className);
-  check("点「通讯录」时遮罩出现（可点击外部关闭）",
-    d.getElementById("drawer-backdrop").classList.contains("is-visible"), "");
+  const headingContacts = d.querySelector(".sidebar-section .section-heading > span")?.textContent;
+  check("点「好友」切到好友板块（标题变成「好友」）",
+    headingContacts === "好友", headingContacts || "(取不到)");
+  check("点「好友」不再盖遮罩（侧栏本身就是列表页）",
+    !d.getElementById("drawer-backdrop").classList.contains("is-visible"), "");
   await clickNav("chats");
-  check("点「消息」关闭抽屉并回到列表页",
-    !sidebar.classList.contains("is-open"), sidebar.className);
+  const headingChats = d.querySelector(".sidebar-section .section-heading > span")?.textContent;
+  check("点「消息」切回会话板块（标题变回「消息」）",
+    headingChats === "消息", headingChats || "(取不到)");
 
   /* —— 全屏弹窗打开时，返回键应先关弹窗而不是退出 —— */
-  await clickNav("profile");
+  d.querySelector(".profile-enter")?.click();
+  await wait(220);
   check("打开个人主页后弹窗可见", profileBackdrop.hidden === false, "");
   window.dispatchEvent(new window.PopStateEvent("popstate", { state: {} }));
   await wait(120);

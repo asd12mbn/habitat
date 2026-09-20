@@ -378,15 +378,25 @@ const SCRIPTS = discoverScripts();
   try {
     const Database = require("better-sqlite3");
     const CONFIG = require("./src/config");
-    const db = new Database(CONFIG.DB_PATH, { readonly: true });
-    const names = db.prepare("SELECT username FROM users").all().map((u) => u.username);
-    db.close();
-    const dirty = names.filter((n) =>
-      /^t_[ab]_/.test(n) || /^calltest_/.test(n) || /^limit_probe/.test(n) ||
-      /^wsdbg_/.test(n) || /^probe_/.test(n) || /^smoke_/.test(n)
-    );
-    check("当前库里没有测试账号", dirty.length === 0,
-      dirty.length ? `残留: ${dirty.join(", ")}` : `共 ${names.length} 个账号`);
+    const fs = require("fs");
+    /* ⚠️ 数据库分区之后 DB_PATH 是 data/db/app.db，它（连同 data/db/）是
+       **应用启动时**才创建的。在还没跑过服务的环境里直接 open 会抛
+       "unable to open database file" —— readonly 模式不会替你建库。
+       库文件不存在 = 当然也不可能有测试残留，直接算通过。
+       （不能 mkdir 了事：目录建出来、文件还是没有，照样打不开。） */
+    if (!fs.existsSync(CONFIG.DB_PATH)) {
+      check("当前库里没有测试账号", true, "库文件还不存在（这个环境没跑过服务），无残留可言");
+    } else {
+      const db = new Database(CONFIG.DB_PATH, { readonly: true });
+      const names = db.prepare("SELECT username FROM users").all().map((u) => u.username);
+      db.close();
+      const dirty = names.filter((n) =>
+        /^t_[ab]_/.test(n) || /^calltest_/.test(n) || /^limit_probe/.test(n) ||
+        /^wsdbg_/.test(n) || /^probe_/.test(n) || /^smoke_/.test(n)
+      );
+      check("当前库里没有测试账号", dirty.length === 0,
+        dirty.length ? `残留: ${dirty.join(", ")}` : `共 ${names.length} 个账号`);
+    }
   } catch (e) {
     check("读取数据库", false, e.message);
   }

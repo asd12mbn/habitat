@@ -117,9 +117,12 @@ check("保险库初始化被抽成 Promise 并发执行", /const vaultReady = \(
 check("登录态检查不再等保险库完成才开始", /const vaultReady = [\s\S]{0,700}const token = getToken\(\);[\s\S]{0,200}await api\("\/api\/me"/.test(appSource));
 /* 关键位置：必须**在 showApp 之前**等保险库就绪。
    只在末尾（错误分支）await 是不够的 —— 自动登录走的是提前 return 的分支，
-   那条路径上不 await 就会让首屏渲染时历史消息还没恢复出来。 */
+   那条路径上不 await 就会让首屏渲染时历史消息还没恢复出来。
+   ⚠️ 窗口放宽到 600 字符：vaultReady 和 showApp 之间现在还夹着
+   「等好友列表 + 按 serverId 重挂会话键」两步（用户名可改之后必须做的），
+   200 字符装不下 —— 但「先 await vaultReady 再 showApp」这个顺序没变。 */
 check("进入界面之前会 await vaultReady（保证历史消息可读）",
-  /await vaultReady;[\s\S]{0,200}await showApp\(/.test(appSource),
+  /await vaultReady;[\s\S]{0,600}?await showApp\(/.test(appSource),
   "必须在 showApp 之前 await，否则自动登录路径读不到历史消息");
 check("connectRelay 单独成函数", /async function connectRelay\(\)/.test(appSource));
 /* 好友列表与 WS 握手互不依赖，串起来就多付一次握手时间 */

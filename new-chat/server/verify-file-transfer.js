@@ -140,7 +140,7 @@ const MAX_FILE_CHUNK_BYTES = (() => {
   check("app.js 订阅了 onFile", /relay\.onFile\(/.test(appSrc), "");
   check("服务端 relay 处理 file 类型", /envelope\.type === "file"/.test(relaySrc), "");
   check("上传后会真的调用传输（不再只存本机）",
-    /if \(friend\) await transferFileTo\(friend, file\)/.test(appSrc), "");
+    /if \(friend\) await transferFileTo\(friend, file[,)]/.test(appSrc), "");
   check("文件用与消息相同的 E2EE 会话密钥加密",
     /function encryptBytesFor[\s\S]{0,200}ecdhSecrets\.get/.test(appSrc), "");
   check("解密失败会丢密钥并重新协商（可自愈）",
@@ -183,9 +183,12 @@ const MAX_FILE_CHUNK_BYTES = (() => {
     check("接通时也清掉抖动宽限计时器",
       !!connected && /clearTimeout\(callSession\.dropTimer\)/.test(connected[0]), "");
   }
-  /* WebRTC 的 disconnected 常常是短暂抖动，立刻拆连接会误挂正常通话 */
+  /* WebRTC 的 disconnected 常常是短暂抖动，立刻拆连接会误挂正常通话。
+     ⚠️ 现在宽限期是**按前后台取值**的（后台用 CALL_DROP_GRACE_HIDDEN_MS，
+     因为手机浏览器冻结后台页面时状态会假性变 disconnected），
+     所以断言「先算出 grace 变量、再拿它做 setTimeout」，而不是写死某个常量。 */
   check("disconnected 走宽限期而不是立即挂断",
-    /connectionState === "disconnected"[\s\S]{0,400}setTimeout[\s\S]{0,200}CALL_DROP_GRACE_MS/.test(appSrc), "");
+    /connectionState === "disconnected"[\s\S]{0,500}?const grace = document\.hidden[\s\S]{0,240}?setTimeout/.test(appSrc), "");
   check("宽限期结束前恢复就不挂断（回调里再判一次状态）",
     /dropTimer = setTimeout\(\(\) => \{[\s\S]{0,300}connectionState !== "connected"/.test(appSrc), "");
   check("拆连接时两个计时器都被清理",

@@ -769,10 +769,10 @@ const nowTime = () => new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute
  * 现在每条消息额外带上 epoch 毫秒（ts），显示用的 HH:MM 保留（兼容旧数据）。
  */
 function msgStamp() {
-  const d = new Date();
+  const dt = new Date();
   return {
-    time: new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(d),
-    ts: d.getTime(),
+    time: new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(dt),
+    ts: dt.getTime(),
   };
 }
 
@@ -786,15 +786,15 @@ function msgStamp() {
 function messageTs(message) {
   if (Number.isFinite(message?.ts)) return new Date(message.ts);
   const m = /(\d{1,2}):(\d{2})/.exec(String(message?.time || ""));
-  const d = new Date();
-  if (m) d.setHours(Number(m[1]), Number(m[2]), 0, 0);
-  return d;
+  const dt = new Date();
+  if (m) dt.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  return dt;
 }
 
 /** 日期键（YYYY-M-D），用来判断「换天了没有」 */
 function dayKeyOf(message) {
-  const d = messageTs(message);
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+  const dt = messageTs(message);
+  return `${dt.getFullYear()}-${dt.getMonth() + 1}-${dt.getDate()}`;
 }
 
 /**
@@ -805,10 +805,10 @@ function dayKeyOf(message) {
  * 后天变成具体日期。写死任何一段文案都会立刻过时（这正是原来的 bug）。
  */
 function messageDayLabel(message) {
-  const d = messageTs(message);
+  const dt = messageTs(message);
   const startOf = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diffDays = Math.round((startOf(new Date()) - startOf(d)) / 86400000);
-  const ymd = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  const diffDays = Math.round((startOf(new Date()) - startOf(dt)) / 86400000);
+  const ymd = `${dt.getFullYear()}/${dt.getMonth() + 1}/${dt.getDate()}`;
   if (diffDays === 0) return `今天 · ${ymd}`;
   if (diffDays === 1) return `昨天 · ${ymd}`;
   if (diffDays === 2) return `前天 · ${ymd}`;
@@ -4484,13 +4484,10 @@ $("#friend-search").addEventListener("input", (event) => {
   renderFriends(searchQuery);
   renderMessages();
 });
-document.querySelectorAll("[data-search-mode]").forEach((button) => button.addEventListener("click", () => {
-  searchMode = button.dataset.searchMode;
-  document.querySelectorAll("[data-search-mode]").forEach((item) => item.classList.toggle("is-active", item === button));
-  $("#friend-search").placeholder = searchMode === "messages" ? "搜索当前聊天记录" : "搜索好友或会话";
-  renderFriends(searchQuery);
-  renderMessages();
-}));
+/* 「好友 / 记录」搜索模式切换的监听器已移除（#7）：
+   那个切换 UI 本身也删了 —— 搜聊天记录改从会话详情的「…」菜单进，
+   输入框直接出现在消息区顶部。留着这个 handler 的话，
+   [data-search-mode] 在 HTML 里永远找不到，是一段永远走不到的死分支。 */
 document.querySelectorAll(".filter-tab").forEach((tab) => tab.addEventListener("click", () => {
   activeFilter = tab.dataset.filter;
   document.querySelectorAll(".filter-tab").forEach((item) => item.classList.toggle("is-active", item === tab));

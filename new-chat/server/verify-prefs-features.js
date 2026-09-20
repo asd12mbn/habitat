@@ -87,16 +87,21 @@ check("后台时不回执（没看就不能说已读）",
   /if \(!activelyViewing\) \{[\s\S]{0,240}?unread = \(friend\.unread \|\| 0\) \+ 1/.test(app), "");
 
 check("客户端注册了 onRead 处理器", /relay\.onRead\(async \(envelope\)/.test(app), "");
+/* 端到端送达：对方**解出消息之后**才回执，所以「已送达」由 onDelivered 驱动
+   （不是本机发出去就算数）。原来的 onAck 只剩「已发送」这一档。 */
 check("客户端监听送达回执（否则状态永远停在「已发送」）",
-  /relay\.onAck\(\(envelope\)[\s\S]{0,600}?hit\.status = "已送达"/.test(app), "");
+  /relay\.onDelivered\(\(envelope\)[\s\S]{0,700}?\.status = "已送达"/.test(app), "");
 
 /* ──────────────────────────────────────────────────────────
    2. 服务端：已读回执通道
    ────────────────────────────────────────────────────────── */
 console.log("\n2. 服务端已读回执通道");
 
+/* ⚠️ 别把 "read" 写死成集合里的**最后一个**元素 —— 后来加了 "delivered"，
+   原来的 `"read"]` 这种写法立刻失效，而功能其实完全正常。
+   只断言「read 在这个集合里」即可。 */
 check("read 归入信令白名单（不受 200ms 普通限流拖累）",
-  /SIGNAL_TYPES = new Set\([\s\S]{0,200}?"read"\]\)/.test(relay), "");
+  /SIGNAL_TYPES = new Set\([\s\S]{0,300}?"read"[\s\S]{0,100}?\]\)/.test(relay), "");
 check("存在 case \"read\" 分支", /case "read": \{/.test(relay), "");
 check("校验 ids 是数组", /Array\.isArray\(ids\)/.test(relay), "");
 check("空回执直接丢弃（不广播噪声）", /ids\.length === 0\) return;/.test(relay), "");

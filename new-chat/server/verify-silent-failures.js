@@ -338,6 +338,19 @@ async function runtimeDomTest() {
         if (!window.crypto.randomUUID) window.crypto.randomUUID = () => "x".repeat(36);
         if (!window.crypto.subtle) window.crypto.subtle = {};
         window.WebSocket = window.WebSocket || class { constructor() {} send() {} close() {} };
+        /* ⚠️ 必须提供 fetch 桩。
+           app.js 在「中继连上」时会拉一次待处理好友请求（给「加好友」打红点），
+           而 jsdom 没有内置 fetch —— 不桩的话初始化直接抛
+           `ReferenceError: fetch is not defined`，整个运行时测试崩掉。
+           返回一个形状够用的空响应即可：这个测试只关心 DOM 结构。 */
+        if (!window.fetch) {
+          window.fetch = async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({ users: [], incoming: [], outgoing: [], requests: [], ok: true }),
+            text: async () => "",
+          });
+        }
         /* jsdom 自己也会触发一次 DOMContentLoaded。若再手动 dispatch 一次，
            app.js 会被初始化两遍、click 委托注册两遍 ——
            于是「点一下 toggle」被处理两次、状态自相抵消，

@@ -76,7 +76,7 @@ check("relay 有独立的 status 消息分支",
 check("status 分支校验非法值并回 BAD_STATUS",
   /!store\.setStatus\(userId, envelope\.status\)\)/.test(relay) && /BAD_STATUS/.test(relay), "");
 check("status 分支带限流（防止脚本狂刷广播）",
-  /envelope\.type === ["']status["']\)\s*\{[\s\S]{0,200}?allowSignal\(client\)/.test(relay), "");
+  /envelope\.type === ["']status["']\)\s*\{[\s\S]{0,260}?allowSignal\(client, ["']status["']\)/.test(relay), "");
 check("presence 广播带上 status 字段",
   /type: ["']presence["'],[\s\S]{0,400}?status: store\.getStatus\(userId\)/.test(relay), "");
 check("存在 broadcastStatus 向其他人广播",
@@ -160,8 +160,14 @@ if (statusViewSrc && outgoingSrc && avatarSrc && viewConstSrc) {
    ────────────────────────────────────────────────────────── */
 console.log("\n4. HTTPS 直达（消除每次导航的 http → 302 往返）");
 
-check("HSTS 的开关条件是「开了 TLS」而不是「是生产环境」",
-  /hsts: CONFIG\.TLS_ENABLED && CONFIG\.HSTS_MAX_AGE > 0/.test(server) && !/hsts: CONFIG\.IS_PROD/.test(server), "");
+/* HSTS 曾经只在「应用自己开了 TLS」时下发，导致 nginx 终结 TLS 的部署
+   （TLS_ENABLED 恒为 false）一次都不下发，每个用户每次访问都白付一个
+   http → 301 → https 往返。现在按**这个请求实际是不是 https** 判断，
+   三条取或：应用自己开 TLS / X-Forwarded-Proto 是 https / IS_PROD 兜底。
+   （宝塔生成的 nginx 配置就漏了 X-Forwarded-Proto，所以第三条兜底不能省。） */
+check("HSTS 按「请求实际是不是 https」下发（含反代与生产环境兜底）",
+  /res\.setHeader\(["']Strict-Transport-Security["']/.test(server) &&
+  /CONFIG\.TLS_ENABLED \|\| CONFIG\.IS_PROD \|\| req\.headers\[["']x-forwarded-proto["']\] === ["']https["']/.test(server), "");
 check("HSTS 有效期可配置（默认一天，既够用又不会把自己锁死）",
   /HSTS_MAX_AGE\s*=\s*num\(process\.env\.HSTS_MAX_AGE,\s*86400\)/.test(config), "");
 check("设为 0 可以关闭 HSTS（便于 http 抓包调试）",
@@ -397,6 +403,14 @@ async function domClickTest() {
     const accA = await ensureAccount(USER_A, PWD, "状态甲");
     const accB = await ensureAccount(USER_B, PWD, "状态乙");
     const accC = await ensureAccount(USER_C, PWD, "状态丙");
+
+    /* ⚠️ /api/users 现在**只返回好友**（隐私修复）。
+       不先建立好友关系的话，下面「好友列表接口里 A 的状态已是 away」那条
+       会报「未找到」—— 看起来像状态同步坏了，其实只是他们还不是好友。
+       这里让 A 和 B 成为好友。
+       （accept 那条必须传个 body，否则辅助函数会当成 GET。） */
+    await api("/api/friends/requests", { query: accB.user.code }, accA.token);
+    await api(`/api/friends/requests/${accA.user.id}/accept`, {}, accB.token);
 
     console.log("\n5. 真实两端往返");
     console.log(`   目标: ${BASE}`);
