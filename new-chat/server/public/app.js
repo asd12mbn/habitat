@@ -3621,18 +3621,48 @@ function flushPendingIce(target) {
   }
 }
 
-function createPC(serverId, wantVideo) {
-  const pc = new RTCPeerConnection(currentIceServers());
-  /* **只在语音通话里**预占一路 video transceiver。
-     目的：让「语音通话中途开摄像头」能用 sender.replaceTrack() 完成 ——
-     往**已协商好**的连接上 addTrack 必须重发 offer，而本项目没有实现
-     renegotiation，少了这一步，语音通话里点摄像头按钮就是纯空转
-     （getVideoTracks() 是空数组，forEach 什么都不做）。
+/** 找出「真的协商过」的那条 video transceiver（mid 非空）。
+ *
+ *  ⚠️ 必须要求 `mid` 非空，这是「这条 transceiver 有没有进过 SDP」唯一可靠的判据。
+ *
+ *  被叫侧手上会有**两条** video transceiver：一条 `mid: null` 的孤儿，
+ *  一条与 offer 的 m-line 真正关联的。而 `getTransceivers()` 里孤儿排在前面 ——
+ *  `find(t => t.receiver?.track?.kind === "video")` 命中的正是那条孤儿，
+ *  `replaceTrack` 换到它上面**静默无效**（不抛异常）：
+ *  本地小窗照样有画面（track 也加进了 localStream），但对方永远收不到。
+ *  实测症状：手机中途开摄像头，电脑端**一帧都收不到**。
+ *
+ *  mid 全空的极端情况（老浏览器 / 未协商）返回 null，由调用方给出可见的提示 ——
+ *  不能静默失败，那正是这个 bug 藏了这么久的原因。 */
+function findNegotiatedVideoTransceiver(pc) {
+  const list = pc?.getTransceivers?.() || [];
+  const negotiated = (t) => t.mid !== null && t.mid !== undefined;
+  return list.find((t) => negotiated(t) && t.receiver?.track?.kind === "video")
+    || list.find((t) => negotiated(t) && t.sender?.track?.kind === "video")
+    || null;
+}
 
-     视频通话**不能**走这条路：那时 addTrack 会自己建 transceiver，
-     再预占一条会让主叫方的 m-line 顺序变成 [video, audio]，
-     实测会导致「主叫收不到对方的视频」。所以按通话类型分流。 */
-  if (!wantVideo) {
+/** 建 RTCPeerConnection。
+ *
+ *  @param {boolean} preallocVideo  是否预占一路 video transceiver 备用。
+ *    **只有主叫要传 true**（且仅限语音通话），原因：
+ *    「语音通话中途开摄像头」靠 sender.replaceTrack() 完成 ——
+ *    往**已协商好**的连接上 addTrack 必须重发 offer，而本项目没有实现
+ *    renegotiation，少了这一步点摄像头按钮就是纯空转
+ *    （getVideoTracks() 是空数组，forEach 什么都不做）。
+ *    主叫要预占，是为了让**自己发出的 offer 里就有 video m-line**。
+ *
+ *    ⚠️ 被叫**不能**预占：被叫不产生 offer，只是把主叫的 m-line 镜像回来，
+ *    预占出来的那条永远不会进 SDP，只会变成一个 `mid: null` 的孤儿 ——
+ *    正是上面 findNegotiatedVideoTransceiver 要绕着走的坑。
+ *    被叫要用的那条 video transceiver 由 setRemoteDescription 自动建出来。
+ *
+ *    视频通话两边都不能走这条路：那时 addTrack 会自己建 transceiver，
+ *    再预占一条会让主叫方的 m-line 顺序变成 [video, audio]，
+ *    实测会导致「主叫收不到对方的视频」。所以按通话类型分流。 */
+function createPC(serverId, wantVideo, preallocVideo = false) {
+  const pc = new RTCPeerConnection(currentIceServers());
+  if (preallocVideo && !wantVideo) {
     try { pc.addTransceiver("video", { direction: "sendrecv" }); } catch { /* 老浏览器忽略 */ }
   }
   /* 记下拿到的候选类型 —— 连接超时时靠它判断到底是
@@ -3658,22 +3688,35 @@ function createPC(serverId, wantVideo) {
   pc.ontrack = (event) => {
     const remote = $("#call-remote-video");
     if (!remote) return;
-    const incoming = event.streams[0];
-    if (incoming) {
-      /* 常规路径：对端把轨道挂在 MediaStream 上，直接用它（音视频同一个流，
-         多次赋值是幂等的）。 */
-      remote.srcObject = incoming;
-    } else {
-      /* 对端用 replaceTrack 换轨道时 event.streams 是空的（典型场景：
-         语音通话中途开摄像头）。这里**必须往现有流里追加**，
-         绝不能 new MediaStream([track]) 覆盖 srcObject ——
-         那会把先到的音频轨一起挤掉，症状是「对方开了摄像头之后就听不见了」。 */
-      let stream = remote.srcObject;
-      if (!(stream instanceof MediaStream)) {
-        stream = new MediaStream();
-        remote.srcObject = stream;
-      }
-      if (!stream.getTracks().some((t) => t.id === event.track.id)) stream.addTrack(event.track);
+    /* ⚠️⚠️ 这里**绝不能整体覆盖** srcObject —— 只能合并。
+       这是「对方开了摄像头自己却看不到画面」的直接原因，实测复现过：
+
+         ontrack #1  video  streams=0（对端 replaceTrack 换的轨不带 stream）
+                     → 走追加，srcObject = [video]
+         ontrack #2  audio  streams=1
+                     → 旧写法 `srcObject = streams[0]` 一句覆盖，
+                       **把刚挂上的 video 一起抹掉**，srcObject 只剩 [audio]
+
+       病灶是「音视频分两路到、且携带的 stream 信息不对称」：
+       replaceTrack 换上去的轨 `event.streams` 是**空**的，
+       而 addTrack 挂上去的轨带着 stream。谁先到取决于浏览器与协商结果，
+       所以这个 bug 在两端表现不一致 —— 用户看到的就是
+       「电脑的画面手机能看到，手机的画面电脑看不到」，一半通一半不通。
+       （帧其实一直在解码，视频元素里却没有那条轨 → 黑屏 / 无画面。）
+
+       正确做法：始终维护一个自己的 MediaStream 容器，把每一次 ontrack
+       带来的轨（含同 stream 的其余轨）**并进去**，按 track.id 去重。
+       这样任何到达顺序都成立，且对重复触发是幂等的。 */
+    let stream = remote.srcObject;
+    if (!(stream instanceof MediaStream)) {
+      stream = new MediaStream();
+      remote.srcObject = stream;
+    }
+    const incoming = event.streams?.[0];
+    const arriving = incoming ? incoming.getTracks() : (event.track ? [event.track] : []);
+    for (const track of arriving) {
+      if (!track) continue;
+      if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);
     }
     /* 必须显式 play()：手机浏览器对**带声音**的视频默认拒绝自动播放，
        哪怕标签上写了 autoplay —— 症状就是「接通了但对方画面全黑」。
@@ -3770,7 +3813,9 @@ async function startCall(friend, video) {
   pendingLocalStream = localStream;
   let pc;
   try {
-    pc = createPC(friend.serverId, video);
+    /* 主叫要预占：让**自己发出的 offer 里就有 video m-line**（第三个参数 true）——
+       被叫镜像回来才有得用。见 createPC 的说明。 */
+    pc = createPC(friend.serverId, video, true);
     localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
     callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null, connectTimer: null };
     pendingLocalStream = null;   // 已托管给 callSession，之后由 teardownCall 负责
@@ -3843,6 +3888,9 @@ async function acceptIncomingCall() {
   pendingLocalStream = localStream;
   let pc;
   try {
+    /* ⚠️ 被叫**不预占** video transceiver（第三个参数 false）：
+       被叫不产生 offer，预占出来的那条永远进不了 SDP，只会变成
+       一个 mid: null 的孤儿去干扰后面的 transceiver 查找。 */
     pc = createPC(from, !!payload.video);
     localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
     callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null, connectTimer: null };
@@ -3877,6 +3925,37 @@ async function acceptIncomingCall() {
     /* remoteDescription 一落地，立刻把响铃期间攒下的候选补加进去 ——
        它们承载的是主叫的可达地址，缺了就只能靠 peer-reflexive 兜底。 */
     if (callSession?.pc === pc) flushPendingIce(callSession);
+    /* ⚠️⚠️ 必须在 createAnswer **之前**把语音通话的视频方向写回 sendrecv。
+       这是「手机中途开摄像头，电脑端看不到画面」的真正原因：
+
+       被叫这一刻手上没有 video track，浏览器在生成 answer 时会把那条
+       video m-line 的 direction 自动**降级成 recvonly**（只收不发）。
+       answer 一旦发出去方向就写进 SDP 锁死了 —— 本项目没有 renegotiation，
+       后面 replaceTrack 换摄像头**改不动已协商的方向**，
+       画面永远发不出去（实测 0 帧）。
+
+       为什么是「电脑→手机」正常而反向不行：
+       主叫的 offer 里 direction 是自己定的 sendrecv（预占时就写好了），
+       被叫镜像回来就成了 sendonly/recvonly 的配对 ——
+       主叫能发、被叫不能发，症状正好是一半通一半不通。
+
+       ⚠️ 时机是关键：answer 之后再设 direction 只是改本地属性、**不会重新协商**，
+       实测仍然 0 帧。必须赶在 createAnswer 之前。 */
+    if (!callSession?.video) {
+      try {
+        const tx = findNegotiatedVideoTransceiver(pc);
+        if (tx) {
+          /* direction 是可写属性（标准做法）；
+             setDirection 是旧版 API，老浏览器才需要，留作兜底。 */
+          tx.direction = "sendrecv";
+          tx.setDirection?.("sendrecv");
+        } else {
+          /* 找不到说明 offer 里就没有可用的 video m-line（老浏览器可能不预占）——
+             记一条日志，别静默：这正是这个 bug 藏了很久的原因。 */
+          console.warn("[call] 未找到可协商的 video transceiver，中途开摄像头可能发不出去");
+        }
+      } catch (error) { console.warn("[call] 语音通话视频方向写回失败", error?.name || error); }
+    }
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     relay.sendSignal("call-answer", from, { sdp: answer.sdp });
@@ -5594,8 +5673,24 @@ $("#call-camera-btn").addEventListener("click", async () => {
     }
     const track = camStream.getVideoTracks()[0];
     callSession.localStream.addTrack(track);
-    const sender = pc.getTransceivers().find((t) => t.receiver?.track?.kind === "video")?.sender;
-    if (sender) { try { await sender.replaceTrack(track); } catch { /* 失败也保留本地预览 */ } }
+    /* ⚠️ 必须用 findNegotiatedVideoTransceiver，**不能**直接
+       `getTransceivers().find(t => t.receiver?.track?.kind === "video")`：
+       后者会命中那条 mid:null 的孤儿，replaceTrack 静默无效 ——
+       用户看到的是「小窗有画面、对方完全看不到」，最难查的一种。
+       见 findNegotiatedVideoTransceiver 的说明。 */
+    const sender = findNegotiatedVideoTransceiver(pc)?.sender;
+    if (sender) {
+      try { await sender.replaceTrack(track); }
+      catch (error) {
+        /* 失败不阻断本地预览（小窗还是要亮），但必须说出来 ——
+           静默的话就是「自己看得见、对方看不见」且毫无线索。 */
+        console.warn("[call] replaceTrack 失败", error?.name || error);
+        showToast("摄像头已开，但对端可能收不到画面，建议重拨");
+      }
+    } else {
+      console.warn("[call] 未找到可协商的 video transceiver，摄像头画面发不出去");
+      showToast("摄像头已开，但这条通话没有可用的视频通道，对方看不到画面");
+    }
     tracks = [track];
   }
 
@@ -6249,8 +6344,13 @@ async function connectRelay() {
     relay.onCallOffer(async (envelope) => {
       /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
       if (!friends.length) await friendsReady;
-      if (callSession) {
-        /* 正在通话中，这通来电直接忙线拒掉 —— 顺手把可能残留的预取流收掉 */
+      if (callSession || callSetupInFlight) {
+        /* 正在通话中（或**正在建立**通话）→ 这通来电直接忙线拒掉。
+           ⚠️ `callSetupInFlight` 这一半不能少：呼叫/接听期间 callSession
+           还是 null（要等 getUserMedia 返回才建），只看它的话，
+           这通来电会走下面「顶掉上一个来电」那条路 ——
+           **用户正在接听某人，界面却突然变成另一个人的来电**，
+           而且已经开出的那路设备从此没人管。 */
         dropPrefetchedStream();
         relay.sendSignal("call-end", envelope.from, { reason: "busy" });
         return;

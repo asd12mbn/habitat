@@ -121,14 +121,78 @@ const readSrc = (name) =>
          「接通后计时器有没有被撤掉」这条链路，媒体流不参与断言，
          给最小实现即可。 */
       window.RTCPeerConnection = class {
-        constructor() { this.connectionState = "new"; }
+        constructor() { this.connectionState = "new"; this.__transceivers = []; this.__sdpVideoRecvonly = false; }
         addTrack() {}
+        /* 语音通话里**主叫**的 createPC 会预占一路 video transceiver，
+           而「中途开摄像头」正是靠它 replaceTrack 完成的。
+           桩件必须真的建出这个对象、并实现 getTransceivers ——
+           缺了它那条路径会 TypeError 直接崩（实测崩过一次），
+           等于这条路从来没被测到。 */
+        addTransceiver(kind, init) {
+          const t = {
+            kind,
+            /* ⚠️ mid 必须显式初始化为 null，**不能省略这个字段**。
+               真实浏览器里 addTransceiver 出来的 transceiver 在协商前
+               mid 就是 null —— 这正是「孤儿 transceiver」的判据，
+               也是 findNegotiatedVideoTransceiver 绕开它的依据。
+               桩件若不写这个字段，`t.mid !== null` 恒为 true，
+               那条查找逻辑就永远测不出问题。 */
+            mid: null,
+            direction: (init && init.direction) || "sendrecv",
+            sender: { track: null, replaceTrack: async (track) => { t.sender.track = track; } },
+            /* ⚠️ 预占出来的 transceiver **也带一条 video receiver.track** ——
+               这不是多余，而是那个陷阱的真实成因：
+               真实浏览器里 addTransceiver 会同时建出 sender 与 receiver，
+               所以 `find(t => t.receiver?.track?.kind === "video")`
+               **会命中这条 mid:null 的孤儿**（它排在前面），
+               replaceTrack 换上去静默无效。
+               桩件若把 receiver.track 置成 null，那条 naive 查找就命中不到孤儿，
+               这个 bug 在回归里就永远不复现。 */
+            receiver: { track: { kind, readyState: "live", muted: true } },
+          };
+          this.__transceivers.push(t);
+          return t;
+        }
+        getTransceivers() { return this.__transceivers.slice(); }
         async createOffer() { return { sdp: "stub-sdp" }; }
-        async createAnswer() { return { sdp: "stub-sdp" }; }
+        /* 记录「生成 answer 那一刻，视频 m-line 的方向是什么」。
+           这是断言的关键判据：被叫必须在 createAnswer **之前**把方向
+           从 recvonly 改回 sendrecv（answer 之后就晚了，不会重新协商）。
+           方向降级本身在 setRemoteDescription 里做（更贴近浏览器真实时序）。 */
+        async createAnswer() {
+          const vtx = this.__transceivers.find((t) => t.mid !== null && t.receiver?.track?.kind === "video");
+          this.__answerVideoDirection = vtx ? vtx.direction : null;
+          return { sdp: "stub-sdp" };
+        }
         async setLocalDescription() {}
-        /* 必须把 desc 记下来：app 里「候选攒到 setRemoteDescription 落地后补加」
-           这条链路判的就是 pc.remoteDescription，桩件不记的话那条链路永远跑不到。 */
-        async setRemoteDescription(desc) { this.remoteDescription = desc || { type: "answer" }; }
+        /* setRemoteDescription 必须**真的按 offer 建出 transceiver 并分配 mid** ——
+           被叫那条可用的 video transceiver 就是这一步产生的（不是预占来的）。
+           桩件若只记 desc 不建对象，被叫侧就只剩一条 mid:null 的孤儿，
+           findNegotiatedVideoTransceiver 必然返回 null，
+           整条「被叫中途开摄像头」的链路在测试里根本走不通。 */
+        async setRemoteDescription(desc) {
+          this.remoteDescription = desc || { type: "answer" };
+          if (desc?.type === "offer") {
+            /* 按 offer 的 m-line 建：先 video 再 audio（主叫预占 video 在前），
+               每条都分到非空 mid，模拟真实协商的结果。
+               方向先置 recvonly —— 这正是浏览器对「手上还没有 video track
+               的被叫」的默认降级，也是「手机开摄像头对方看不到」的根因。 */
+            const vt = {
+              kind: "video", mid: String(this.__transceivers.length),
+              direction: "recvonly",   /* ← 浏览器对被叫的默认降级 */
+              sender: { track: null, replaceTrack: async (track) => { vt.sender.track = track; } },
+              receiver: { track: { kind: "video", readyState: "live", muted: true } },
+            };
+            this.__transceivers.push(vt);
+            const at = {
+              kind: "audio", mid: String(this.__transceivers.length),
+              direction: "sendrecv",
+              sender: { track: null, replaceTrack: async (track) => { at.sender.track = track; } },
+              receiver: { track: { kind: "audio", readyState: "live", muted: false } },
+            };
+            this.__transceivers.push(at);
+          }
+        }
         /* 记下每一条真正被加进去的候选 —— 「候选有没有补上」这件事
            唯一可靠的判据就是 addIceCandidate 被调用过。
            不能改看 pendingCandidates 还剩什么：补加成功后会立刻清空，
@@ -137,6 +201,35 @@ const readSrc = (name) =>
         close() { this.connectionState = "closed"; }
         addEventListener() {} removeEventListener() {}
       };
+      /* ── MediaStream 桩件 ──
+         jsdom 没有 MediaStream，而 `pc.ontrack` 的修复完全依赖它的语义：
+         「轨是**并进**一个自己的容器，不是整体覆盖」。
+         少了这个桩件，那条断言就无处落脚 —— 而它正是「对方开了摄像头
+         却看不到画面」的直接成因（实测：video 先到、audio 后到并用
+         streams[0] 覆盖，video 被从 srcObject 里抹掉）。 */
+      window.MediaStream = class {
+        constructor(tracks = []) { this.__tracks = tracks.slice(); }
+        getTracks() { return this.__tracks.slice(); }
+        getAudioTracks() { return this.__tracks.filter((t) => t.kind === "audio"); }
+        getVideoTracks() { return this.__tracks.filter((t) => t.kind === "video"); }
+        /* ⚠️ 这里**刻意不做去重** —— 真实浏览器的 MediaStream.addTrack
+           对同一条轨重复调用就是会挂两遍（它没有义务帮你判重）。
+           桩件若自带去重，app 层漏掉 track.id 判断也测不出来：
+           实测 D73（去掉去重判断）就是这么变成「断言形同虚设」的。
+           **桩件比真实实现聪明 = 断言静默失效**，这类坑要主动避开。 */
+        addTrack(track) { this.__tracks.push(track); }
+        removeTrack(track) { this.__tracks = this.__tracks.filter((t) => t.id !== track.id); }
+      };
+      /* <video>.srcObject 在 jsdom 里也是个普通属性，但 ontrack 的判据
+         要靠它——显式声明成可读写，避免赋值被静默吞掉。 */
+      try {
+        const proto = window.HTMLMediaElement?.prototype;
+        if (proto && !("srcObject" in proto)) {
+          Object.defineProperty(proto, "srcObject", {
+            configurable: true, writable: true, value: null,
+          });
+        }
+      } catch { /* 老 jsdom 忽略 */ }
       if (!window.navigator.mediaDevices) {
         Object.defineProperty(window.navigator, "mediaDevices", {
           /* 桩件要给出 getAudioTracks / getVideoTracks / addTrack ——
@@ -154,7 +247,12 @@ const readSrc = (name) =>
               const mkTrack = (kind) => ({
                 kind, enabled: true, stop() { state.stopped = true; },
               });
-              const tracks = [mkTrack("audio")];
+              /* ⚠️ 按请求造轨道，别无条件给 audio ——
+                 「通话中途开摄像头」请求的是 `{video:true}`（**没有** audio），
+                 桩件若也造一条 audio，那一路就不符合真实行为，
+                 断言会基于错误的媒体组成下结论。 */
+              const tracks = [];
+              if (constraints.audio) tracks.push(mkTrack("audio"));
               if (constraints.video) tracks.push(mkTrack("video"));
               const stream = {
                 getTracks: () => tracks,
@@ -323,6 +421,9 @@ const readSrc = (name) =>
     /* 主叫侧的「拿到流但还没托管给 callSession」那一份。
        双击呼叫按钮时它会被第二路覆盖 —— 这是主叫侧唯一的泄漏点。 */
     pendingStream: () => pendingLocalStream,
+    /* 通话中开关摄像头 —— 它有一条「现取摄像头」的路径，
+       而那一份流是局部变量，处理不好就成了漏掉的设备。 */
+    camToggle: () => $("#call-camera-btn").click(),
     /* 来电记录也要能看 —— 被叫侧「响铃期间攒下的候选」就挂在它上面，
        而那正是最容易漏的一环（候选全攒着、接听后却没人搬走）。 */
     offer: () => incomingOffer,
@@ -359,6 +460,51 @@ const readSrc = (name) =>
     /* 还活着（没被 stop）的流 —— 判「有没有泄漏」的唯一可靠依据 */
     liveStreams: () => (window.__streams || []).filter((s) => !s.stopped).length,
     totalStreams: () => (window.__streams || []).length,
+    /* ── 视频 transceiver 的观测台 ──
+       「中途开摄像头对方收不到」的根因是**方向**（answer 把视频 m-line
+       降级成 recvonly 后锁死），不是轨道的多少。要断言它就必须能看到协商结果。 */
+    callPc: () => callSession?.pc || null,
+    transceivers: () => (callSession?.pc?.getTransceivers?.() || []).map((t) => ({
+      mid: t.mid, direction: t.direction,
+      recvKind: t.receiver?.track?.kind ?? null,
+      senderHasTrack: !!t.sender?.track,
+    })),
+    /* answer 生成那一刻视频 m-line 的方向 —— 判「有没有赶在 createAnswer 之前改」 */
+    answerVideoDirection: () => callSession?.pc?.__answerVideoDirection ?? null,
+    /* ── ontrack 的观测台 ──
+       模拟「对端来了一条轨」，并返回处理完之后远端元素的 srcObject 里有什么。
+       options.withStream 控制 event.streams 的内容 —— 这正是这个 bug 的核心变量：
+         · 对端用 replaceTrack 换上的轨 → streams 为空
+         · 对端用 addTrack 挂上的轨   → streams 带一个流
+       音视频分两路到、携带的 stream 信息不对称，旧写法会把先到的抹掉。 */
+    trackEvent: (kind, options = {}) => {
+      const pc = callSession?.pc;
+      if (!pc?.ontrack) return null;
+      const el = document.getElementById("call-remote-video");
+      /* 造一条轨（id 要稳定，才能验「重复触发幂等」）。
+         ⚠️ 这里**不能用模板字符串** —— 整段探针是被一个模板字符串
+         包裹后注入到 app.js 里的（见下面的 PROBE），
+         在模板字符串内部再写反引号会直接把它截断、整个文件语法错。
+         这个坑踩过一次：改了探针后 node --check 报
+         "Unexpected identifier"，行号指向毫不相干的地方。 */
+      const track = {
+        kind, id: options.id || ("stub-" + kind + "-" + Math.random().toString(36).slice(2, 7)),
+        enabled: true, stop() {},
+      };
+      let streams = [];
+      if (options.withStream) {
+        /* 模拟「对端 addTrack 挂上来的流」：流里就是这条轨 */
+        const s = new window.MediaStream([track]);
+        streams = [s];
+      }
+      pc.ontrack({ track, streams });
+      return (el?.srcObject?.getTracks?.() || []).map((t) => t.kind);
+    },
+    /* 远端元素当前的轨 */
+    remoteTracks: () => {
+      const el = document.getElementById("call-remote-video");
+      return (el?.srcObject?.getTracks?.() || []).map((t) => t.kind);
+    },
     decline: () => declineIncomingCall(),
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
@@ -1033,6 +1179,210 @@ const readSrc = (name) =>
       `结束后仍有 ${leakedDoubleAccept} 路流活着（期望 0）`);
     window.__probe.setPerm("granted");
     window.navigator.mediaDevices.getUserMedia = gmSave2;
+
+    /* ── 在途期间来了新来电 ──
+       `startCall` / `acceptIncomingCall` 现在有在途锁，但 `onCallOffer`
+       判断「忙不忙」只看 `callSession` —— 而它在**在途期间还是 null**。
+       于是「我正在建通话（还没建好）」时进来的来电不会被当成忙线，
+       反而会走「顶掉上一个来电」那条路：覆盖 incomingOffer、
+       重设预取、重新响铃。用户视角：「点了接听 → 界面突然变成
+       另一个人的来电」，而已开出的那路设备从此没人管。 */
+    window.__probe.setPerm("granted");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    const liveBeforeInflight = window.__probe.liveStreams();
+    const totalBeforeInflight = window.__probe.totalStreams();
+    /* 挂起取流，把「主叫建通话」卡在途中 */
+    window.__probe.openGate();
+    const inflight = window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 80));
+    const inflightNow = !!window.__probe.pendingStream() || window.__probe.gateSize() > 0;
+    /* 在建通话的途中，来一通别人的来电 */
+    relay._emit("callOffer", { from: "srv-carol", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const offeredDuringSetup = !!window.__probe.offer();
+    /* 放行在途那一路，让整个流程跑完 */
+    window.__probe.releaseGate(0);
+    await new Promise((r) => setTimeout(r, 60));
+    window.__probe.releaseGate(0);
+    await Promise.allSettled([inflight]);
+    await new Promise((r) => setTimeout(r, 200));
+    window.__probe.closeGate();
+    check("建立通话的途中来新来电不会被当成「空闲」（否则界面被顶掉）",
+      !inflightNow || !offeredDuringSetup,
+      `在途=${inflightNow}，在途期间被当空闲接受了来电=${offeredDuringSetup}`);
+    window.__probe.decline();
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 100));
+    const leakedInflight = window.__probe.liveStreams() - liveBeforeInflight;
+    check("在途期间来新来电后设备全部释放", leakedInflight === 0,
+      `仍有 ${leakedInflight} 路流活着（期望 0）；本轮共开 ${window.__probe.totalStreams() - totalBeforeInflight} 路`);
+
+    /* ── 语音通话中开摄像头（会现取一路摄像头）──
+       这条路径前面从没被断言过。它有个容易出错的点：
+       `camStream` 是**局部变量**，只把 video track 挂进 localStream 之后
+       就没人持有它了 —— 而 MediaStream 被 GC 时**不会自动停 track**，
+       摄像头指示灯会一直亮。判断依据只能是「流是否被显式 stop」，
+       所以这里数**活着的流**：通话结束时不该有任何一路活着。 */
+    window.__probe.setPerm("granted");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    const liveBeforeCam = window.__probe.liveStreams();
+    const totalBeforeCam = window.__probe.totalStreams();
+    await window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 150));
+    const sessBeforeCam = window.__probe.session();
+    const camWasOn = !!sessBeforeCam?.camOn;
+    window.__probe.camToggle();
+    await new Promise((r) => setTimeout(r, 200));
+    const sessAfterCam = window.__probe.session();
+    const camNowOn = !!sessAfterCam?.camOn;
+    const videoTracks = sessAfterCam?.localStream?.getVideoTracks?.().length || 0;
+    check("语音通话中点摄像头能真的打开（现取一路并挂上）",
+      camWasOn === false && camNowOn === true && videoTracks >= 1,
+      `开前 camOn=${camWasOn}，开后 camOn=${camNowOn}，video track=${videoTracks} 条`);
+    /* 再点一次关掉，然后挂断 —— 所有设备都必须释放 */
+    window.__probe.camToggle();
+    await new Promise((r) => setTimeout(r, 120));
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 150));
+    const leakedCam = window.__probe.liveStreams() - liveBeforeCam;
+    check("通话中开过摄像头后，挂断时设备全部释放（摄像头灯不会一直亮）",
+      leakedCam === 0,
+      `仍有 ${leakedCam} 路流活着（期望 0）；本轮共开 ${window.__probe.totalStreams() - totalBeforeCam} 路`);
+
+    /* ── 被叫中途开摄像头：视频方向必须是 sendrecv（否则对方永远看不到）──
+       真实的用户反馈：**手机（被叫）中途开摄像头，电脑端看不到画面；
+       反过来电脑开、手机能看到** —— 一半通一半不通。
+
+       根因在**方向**而非轨道：被叫手上没有 video track 时，
+       浏览器生成 answer 会把那条 video m-line 自动降级成 `recvonly`（只收不发）。
+       方向一旦写进 SDP 就锁死了（本项目没有 renegotiation），
+       `replaceTrack` 也改不回来 —— 实测 0 帧。
+       主叫侧则是自己定的 sendrecv，所以能发 —— 这正是那个不对称的来源。
+
+       修法：被叫必须赶在 `createAnswer` **之前**把方向写回 sendrecv。
+       answer 之后再设无效（那只是本地属性，不会重新协商）。
+
+       断言两层：
+         (a) answer 生成那一刻的方向必须已是 sendrecv —— 时机对了才有效果；
+         (b) 中途开摄像头时，replaceTrack 必须落在**已协商**的那条 transceiver 上，
+             不能命中 mid:null 的孤儿（孤儿上换轨道静默无效）。 */
+    console.log("\n20c. 被叫中途开摄像头（视频方向 + transceiver 选择）");
+    window.__probe.setPerm("granted");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    /* 关掉预取，让接听走「现取」路径 —— 更接近真实用户的第一次通话 */
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    await window.__probe.accept();
+    await new Promise((r) => setTimeout(r, 200));
+
+    const answerDir = window.__probe.answerVideoDirection();
+    check("被叫的 answer 里视频方向是 sendrecv（recvonly 会让画面永远发不出去）",
+      answerDir === "sendrecv",
+      `answer 生成时视频方向=${answerDir}（期望 sendrecv；recvonly 说明改得太晚或没改）`);
+
+    /* 被叫侧不该有 mid:null 的孤儿 video transceiver ——
+       那是被叫预占出来的、永远进不了 SDP 的东西，
+       留着只会去干扰 transceiver 的查找。 */
+    const txsAfterAccept = window.__probe.transceivers();
+    const orphanVideo = txsAfterAccept.filter((t) => t.mid === null && t.recvKind === "video").length;
+    check("被叫不预占 video transceiver（预占的永远是进不了 SDP 的孤儿）",
+      orphanVideo === 0,
+      `有 ${orphanVideo} 条 mid:null 的 video transceiver；全部=${JSON.stringify(txsAfterAccept)}`);
+
+    /* 开摄像头：replaceTrack 必须换到**已协商**的那条上 */
+    window.__probe.camToggle();
+    await new Promise((r) => setTimeout(r, 220));
+    const txsAfterCam = window.__probe.transceivers();
+    const negotiatedWithTrack = txsAfterCam.filter((t) => t.mid !== null && t.senderHasTrack).length;
+    const orphanWithTrack = txsAfterCam.filter((t) => t.mid === null && t.senderHasTrack).length;
+    check("中途开摄像头时，轨道换到已协商的 transceiver 上（换到孤儿上对方收不到）",
+      negotiatedWithTrack >= 1 && orphanWithTrack === 0,
+      `已协商且带轨=${negotiatedWithTrack}，孤儿带轨=${orphanWithTrack}；全部=${JSON.stringify(txsAfterCam)}`);
+
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 150));
+
+    /* ── 主叫侧对照：也要预占（自己的 offer 里得先有 video m-line）── */
+    console.log("\n20d. 主叫预占 video transceiver（offer 里先有 m-line）");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    await window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 150));
+    const callerTxs = window.__probe.transceivers();
+    const callerPrealloc = callerTxs.filter((t) => t.recvKind === "video").length;
+    check("主叫语音通话会预占一路 video transceiver（offer 里先有 m-line 才能中途换摄像头）",
+      callerPrealloc >= 1,
+      `主叫侧 video transceiver=${callerPrealloc} 条；全部=${JSON.stringify(callerTxs)}`);
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+
+    /* ── 远端画面：ontrack 只能「并」，绝不能整体覆盖 ──
+       用户反馈的第二半：「对方开了摄像头，我这边看不到画面」。
+       实测复现出的时序是（真浏览器，56 帧在解码但元素里没这条轨）：
+
+         ontrack #1  video  streams=0（replaceTrack 换的轨不带 stream）
+                     → 走追加，srcObject=[video]
+         ontrack #2  audio  streams=1
+                     → 旧写法 `srcObject = streams[0]` 一句覆盖，
+                       把刚挂上的 video 抹掉，只剩 [audio] → 用户看不到画面
+
+       病灶是「音视频分两路到、携带的 stream 信息不对称」，
+       谁先到取决于浏览器与协商结果 —— 所以两端表现不一致，
+       正是「一半通一半不通」。断言必须按**真实到达顺序**复现。 */
+    console.log("\n20e. 远端画面挂载（ontrack 必须合并，不能覆盖）");
+    window.__probe.setPerm("granted");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    await window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 150));
+
+    /* ① 复现真实顺序：video 先到（不带 stream），audio 后到（带 stream） */
+    window.__probe.trackEvent("video", { withStream: false });
+    const afterVideo = window.__probe.remoteTracks();
+    window.__probe.trackEvent("audio", { withStream: true });
+    const afterAudio = window.__probe.remoteTracks();
+    check("对端先来 video（无 stream）再来 audio（带 stream）时，视频不被抹掉",
+      afterVideo.includes("video") && afterAudio.includes("video") && afterAudio.includes("audio"),
+      `video 后=[${afterVideo}]，audio 后=[${afterAudio}]（期望都含 video，且最终含 audio）`);
+
+    /* ② 反过来：audio 先到（带 stream）、video 后到（不带）——
+          两端到达顺序可能不同，两个方向都必须成立 */
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    await window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 150));
+    window.__probe.trackEvent("audio", { withStream: true });
+    const revAfterAudio = window.__probe.remoteTracks();
+    window.__probe.trackEvent("video", { withStream: false });
+    const revAfterVideo = window.__probe.remoteTracks();
+    check("对端先来 audio 再来 video 时，两条轨也都在（到达顺序无关）",
+      revAfterAudio.includes("audio") && revAfterVideo.includes("audio") && revAfterVideo.includes("video"),
+      `audio 后=[${revAfterAudio}]，video 后=[${revAfterVideo}]`);
+
+    /* ③ 同一条轨重复上报（浏览器可能对同一轨多次触发）不能重复添加。
+       ⚠️ 必须在**干净的会话**里测：上一段（②）留下的 video 轨还挂在
+       srcObject 上，直接接着测会把「上一段的 video + 本段的 video」
+       数成 2，误判成「重复挂载」—— 第一版就是这么写的，
+       实测报「video 轨数量=2」，差点把它当成真 bug 去改实现。
+       **断言的环境必须是干净的**，否则数出来的是历史残留。 */
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    await window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 150));
+    const tracksBeforeDup = window.__probe.remoteTracks().length;
+    window.__probe.trackEvent("video", { withStream: false, id: "dup-video-1" });
+    const afterFirstDup = window.__probe.remoteTracks();
+    window.__probe.trackEvent("video", { withStream: false, id: "dup-video-1" });
+    const afterDup = window.__probe.remoteTracks();
+    check("同一条轨重复上报不会重复挂载（幂等）",
+      afterDup.filter((k) => k === "video").length === 1,
+      `首次后=[${afterFirstDup}]，重复后=[${afterDup}]；期望 video 只 1 条（会话初始 ${tracksBeforeDup} 条）`);
+
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
 
     /* ── 接听提速：来电时就预取媒体（2026-09-21 的 2-3 秒优化） ──
        改动的价值全在「把 getUserMedia 的等待藏进响铃窗口」，

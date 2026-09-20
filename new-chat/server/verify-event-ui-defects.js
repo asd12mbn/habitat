@@ -562,6 +562,56 @@ const DEFECTS = [
     `  const { from, payload } = incomingOffer;`,
     "连点「接听」也只开一路设备",
   ],
+  [
+    /* 用户实际反馈的 bug：手机（被叫）中途开摄像头，电脑端看不到画面。
+       根因是 answer 把视频 m-line 降级成 recvonly 后锁死 ——
+       回退成「createAnswer 之前不改方向」就该被断言抓住。 */
+    "D69 被叫：createAnswer 前没有把视频方向写回 sendrecv（对方永远看不到画面）",
+    `    if (!callSession?.video) {\n      try {\n        const tx = findNegotiatedVideoTransceiver(pc);`,
+    `    if (false) {\n      try {\n        const tx = findNegotiatedVideoTransceiver(pc);`,
+    "被叫的 answer 里视频方向是 sendrecv（recvonly 会让画面永远发不出去）",
+  ],
+  [
+    /* 被叫预占出来的那条永远进不了 SDP，只会变成 mid:null 的孤儿 ——
+       它排在 getTransceivers() 前面，会把「找 video transceiver」的查找带偏。 */
+    "D70 被叫：预占了 video transceiver（产生进不了 SDP 的孤儿，带偏查找）",
+    `    pc = createPC(from, !!payload.video);`,
+    `    pc = createPC(from, !!payload.video, true);`,
+    "被叫不预占 video transceiver（预占的永远是进不了 SDP 的孤儿）",
+  ],
+  [
+    /* ⚠️ 这条缺陷**不能**只改查找方式 —— 实测抓不到，是无效注入。
+      原因：被叫在正确代码下**不预占**，列表里一条孤儿都没有，
+      于是「认 mid 非空」和「蛮力 find」选出的是同一条，两种写法完全等价。
+      （怪圈在于：孤儿的来源正是被叫预占，而那已经被 D70 覆盖了；
+        单独破坏查找方式而不制造孤儿，等于没破坏任何东西。）
+      → 换成等价但独立的注入：replaceTrack 压根不调用。
+      它验证的是断言判据「轨道真的落在已协商那条上」是否活着，
+      而不是「有没有个 sender 变量」这种形同虚设的东西。 */
+    "D71 中途开摄像头：拿到 sender 却不 replaceTrack（画面发不出去）",
+    `    if (sender) {\n      try { await sender.replaceTrack(track); }`,
+    `    if (false) {\n      try { await sender.replaceTrack(track); }`,
+    "中途开摄像头时，轨道换到已协商的 transceiver 上（换到孤儿上对方收不到）",
+  ],
+  [
+    /* 用户反馈的另一半：「对方开了摄像头，我这边看不到画面」。
+       旧写法对整个 srcObject 赋值 —— video 先到（replaceTrack 的轨不带 stream）
+       → 追加进容器；audio 后到（带 streams[0]）→ **一句覆盖把 video 抹掉**。
+       症状最难查：帧一直在解码，元素里却没有那条轨（黑屏）。
+       还原成旧写法则必须被断言抓到。 */
+    "D72 ontrack 整体覆盖 srcObject（后到的 audio 把先到的 video 抹掉）",
+    `    const incoming = event.streams?.[0];\n    const arriving = incoming ? incoming.getTracks() : (event.track ? [event.track] : []);\n    for (const track of arriving) {\n      if (!track) continue;\n      if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);\n    }`,
+    `    const incoming = event.streams?.[0];\n    if (incoming) {\n      remote.srcObject = incoming;\n      return;\n    }\n    if (event.track && !stream.getTracks().some((t) => t.id === event.track.id)) stream.addTrack(event.track);`,
+    "对端先来 video（无 stream）再来 audio（带 stream）时，视频不被抹掉",
+  ],
+  [
+    /* 幂等性单独也要能抓到：去掉 track.id 的去重判断，
+       浏览器对同一轨重复触发时就会挂两遍（播放可能异常）。 */
+    "D73 ontrack 不去重（同一条轨重复上报会挂两遍）",
+    `    for (const track of arriving) {\n      if (!track) continue;\n      if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);\n    }`,
+    `    for (const track of arriving) {\n      if (!track) continue;\n      stream.addTrack(track);\n    }`,
+    "同一条轨重复上报不会重复挂载（幂等）",
+  ],
 ];
 
 /* 只验证改动到的那几条，不必每次把全部缺陷跑一遍（每条都要起一次
