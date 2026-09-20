@@ -633,6 +633,21 @@ app.post("/api/friends/requests", apiLimiter, authMiddleware, (req, res) => {
   const result = store.requestFriend(req.user.id, target.id);
   if (!result.ok) return res.status(409).json({ error: result.reason });
 
+  /* ⚠️ 必须主动通知**对方**，否则请求是「静默到达」的：
+     对方要自己想起来去点「加好友」才看得到，等于要人猜。
+     实测就踩到了 —— 申请方以为发成功了，接收方完全不知道有这回事，
+     卡在「我怎么同意」上。
+
+     分两种情况：
+       pending_out —— 刚发出请求，通知对方「有人加你」
+       accepted    —— 对方之前发过请求，我这一下等于接受，双方都要知道 */
+  const actor = store.getUser(req.user.id);
+  if (result.status === "pending_out") {
+    notify(target.id, { type: "friend-update", action: "request", from: req.user.id, user: actor });
+  } else if (result.status === "accepted") {
+    notify(target.id, { type: "friend-update", action: "accept", from: req.user.id, user: actor });
+  }
+
   res.json({ ok: true, status: result.status, user: target });
 });
 

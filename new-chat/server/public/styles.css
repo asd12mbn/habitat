@@ -240,6 +240,25 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
 .friend-code-done { color: var(--green); height: 13px; opacity: 0; transition: opacity .2s ease; width: 13px; }
 .friend-code.is-copied .friend-code-done { opacity: 1; }
 
+/* 「有人加你」的红点。
+   为什么需要它：好友请求原来是**静默到达**的 —— 接收方要自己想起来去点
+   「加好友」才看得到，实测就卡在这儿（申请方以为发成功了，接收方完全
+   不知道有这回事）。红点把这件事变成主动可见。
+   样式上是个小圆点，不抢眼但要看得见；用 2px 描边跟背景拉开层次。 */
+.addfriend-badge {
+  background: #e5484d;
+  border: 2px solid var(--panel);
+  border-radius: 50%;
+  height: 9px;
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 9px;
+}
+/* 红点要绝对定位，父级必须有定位上下文 */
+.nav-item.fab,
+.section-heading .icon-button { position: relative; }
+
 /* ── 音视频通话 ── */
 .call-overlay { align-items: center; background: #0c110f; display: flex; flex-direction: column; inset: 0; height: 100dvh; position: fixed; z-index: 60; }
 .call-overlay[hidden] { display: none; }

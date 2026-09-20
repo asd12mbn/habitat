@@ -3054,11 +3054,26 @@ function setAddFriendHint(text) {
   if (el) el.textContent = text;
 }
 
+/**
+ * 开关「加好友」按钮上的红点。
+ *
+ * 为什么必须有：好友请求原来是**静默到达**的 —— 对方要自己想起来去点
+ * 「加好友」才看得到。实测就卡在这儿：申请方以为发成功了，
+ * 接收方根本不知道有这回事，还问「我怎么同意」。
+ * 红点把「有人加你」变成主动可见。
+ */
+function setAddFriendBadge(on) {
+  for (const el of document.querySelectorAll(".addfriend-badge")) el.hidden = !on;
+}
+
 function openAddFriend() {
   closeDrawers();
   const bd = $("#addfriend-backdrop");
   if (!bd) return;
   bd.hidden = false;
+  /* 打开即视为「已看过」，先把红点消掉；loadFriendRequests 会按真实
+     待处理数量决定要不要重新点亮（弹窗开着时不点亮）。 */
+  setAddFriendBadge(false);
   const input = $("#addfriend-input");
   if (input) input.value = "";
   const results = $("#addfriend-results");
@@ -3117,6 +3132,11 @@ async function loadFriendRequests() {
   const incoming = data.incoming || [];
   section.hidden = incoming.length === 0;
   list.innerHTML = incoming.map((u) => addFriendRow({ ...u, relation: "pending_in" }, { incoming: true })).join("");
+  /* 红点以**服务端数据**为准，不靠本地累加 —— 本地状态一旦和真实情况
+     脱节，就会出现「红点消不掉」或「有请求却不亮」。
+     弹窗开着的时候不点亮：用户正看着这块，再打红点没有意义。 */
+  const modalOpen = $("#addfriend-backdrop") && !$("#addfriend-backdrop").hidden;
+  setAddFriendBadge(!modalOpen && incoming.length > 0);
 }
 
 /**
@@ -4354,15 +4374,29 @@ async function connectRelay() {
        而用户的心理预期是「对方一点接受，我这边立刻出现」。 */
     relay.onFriendUpdate(async (envelope) => {
       const who = envelope.user?.displayName || envelope.user?.username || "对方";
-      if (envelope.action === "accept") {
+      if (envelope.action === "request") {
+        /* 有人加你。以前这里什么都不做 —— 请求静默到达，
+           对方要自己想起来去点「加好友」才看得到，等于要人猜。
+           现在弹提示 + 在按钮上打红点，明确告诉对方「去哪同意」。 */
+        showToast(`${who} 请求加你为好友 —— 点底部「加好友」同意`);
+        setAddFriendBadge(true);
+      } else if (envelope.action === "accept") {
         showToast(`${who} 接受了你的好友请求`);
         await refreshFriendList();
       } else if (envelope.action === "reject") {
         showToast(`${who} 拒绝了好友请求`);
       }
-      /* 「添加好友」弹窗开着的话，把里面的按钮状态一并刷新 */
-      if ($("#addfriend-backdrop") && !$("#addfriend-backdrop").hidden) scheduleAddFriendSearch();
+      /* 「添加好友」弹窗开着的话，把里面的列表和按钮状态一并刷新 */
+      if ($("#addfriend-backdrop") && !$("#addfriend-backdrop").hidden) {
+        await loadFriendRequests();
+        scheduleAddFriendSearch();
+      }
     });
+
+    /* 连上就拉一次待处理请求 —— 这样刷新页面后红点也是对的，
+       不用等下一次推送。 */
+    loadFriendRequests().catch(() => {});
+
     relay.onTyping(async (fromId) => {
       /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
       if (!friends.length) await friendsReady;
