@@ -2093,6 +2093,27 @@ function sendReadReceipts(friendId) {
    前台都会把回执发两遍。同一个事件注册两处，是这类「看着没问题、实际重复执行」
    的经典来源。 */
 
+/**
+ * 端到端送达确认：告诉发送方「这条消息我确实收到了」。
+ *
+ * 与「已读」的区别：
+ *   · 已读（read）依赖用户打开会话，是**主观**行为；
+ *   · 送达（delivered）在解出消息的那一刻就发，是**客观**事实。
+ *
+ * 为什么必须做这件事，不能沿用服务端的 ack：
+ *   服务端判定「已投递」的依据只是目标 socket 的 `readyState === 1`，
+ *   而手机切网络 / 进后台时 TCP 会**静默死亡**（没有 FIN），
+ *   服务端要等心跳超时（默认 90 秒）才发现。这期间消息全写进死 socket，
+ *   服务端却照样回 `status: "delivered"` —— 发送方看到「已送达」，
+ *   对方其实什么都没收到。这正是「网络波动时显示已送达但对方收不到」。
+ *
+ *   只有接收方解出消息后回的这一条，才代表「真的到了」。
+ */
+function sendDeliveredReceipt(serverId, remoteId) {
+  if (!relay?.isConnected() || !serverId || !remoteId) return;
+  relay.sendDelivered(serverId, [remoteId]);
+}
+
 /* ── 音视频通话（WebRTC，信令经中继转发） ── */
 
 /* ICE 服务器由服务端下发（可在 .env 配置 STUN/TURN），
@@ -3911,6 +3932,9 @@ async function connectRelay() {
       /* 把发送方的消息 id 传下去 —— 已读回执要靠它把两端对上号；
          引用摘要一起传，落库后才会渲染出引用块 */
       await appendIncoming(key, text, msg.id, quote);
+      /* 端到端送达确认：**解出消息之后**立刻回给发送方。
+         这是「已送达」唯一可信的来源 —— 详见 sendDeliveredReceipt 的说明。 */
+      sendDeliveredReceipt(msg.from, msg.id);
     });
     relay.onKeyExchange((envelope) => {
       window.__kxLog = window.__kxLog || [];
@@ -4025,19 +4049,37 @@ async function connectRelay() {
       if (key === activeId) changedIds.forEach(updateMessageStatusUI);
       persistConversations();
     });
-    /* 送达回执：服务端确认已投递后才把「已发送」改成「已送达」。
-       之前这个事件根本没人监听，消息状态永远停在「已发送」，
-       于是「已读」也就无从谈起了。 */
+    /* 服务端 ack：只表示「消息已离开本机、服务端收到了」。
+       ⚠️ **不能**据此把状态标成「已送达」—— 服务端判定投递只看目标 socket 的
+       readyState === 1，而手机切网络 / 进后台时 TCP 会静默死亡（没有 FIN），
+       服务端要等心跳超时才发现；这期间消息全写进死 socket，却照样回 delivered。
+       用服务端 ack 标「已送达」= 把「写进了一个可能已死的缓冲区」当成「对方收到了」。
+       真正的「已送达」由下面 onDelivered 的端到端回执驱动。
+       这里保留监听但不改任何用户可见状态，只留一个调试痕迹。 */
     relay.onAck((envelope) => {
-      if (envelope.status !== "delivered" || !envelope.id) return;
+      if (envelope.status === "delivered" && envelope.id) window.__serverAcked = envelope.id;
+    });
+
+    /* 端到端送达确认（对端解出消息后回给我们的）—— 「已送达」的唯一依据。
+       与 onRead 同构：都只带消息 id，服务端读不到任何内容。 */
+    relay.onDelivered((envelope) => {
+      const ids = new Set(envelope.payload?.ids || []);
+      if (!ids.size) return;
+      let touched = false;
       for (const [key, conv] of Object.entries(conversations)) {
-        const hit = (conv.messages || []).find((m) => m.id === envelope.id && m.from === "me");
-        if (!hit || hit.status !== "已发送") continue;
-        hit.status = "已送达";
-        if (key === activeId) renderMessages();
-        persistConversations();
-        return;
+        let changed = false;
+        for (const m of conv.messages || []) {
+          if (m.from === "me" && ids.has(m.id) && m.status === "已发送") {
+            m.status = "已送达";
+            changed = true;
+          }
+        }
+        if (changed) {
+          touched = true;
+          if (key === activeId) renderMessages();
+        }
       }
+      if (touched) persistConversations();
     });
     relay.onTyping(async (fromId) => {
       /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */

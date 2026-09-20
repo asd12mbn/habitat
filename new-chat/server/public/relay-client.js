@@ -126,6 +126,8 @@ class RelayClient {
   onMessage(fn) { return this.on("message", fn); }
   onPresence(fn) { return this.on("presence", fn); }
   onTyping(fn) { return this.on("typing", fn); }
+  /** 端到端送达确认：对端解出消息后回执，收到才把「已发送」改成「已送达」 */
+  onDelivered(fn) { return this.on("delivered", fn); }
   onKeyExchange(fn) { return this.on("keyExchange", fn); }
   onCallOffer(fn) { return this.on("callOffer", fn); }
   onCallAnswer(fn) { return this.on("callAnswer", fn); }
@@ -297,6 +299,14 @@ class RelayClient {
 
   sendTyping(to) { return this._send({ type: "typing", to }); }
 
+  /**
+   * 端到端送达确认：**真的解出消息之后**再回给发送方。
+   *
+   * 与 read 的区别：read 是「我打开会话看到了」，delivered 是「我这条消息确实收到了」。
+   * 前者依赖用户操作，后者在收到的那一刻就回，因此可以用来判断「对方到底收没收到」。
+   */
+  sendDelivered(to, ids) { return this._send({ type: "delivered", to, payload: { ids } }); }
+
   sendKeyExchange(to, payload) { return this._send({ type: "key-exchange", to, payload }); }
 
   /**
@@ -349,6 +359,8 @@ class RelayClient {
       case "call-end": this._emit("callEnd", envelope); break;
       case "recall": this._emit("recall", envelope); break;
       case "read": this._emit("read", envelope); break;
+      /* 端到端送达确认：对端解出消息之后回给我们的回执 */
+      case "delivered": this._emit("delivered", envelope); break;
       case "file": this._emit("file", envelope); break;
       case "error": this._emit("error", envelope); break;
       case "pong": this.lastPongAt = Date.now(); break;

@@ -13,7 +13,7 @@ const store = require("./store");
 /* read（已读回执）也归入信令：它只带消息 id，不含任何内容，
    和 recall 一样属于控制面。走普通消息通道会被 200ms 间隔卡住，
    对方看到「已读」就会慢半拍。 */
-const SIGNAL_TYPES = new Set(["call-offer", "call-answer", "call-ice", "call-end", "key-exchange", "recall", "read"]);
+const SIGNAL_TYPES = new Set(["call-offer", "call-answer", "call-ice", "call-end", "key-exchange", "recall", "read", "delivered"]);
 
 /** 客户端自带 id 的白名单校验：1~64 位、只含字母数字与 - _ 。 */
 function normalizeMessageId(raw) {
@@ -281,6 +281,26 @@ function createRelayServer(httpServer) {
             .filter((id) => id.length > 0 && id.length <= 128);
           if (!clean.length) return;
           relayMessage(userId, envelope.to, { type: "read", from: userId, payload: { ids: clean } });
+          return;
+        }
+        case "delivered": {
+          /* 端到端送达确认：接收方**真正解出消息之后**回给发送方。
+             为什么不能只用服务端自己发的那个 ack：服务端只看目标 socket 的
+             readyState === 1，而手机切网络 / 进后台时 TCP 会**静默死亡**
+             （没有 FIN），服务端要等心跳超时（默认 90s）才发现。
+             这期间消息全写进死 socket，却照样回 status:"delivered" ——
+             发送方看到「已送达」，对方却什么都没收到。这正是
+             「网络波动时消息显示已送达但对方收不到」的根因。
+
+             只有接收方的回执才代表「真的到了」。与 read 同理，
+             只带消息 id，服务端读不到任何内容。 */
+          const ids = envelope.payload?.ids;
+          if (!Array.isArray(ids) || ids.length === 0) return;
+          const clean = ids.slice(0, MAX_READ_IDS)
+            .map((id) => String(id))
+            .filter((id) => id.length > 0 && id.length <= 128);
+          if (!clean.length) return;
+          relayMessage(userId, envelope.to, { type: "delivered", from: userId, payload: { ids: clean } });
           return;
         }
         case "call-offer":
