@@ -261,7 +261,15 @@ const of = (state, type) => state.inbox.filter((m) => m.type === type);
       ["-e", "process.stdout.write(JSON.stringify(require('./src/config').ICE_SERVERS))"],
       { cwd: __dirname, encoding: "utf8", env: { ...process.env, ...env } },
     );
-    return JSON.parse(out);
+    /* ⚠️ stdout 里**不只有** JSON：src/config.js 在「TURN 配齐」等情况下会
+       console.log 一行诊断（如「[config] ICE：STUN + TURN 已下发」）。
+       原实现直接 JSON.parse(out)，那行日志一出现就抛
+       「Unexpected token 'c'」把整条测试链打断 —— 而它恰恰在**测 TURN**，
+       等于 TURN 功能一旦可用，这节必崩。
+       改成从输出里挑出 JSON 行（最后一行以 [ 或 { 开头的），不依赖别的日志。 */
+    const jsonLine = out.split(/\r?\n/).map((s) => s.trim()).filter((s) => /^[[{]/.test(s)).pop();
+    if (!jsonLine) throw new Error(`ICE_SERVERS 子进程没有输出 JSON：${JSON.stringify(out.slice(0, 200))}`);
+    return JSON.parse(jsonLine);
   };
   const stunOnly = buildIce({ TURN_URLS: "", TURN_USERNAME: "", TURN_CREDENTIAL: "" });
   check("只有 STUN 时下发 STUN（不是空数组）",
