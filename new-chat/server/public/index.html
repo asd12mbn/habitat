@@ -33,7 +33,7 @@
         <header class="auth-header">
           <div class="auth-brand">
             <div class="brand-mark"><span></span><span></span><span></span></div>
-            <div><strong>栖息地</strong><small>私人通讯空间</small></div>
+            <div><strong>栖息地</strong></div>
           </div>
         </header>
         <main class="auth-main">
@@ -110,7 +110,8 @@
         <button class="nav-item" data-tab="chats" aria-label="消息"><span class="icon icon-chat"></span><span>消息</span></button>
         <button class="nav-item" data-tab="contacts" aria-label="好友"><span class="icon icon-users"></span><span>好友</span></button>
         <button class="nav-item fab" data-action="add-friend" aria-label="添加好友"><span class="icon icon-plus"></span><span>加好友</span><i class="addfriend-badge" hidden></i></button>
-        <button class="nav-item" data-tab="profile" aria-label="我"><span class="icon icon-fingerprint"></span><span>我</span></button>
+        <!-- 「我」已移除（#4）：个人主页改从侧栏顶部的头像 / 昵称那一行进
+             （那里本来就是 data-action="open-profile"），底部不再单占一格。 -->
       </nav>
 
       <!-- 抽屉遮罩 -->
@@ -121,7 +122,6 @@
           <div class="brand-mark"><span></span><span></span><span></span></div>
           <div>
             <strong>栖息地</strong>
-            <small>私人通讯空间</small>
           </div>
         </div>
 
@@ -154,11 +154,10 @@
             </button>
           </div>
           <div class="search-box">
-            <div class="search-mode" role="tablist" aria-label="搜索范围">
-              <button data-search-mode="friends" class="is-active" role="tab">好友</button>
-              <button data-search-mode="messages" role="tab">记录</button>
-            </div>
-            <input id="friend-search" type="search" placeholder="搜索好友或会话" autocomplete="off" />
+            <!-- 「好友 / 记录」的模式切换已移除（#7）。
+                 这一栏只负责搜好友；搜聊天记录本质上是「在**当前会话里**找」，
+                 放在全局搜索栏是错位的 —— 已移到会话详情面板的「…」菜单里。 -->
+            <input id="friend-search" type="search" placeholder="搜索好友" autocomplete="off" />
             <kbd>/</kbd>
           </div>
           <div class="filter-tabs" role="tablist" aria-label="好友筛选">
@@ -169,20 +168,9 @@
 
         <div class="friend-list" id="friend-list"></div>
 
-        <div class="sidebar-footer">
-          <div class="privacy-mini" data-action="open-privacy" title="隐私模式设置">
-            <span class="mini-shield"><span class="icon icon-shield"></span></span>
-            <div>
-              <strong id="privacy-mini-title">隐私模式已开启</strong>
-              <span id="privacy-mini-sub">不记录、不追踪、不出售</span>
-            </div>
-            <span class="icon icon-chevron-right"></span>
-          </div>
-          <div class="footer-links">
-            <span>版本 0.9.4</span>
-            <button data-action="security">安全中心</button>
-          </div>
-        </div>
+        <!-- 侧栏底部原来有「隐私模式 / 版本号 / 安全中心」三样（#6 要求
+             全部移进个人主页的对应板块）。这里刻意留空 ——
+             手机上这一块会占掉列表的可视高度，收益却很低。 -->
         <button class="drawer-close" id="sidebar-close" aria-label="关闭好友" hidden><span class="icon icon-x"></span></button>
       </aside>
 
@@ -317,7 +305,8 @@
           <div class="ops-card">
             <button class="ops-row" data-op="mute"><span class="ops-icon"><span class="icon icon-bell"></span></span><div><strong>消息免打扰</strong><span>静音该会话的新消息提醒</span></div><span class="toggle" data-op-toggle="mute"><span></span></span></button>
             <button class="ops-row" data-op="pin"><span class="ops-icon"><span class="icon icon-pin"></span></span><div><strong>置顶会话</strong><span>在好友中优先显示</span></div><span class="toggle" data-op-toggle="pin"><span></span></span></button>
-            <button class="ops-row" data-op="search"><span class="ops-icon"><span class="icon icon-search"></span></span><div><strong>搜索聊天记录</strong><span>查找会话中的内容</span></div><span class="icon icon-chevron-right"></span></button>
+            <!-- 「搜索聊天记录」原来在这里，但它和上面两个「开关」不是一类东西；
+                 #7 要求把它移进顶部的「…」菜单，这里就不再重复一份。 -->
             <button class="ops-row" data-op="mark-unread"><span class="ops-icon"><span class="icon icon-check-double"></span></span><div><strong>标为未读</strong><span>稍后提醒自己回看</span></div><span class="icon icon-chevron-right"></span></button>
             <button class="ops-row" data-op="clear"><span class="ops-icon"><span class="icon icon-trash"></span></span><div><strong>清空聊天记录</strong><span>删除本机保存的全部消息</span></div><span class="icon icon-chevron-right"></span></button>
             <button class="ops-row" data-op="report"><span class="ops-icon"><span class="icon icon-shield-alert"></span></span><div><strong>投诉举报</strong><span>举报违规内容或行为</span></div><span class="icon icon-chevron-right"></span></button>
@@ -416,6 +405,14 @@
       <button class="context-menu-item" role="menuitem" data-pm-action="settings"><span class="icon icon-sliders"></span><span>偏好设置</span></button>
       <button class="context-menu-item danger" role="menuitem" data-pm-action="logout"><span class="icon icon-logout"></span><span>退出登录</span></button>
     </div>
+
+    <!-- 会话详情的「…」菜单（#8）。
+         这里放的是「针对这个好友 / 这个会话」的动作，和下面那张「会话操作」
+         卡片分工不同：卡片是常用开关（免打扰、置顶…），菜单是低频操作。 -->
+    <div class="context-menu" id="contact-menu" role="menu" hidden>
+      <button class="context-menu-item" role="menuitem" data-cm-action="remark"><span class="icon icon-users"></span><span>修改好友备注</span></button>
+      <button class="context-menu-item" role="menuitem" data-cm-action="search"><span class="icon icon-search"></span><span>搜索聊天记录</span></button>
+    </div>
     <div class="modal-backdrop" id="modal-backdrop" hidden>
       <div class="security-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <button class="icon-button modal-close" title="关闭" aria-label="关闭" data-action="close-modal"><span class="icon icon-x"></span></button>
@@ -489,6 +486,13 @@
               </div>
             </div>
             <button class="primary-button" data-action="save-profile">保存资料</button>
+
+            <!-- 版本号与安全中心原来挂在侧栏底部（#6 要求移进个人主页的对应板块）。 -->
+            <div class="field-group-title">关于</div>
+            <div class="ops-card">
+              <button class="ops-row" data-action="security"><span class="ops-icon"><span class="icon icon-shield"></span></span><div><strong>安全中心</strong><span>加密方式、设备与会话安全</span></div><span class="icon icon-chevron-right"></span></button>
+              <div class="ops-row is-static"><span class="ops-icon"><span class="icon icon-check"></span></span><div><strong>版本</strong><span>0.9.4</span></div></div>
+            </div>
           </section>
           <section class="ptab" data-ptab-panel="notify" hidden>
             <div class="ops-card">
@@ -498,6 +502,16 @@
             <p class="setting-note">通知偏好保存在本机，正式版将跟随账号漫游。</p>
           </section>
           <section class="ptab" data-ptab-panel="privacy" hidden>
+            <!-- 隐私模式原来挂在侧栏底部（#6 要求移进个人主页的对应板块）。
+                 id 保持不变 —— updatePrivacyTexts() 靠它们更新文案。 -->
+            <div class="privacy-mini" data-action="open-privacy" title="隐私模式设置">
+              <span class="mini-shield"><span class="icon icon-shield"></span></span>
+              <div>
+                <strong id="privacy-mini-title">隐私模式已开启</strong>
+                <span id="privacy-mini-sub">不记录、不追踪、不出售</span>
+              </div>
+              <span class="icon icon-chevron-right"></span>
+            </div>
             <div class="ops-card">
               <button class="ops-row" data-setting="readReceipt"><span class="ops-icon"><span class="icon icon-check-double"></span></span><div><strong>已读回执</strong><span>让对方看到我已读消息</span></div><span class="toggle"><span></span></span></button>
               <button class="ops-row" data-setting="showOnline"><span class="ops-icon"><span class="icon icon-eye-off"></span></span><div><strong>在线状态可见</strong><span>好友可以看到我的在线状态</span></div><span class="toggle"><span></span></span></button>
@@ -564,7 +578,7 @@
         <button class="icon-button modal-close" title="关闭" aria-label="关闭关于" data-action="close-about"><span class="icon icon-x"></span></button>
         <div class="brand-mark about-mark"><span></span><span></span><span></span></div>
         <h2 id="about-title">栖息地</h2>
-        <span class="about-slogan">私人通讯空间 · 用心保护每一次对话</span>
+        <span class="about-slogan">用心保护每一次对话</span>
         <p class="about-desc">栖息地是一款以隐私为先的本地优先通讯原型：消息在你的设备上完成加密，服务器只负责转发密文，聊天记录只保存在本机保险库中。</p>
         <div class="about-meta">
           <div><span>版本</span><strong>0.9.4</strong></div>

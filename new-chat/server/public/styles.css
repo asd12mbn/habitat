@@ -149,6 +149,12 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
 .search-toolbar .text-button { color: var(--green-dark); }
 .match-count { align-items: center; background: var(--amber-soft); border-radius: 50%; color: var(--amber); display: inline-flex; font-size: 10px; height: 17px; justify-content: center; min-width: 17px; padding: 0 4px; }
 
+/* 会话内搜索的输入框（#7 #8）。放在消息区顶部 —— 搜索聊天记录是
+   「在当前会话里找」，不该让人跑去侧栏那个全局搜索框里打字。 */
+.search-toolbar #msg-search-input { background: var(--panel); border: 1px solid var(--line-strong); border-radius: 7px; color: var(--ink); flex: 1; font-size: 12px; min-width: 0; padding: 5px 9px; }
+.search-toolbar #msg-search-input:focus { border-color: var(--green); outline: none; }
+.search-toolbar .search-count { flex: 0 0 auto; white-space: nowrap; }
+
 /* ── 文件/媒体预览 ── */
 .message-file[data-preview], .message-file[data-file-id], .message-media-wrap.clickable { cursor: pointer; }
 .message-file .file-icon { transition: transform .2s ease; }
@@ -729,6 +735,11 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .ops-row { align-items: center; background: transparent; border-bottom: 1px solid var(--line); color: inherit; display: flex; font: inherit; gap: 9px; padding: 10px; text-align: left; transition: background-color .18s ease; width: 100%; }
 .ops-row:last-child { border-bottom: 0; }
 .ops-row:hover { background: var(--soft); }
+/* 「关于」块里的版本行不是按钮，去掉 hover 反馈，避免看起来能点 */
+.ops-row.is-static { cursor: default; }
+.ops-row.is-static:hover { background: transparent; }
+/* 隐私模式卡片从侧栏底部移进个人主页后（#6），给它一点与下方卡片的间距 */
+.ptab .privacy-mini { margin-bottom: 12px; }
 .ops-row > div { flex: 1; min-width: 0; }
 .ops-row strong { display: block; font-size: 11px; }
 .ops-row div span { color: var(--muted); display: block; font-size: 10px; margin-top: 3px; }

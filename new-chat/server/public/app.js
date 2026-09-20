@@ -510,15 +510,8 @@ mobileNav?.addEventListener("click", (e) => {
   const tab = btn.dataset.tab;
   if (!tab) return;
 
-  /* 只有真正的「页面级」tab 才做高亮。
-     「我」和「设置」打开的是覆盖全屏的弹窗，弹窗关掉后不应留下高亮态，
-     否则用户会以为还停留在那一页。 */
-  const isPageTab = tab === "chats" || tab === "contacts";
-  if (isPageTab) {
-    mobileNav.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("is-active", b === btn));
-  } else {
-    mobileNav.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("is-active"));
-  }
+  /* 现在只剩两个页面级 tab（「我」已移除，#4）。 */
+  mobileNav.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("is-active", b === btn));
 
   if (tab === "chats") {
     // 回到会话列表页（关闭聊天页与所有浮层）
@@ -527,9 +520,20 @@ mobileNav?.addEventListener("click", (e) => {
     closeDrawers();
     return;
   }
-  if (tab === "contacts") { closeDrawers(); openDrawer(sidebar); return; }
+  if (tab === "contacts") {
+    /* ⚠️ 这里原来走的是 closeDrawers() + openDrawer(sidebar)，在手机端是错的：
+       侧边栏本身**就是**那个全屏好友列表（见 styles.css 的
+       `.app-shell.is-ready .sidebar.mobile-list { display:flex; inset:0 }`），
+       再 openDrawer 一次会给它盖一层遮罩 —— 表现就是「点了没反应」甚至卡住。
+       正确行为是「回到列表页」：把聊天页 / 详情面板关掉，与「消息」一致。 */
+    appShell.classList.remove("is-chat-open");
+    appShell.classList.remove("is-info-open");
+    closeDrawers();
+    return;
+  }
   /* 设置 / 我：关闭所有抽屉后打开对应的全屏弹窗，
-     并把当前 tab 记为「来源」，这样手机返回键能回到列表页而不是直接退出。 */
+     并把当前 tab 记为「来源」，这样手机返回键能回到列表页而不是直接退出。
+     （「我」的 nav 按钮已移除 #4，但这条分支留着 —— 别处仍可能按 tab 名调用。） */
   if (tab === "settings") { closeDrawers(); openProfileModal("prefs"); rememberMobileOrigin(); return; }
   if (tab === "profile") { closeDrawers(); openProfileModal("profile"); rememberMobileOrigin(); return; }
 });
@@ -1094,6 +1098,12 @@ function renderMessages() {
   $("#search-toolbar").hidden = true;
   /* 日期分层现在由下面逐条生成（.message-day），不再有那个写死的 .date-divider */
   if (!conversation.messages.length) {
+    /* 会话内搜索模式下，**即使没有消息也要把搜索框显示出来** ——
+       否则用户点了「搜索聊天记录」什么也看不到，会以为功能坏了。
+       这是「空状态提前 return」漏掉外围 UI 的典型情况。
+       ⚠️ needle 要传真实的搜索词：写死空串的话，输入框每次重绘都会被清空，
+       表现是「能看见框、但一个字也打不进去」。 */
+    if (searchMode === "messages") updateSearchToolbar(searchQuery.trim().toLowerCase(), 0, 0, "");
     const activeFriend = friends.find((item) => item.id === activeId);
     const chibiIndex = getChibiIndex();
     list.innerHTML = !activeFriend ? `
@@ -1218,14 +1228,39 @@ function renderMessages() {
 function updateSearchToolbar(needle, count, total, friendName) {
   const bar = $("#search-toolbar");
   if (!bar) return;
-  if (searchMode === "messages" && needle) {
-    bar.hidden = false;
-    bar.innerHTML = `<span>在 <strong>${escapeHtml(friendName || "会话")}</strong> 的聊天记录中找到 <strong>${count}</strong> 条相关消息（共 ${total} 条）</span>
-      <button class="text-button" data-action="clear-search">清除筛选 <span class="icon icon-x"></span></button>`;
+  if (searchMode !== "messages") { bar.hidden = true; bar.innerHTML = ""; return; }
+  bar.hidden = false;
+
+  let input = $("#msg-search-input");
+  if (!input) {
+    /* ⚠️ 输入框只建一次。
+       如果每次渲染都重建 bar.innerHTML，那每敲一个字输入框就被换掉 ——
+       焦点丢失、光标归零，**根本没法连续打字**。这是「重绘吃掉焦点」的典型坑，
+       而且现象很迷惑：输入框看起来好好的，就是打不进第二个字。 */
+    bar.innerHTML = `<span class="icon icon-search"></span>
+      <input id="msg-search-input" type="search" placeholder="在本会话中搜索…" autocomplete="off" />
+      <span class="search-count" id="msg-search-count"></span>
+      <button class="text-button" data-action="clear-search">取消 <span class="icon icon-x"></span></button>`;
     hydrateIcons(bar);
-  } else {
-    bar.hidden = true;
+    input = $("#msg-search-input");
+    input.addEventListener("input", () => { searchQuery = input.value; renderMessages(); });
   }
+  if (input.value !== needle) input.value = needle;
+  const cnt = $("#msg-search-count");
+  if (cnt) cnt.innerHTML = needle ? `找到 <strong>${count}</strong> 条（共 ${total} 条）` : "";
+}
+
+/**
+ * 进入 / 退出「会话内搜索」（#7 #8）。
+ *
+ * 搜索聊天记录本质上是「在**当前会话里**找」，放在侧栏那个全局搜索框里
+ * 是错位的 —— 现在从会话详情的「…」菜单进入，输入框直接出现在消息区顶部。
+ */
+function setMessageSearch(on) {
+  searchMode = on ? "messages" : "friends";
+  if (!on) searchQuery = "";
+  renderMessages();
+  if (on) setTimeout(() => $("#msg-search-input")?.focus(), 60);
 }
 
 function renderInfo() {
@@ -3297,13 +3332,56 @@ async function respondFriendRequest(userId, accept) {
  * 抽出来是因为「首次加载」和「加/删好友后刷新」两条路径都要用 ——
  * 各写一份迟早会写歪（字段一多就漏）。
  */
+/* ---------- 好友备注（#8） ----------
+ *
+ * 备注是「我给对方起的名字」，只有本机可见 —— 所以存在 localStorage，
+ * 不上传服务器。这样也不会出现「对方改了名字，我的备注跟着乱」的问题。
+ * 显示时备注优先于昵称；清空备注就恢复原名。
+ */
+function readRemarks() {
+  try {
+    const v = JSON.parse(localStorage.getItem("habitat_remarks") || "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch { return {}; }
+}
+function remarkOf(friendId) {
+  const v = readRemarks()[friendId];
+  return typeof v === "string" ? v.trim() : "";
+}
+function setRemark(friendId, text) {
+  const all = readRemarks();
+  const v = String(text || "").trim();
+  if (v) all[friendId] = v; else delete all[friendId];
+  try { localStorage.setItem("habitat_remarks", JSON.stringify(all)); } catch {}
+}
+
+/** 弹出输入框改备注（清空即恢复原名） */
+async function editFriendRemark() {
+  const friend = friends.find((f) => f.id === activeId);
+  if (!friend) return;
+  const next = window.prompt(`给「${friend.name}」设置备注\n（留空则恢复原名）`, remarkOf(friend.id));
+  if (next === null) return;                       // 用户点了取消
+  setRemark(friend.id, next);
+  await refreshFriendList();                       // 重新套用备注
+  renderMessages();
+  renderInfo();
+  showToast(String(next).trim() ? "备注已更新" : "已恢复原名");
+}
+
 function mapFriendList(list) {
-  return (list || []).map((u) => ({
-    id: u.username, serverId: u.id, name: u.displayName,
-    handle: `@${u.username}`, avatar: u.avatar || u.displayName[0],
-    color: avatarColor(u.id), online: u.online || false,
-    status: u.status || (u.online ? "online" : "offline"), preview: "", time: "", unread: 0,
-  }));
+  const remarks = readRemarks();
+  return (list || []).map((u) => {
+    const remark = typeof remarks[u.username] === "string" ? remarks[u.username].trim() : "";
+    return {
+      id: u.username, serverId: u.id,
+      baseName: u.displayName,                 // 服务端给的昵称
+      remark,                                  // 我给对方起的备注（仅本机）
+      name: remark || u.displayName,           // 显示用：备注优先
+      handle: `@${u.username}`, avatar: u.avatar || u.displayName[0],
+      color: avatarColor(u.id), online: u.online || false,
+      status: u.status || (u.online ? "online" : "offline"), preview: "", time: "", unread: 0,
+    };
+  });
 }
 
 /**
@@ -3613,6 +3691,15 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
+  /* 会话详情的「…」菜单（#8）：修改好友备注 / 搜索聊天记录 */
+  const cmOpt = event.target.closest("[data-cm-action]");
+  if (cmOpt) {
+    document.getElementById("contact-menu").hidden = true;
+    const act = cmOpt.dataset.cmAction;
+    if (act === "remark") editFriendRemark();
+    else if (act === "search") { closeInfoPanel(); setMessageSearch(true); }
+    return;
+  }
   const chibiOpt = event.target.closest("[data-chibi]");
   if (chibiOpt) {
     setPref("chibi", Number(chibiOpt.dataset.chibi));
@@ -3871,7 +3958,9 @@ document.addEventListener("click", (event) => {
     searchQuery = "";
     $("#friend-search").value = "";
     renderFriends("");
-    renderMessages();
+    /* 会话内搜索要一起退出（#7）—— 否则消息区还停在筛选态，
+       用户以为「清除筛选」没生效。 */
+    if (searchMode === "messages") setMessageSearch(false); else renderMessages();
   }
   if (action === "chibi-picker") showMenu("chibi-menu", actionTarget);
   if (action === "open-about") { $("#about-backdrop").hidden = false; }
@@ -3970,7 +4059,9 @@ document.addEventListener("click", (event) => {
   if (action === "close-addfriend") closeAddFriend();
   if (action === "self-status") showMenu("status-menu", actionTarget);
   if (action === "profile-menu") showMenu("profile-menu", actionTarget);
-  if (action === "more-contact") showToast("这里可以放置设备管理、昵称和会话权限");
+  /* 会话详情的「…」：展开一个菜单（#8），而不是弹一句占位提示。
+     菜单里放的是「针对这个好友 / 这个会话」的低频动作。 */
+  if (action === "more-contact") showMenu("contact-menu", actionTarget);
   if (action === "call") {
     const friend = friends.find((f) => f.id === activeId);
     startCall(friend, false);
