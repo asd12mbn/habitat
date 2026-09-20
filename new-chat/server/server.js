@@ -530,11 +530,21 @@ app.get("/api/push/key", apiLimiter, authMiddleware, (req, res) => {
 });
 
 app.post("/api/push/subscribe", apiLimiter, authMiddleware, (req, res) => {
-  if (!push.isAvailable()) return res.status(503).json({ error: "服务端未启用 Web Push" });
-  if (!push.saveSubscription(req.user.id, req.body || {})) {
-    return res.status(400).json({ error: "订阅信息不完整" });
+  /* ⚠️ 必须整段 try/catch。
+     Express 4 **不会**捕获同步处理器里抛出的异常 —— 它会把请求挂住、
+     进程崩掉，而 nginx 那边只看到一个 502（上游无响应）。
+     实测踩过：VAPID 生成或 sqlite 写入出问题时，
+     前端只看到 502，服务端日志里也只是一句栈，很难联想到 push。 */
+  try {
+    if (!push.isAvailable()) return res.status(503).json({ error: "服务端未启用 Web Push" });
+    if (!push.saveSubscription(req.user.id, req.body || {})) {
+      return res.status(400).json({ error: "订阅信息不完整" });
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("[push] 订阅保存失败", error);
+    res.status(500).json({ error: "订阅保存失败" });
   }
-  res.json({ ok: true });
 });
 
 app.post("/api/push/unsubscribe", apiLimiter, authMiddleware, (req, res) => {
