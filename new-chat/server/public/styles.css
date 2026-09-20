@@ -149,6 +149,12 @@ a, button, .friend-item, .shared-file, [role="button"], [data-action] { cursor: 
 .search-box:focus-within { background: var(--panel); border-color: var(--line-strong); }
 .search-box input { background: transparent; border: 0; color: var(--ink); flex: 1; min-width: 0; outline: none; padding: 10px 0; }
 .search-box input::placeholder { color: #9ba59f; }
+/* 搜索框前面的图标（#9）。
+   原来末尾挂的是 <kbd>/</kbd>（「按斜杠键聚焦」的提示）——
+   在手机上毫无意义，还容易被当成输入框里的内容。
+   换成常规的搜索图标放到前面，那才是搜索框该有的样子。 */
+.search-box-icon { color: var(--muted); flex: 0 0 auto; height: 15px; width: 15px; }
+.search-box:focus-within .search-box-icon { color: var(--green-dark); }
 .search-mode { display: flex; gap: 2px; }
 .search-mode button { border-radius: 5px; color: var(--muted); font-size: 10px; padding: 3px 8px; transition: background-color .18s ease, color .18s ease; }
 .search-mode button:hover { color: var(--ink); }

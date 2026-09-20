@@ -1047,13 +1047,26 @@ function setListView(view) {
 
 /** 按当前板块同步外围 UI（标题、筛选条、搜索框提示、导航高亮） */
 function syncListViewUI() {
-  const contacts = listView === "contacts";
+  /* ⚠️ 桌面端没有底部导航，侧栏**永远**就是好友列表 ——
+     所以标题固定「好友」、筛选条常驻。
+     原来不管什么端都按 listView 算，而 listView 只在点手机 tab 时变，
+     桌面端永远停在 "chats" —— 于是标题显示成「消息」，「好友」就这么不见了。 */
+  const isMobile = window.matchMedia("(max-width: 720px)").matches;
+  const contacts = isMobile ? listView === "contacts" : true;
+
   const filters = document.querySelector(".filter-tabs");
-  if (filters) filters.hidden = contacts;
+  /* 手机端的「好友」板块不需要「全部/未读」筛选（那是会话的概念）；
+     桌面端始终是好友列表，筛选条一直有用，常驻。 */
+  if (filters) filters.hidden = isMobile && contacts;
+
   const search = $("#friend-search");
-  if (search) search.placeholder = contacts ? "搜索好友" : "搜索消息或好友";
+  /* 侧栏搜索**只搜好友**（#6）。搜聊天记录在会话详情的「…」里，
+     两边不互通 —— 侧栏里搜消息会让人以为「搜不到就是没有」。 */
+  if (search) search.placeholder = "搜索好友";
+
   const heading = document.querySelector(".sidebar-section .section-heading > span");
   if (heading) heading.textContent = contacts ? "好友" : "消息";
+
   /* 底部导航的高亮也归这里管 —— 原来只有「点过之后」才有高亮，
      刷新页面后一个 tab 都不亮，用户不知道自己现在在哪一页。 */
   const nav = document.querySelector(".mobile-nav");
@@ -1067,18 +1080,18 @@ function syncListViewUI() {
 function renderFriends(query = "") {
   const needle = query.trim().toLowerCase();
   const prefs = readFriendPrefs();
-  const searchingMessages = searchMode === "messages";
+  /* ⚠️ 这里**不再**跟随 searchMode（#6）。
+     侧栏搜索只搜好友；搜聊天记录是会话详情「…」里的独立功能，
+     两边不互通 —— 原来会话内搜索一开，侧栏也跟着只搜消息，
+     表现就是「在侧栏搜好友却搜不到」，而搜索框还写着「搜索好友」。
+     现在：侧栏永远按昵称/备注/预览匹配。 */
   /* 「消息」和「好友」是**两个板块**（#5 追加）。
-     以前两个 tab 指向同一个页面 —— 用户点「好友」时页面已经就是这个样子，
-     当然「没有任何反应」。现在：
-       chats    —— 会话列表：按最近有往来排前，带预览、时间、未读数
-       contacts —— 好友列表：全部好友按名字排，只显示在线状态，顶上挂「新的朋友」 */
-  const contacts = listView === "contacts";
+     桌面端没有底部导航，侧栏就是好友列表，contacts 恒为 true。 */
+  const isMobile = window.matchMedia("(max-width: 720px)").matches;
+  const contacts = isMobile ? listView === "contacts" : true;
 
   const visible = friends.filter((friend) => {
-    const matches = !needle || (searchingMessages
-      ? (conversations[friend.id]?.messages || []).some((message) => messageMatches(message, needle))
-      : `${friend.name} ${friend.handle} ${friend.preview}`.toLowerCase().includes(needle));
+    const matches = !needle || `${friend.name} ${friend.handle} ${friend.preview}`.toLowerCase().includes(needle);
     /* 「未读」是对**会话**的概念，好友板块不做这个筛选 */
     const matchesFilter = contacts || activeFilter === "all" || friend.unread > 0;
     return matches && matchesFilter;
@@ -1103,7 +1116,6 @@ function renderFriends(query = "") {
     </button>` : "";
 
   $("#friend-list").innerHTML = (newFriendRow || visible.length) ? newFriendRow + visible.map((friend) => {
-    const matchCount = searchingMessages && needle ? (conversations[friend.id]?.messages || []).filter((message) => messageMatches(message, needle)).length : 0;
     return `
     <button class="friend-item ${friend.id === activeId ? "is-active" : ""}" data-friend="${friend.id}">
       <div class="avatar ${friend.color} ${avatarStatusClass(friend)}">${escapeHtml(friend.avatar)}</div>
@@ -1112,9 +1124,8 @@ function renderFriends(query = "") {
         <span class="friend-preview">${escapeHtml(contacts ? statusView(friend).label : (friend.preview || statusView(friend).label))}</span>
       </div>
       ${contacts ? "" : (friend.unread ? `<span class="unread-count">${friend.unread}</span>` : "")}
-      ${matchCount ? `<span class="match-count" title="${matchCount} 条匹配消息">${matchCount}</span>` : ""}
     </button>
-  `; }).join("") : `<div class="empty-media">${searchingMessages && needle ? "没有好友的聊天记录包含该关键词" : (contacts ? "还没有好友，点上面的「+」添加" : "没有匹配的好友")}</div>`;
+  `; }).join("") : `<div class="empty-media">${contacts ? "还没有好友，点上面的「+」添加" : "没有匹配的好友"}</div>`;
   document.querySelectorAll("[data-friend]").forEach((item) => {
     /* 长按（触屏）也要能打开这个菜单。
        它原来**只绑了 contextmenu（右键）**，而手机浏览器长按 <button>
@@ -1224,9 +1235,8 @@ function renderMessages() {
     const chibiIndex = getChibiIndex();
     list.innerHTML = !activeFriend ? welcomeMarkup() : `
       <div class="empty-chat is-cleared">
-        <div class="empty-chat-figure" data-action="chibi-picker" title="点击更换形象">${chibiSVG(chibiIndex, "cheer")}</div>
+        <div class="empty-chat-figure">${chibiSVG(chibiIndex, "cheer")}</div>
         <strong>暂无聊天记录</strong>
-        <p>与 ${escapeHtml(activeFriend.name)} 的私密对话还在，删除的记录无法恢复，发送第一条消息重新开始吧。</p>
         <button class="primary-button" data-action="focus-input">开始对话</button>
       </div>`;
     hydrateIcons(list);
@@ -4282,8 +4292,12 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
-  /* 会话详情的「…」菜单（#8）：修改好友备注 / 搜索聊天记录 */
-  const cmOpt = event.target.closest("[data-cm-action]");
+  /* 会话详情的「…」菜单（#8）：修改好友备注 / 搜索聊天记录。
+     ⚠️ 选择器**必须限定在 #contact-menu 里** —— 好友列表的右键菜单
+     （#context-menu）也用 data-cm-action（clear / delete），
+     不限定的话这里会先命中并 return，把「清空聊天记录」「删除会话」
+     全部吃掉 —— 表现就是「点了一点用都没有」。 */
+  const cmOpt = event.target.closest("#contact-menu [data-cm-action]");
   if (cmOpt) {
     document.getElementById("contact-menu").hidden = true;
     const act = cmOpt.dataset.cmAction;

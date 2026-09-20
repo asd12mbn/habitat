@@ -177,9 +177,12 @@
           <div class="search-box">
             <!-- 「好友 / 记录」的模式切换已移除（#7）。
                  这一栏只负责搜好友；搜聊天记录本质上是「在**当前会话里**找」，
-                 放在全局搜索栏是错位的 —— 已移到会话详情面板的「…」菜单里。 -->
-            <input id="friend-search" type="search" placeholder="搜索消息或好友" autocomplete="off" />
-            <kbd>/</kbd>
+                 放在全局搜索栏是错位的 —— 已移到会话详情面板的「…」菜单里。
+                 末尾原来挂着一个 <kbd>/</kbd>（「按斜杠键聚焦」的提示），
+                 但它在手机上毫无意义、还容易被当成输入框里的内容。
+                 换成搜索图标放到**前面** —— 那才是搜索框该有的样子。 -->
+            <span class="icon icon-search search-box-icon" aria-hidden="true"></span>
+            <input id="friend-search" type="search" placeholder="搜索好友" autocomplete="off" />
           </div>
           <div class="filter-tabs" role="tablist" aria-label="好友筛选">
             <button class="filter-tab is-active" data-filter="all">全部 <span id="count-all">0</span></button>
