@@ -769,6 +769,8 @@ const newMessageId = () => `m${Date.now().toString(36)}${Math.random().toString(
  *   而这种清理最容易漏 —— 漏了就会出现「好友挂在一个不存在的分组上，
  *   从此在列表里彻底看不见」。
  */
+/* 正在给谁选分组。存模块变量而不是 dataset —— 见文件末尾注释。 */
+let groupPickerFriendId = "";
 const GROUPS_KEY = "habitat_groups";
 const FRIEND_GROUP_KEY = "habitat_friend_groups";
 
@@ -861,7 +863,7 @@ function openGroupPicker(friendId) {
   menu.style.top = "50%";
   menu.style.transform = "translate(-50%, -50%)";
   menu.hidden = false;
-  menu.dataset.friendId = friendId;
+  groupPickerFriendId = friendId;
 }
 
 function closeGroupPicker() {
@@ -4864,6 +4866,34 @@ document.addEventListener("click", (event) => {
       return;
     }
   }
+  /* ── 好友分组（#7）：这些元素没有 data-action，
+     所以必须放在下面那个「没找到 data-action 就 return」的早退**之前** ——
+     放在后面的话整块永远跑不到，表现就是「点了没反应」。 */
+  const groupDel = event.target.closest("[data-group-del]");
+  if (groupDel) { deleteGroup(groupDel.dataset.groupDel); return; }
+  const groupHead = event.target.closest(".group-heading[data-group-id]");
+  if (groupHead) { renameGroup(groupHead.dataset.groupId); return; }
+  const groupSet = event.target.closest("#group-picker [data-group-set]");
+  if (groupSet) {
+    const fid = groupPickerFriendId;
+    setFriendGroup(fid, groupSet.dataset.groupSet);
+    closeGroupPicker();
+    renderFriends();
+    showToast(groupSet.dataset.groupSet ? "已移动到分组" : "已移出分组");
+    return;
+  }
+  if (event.target.closest("#group-picker [data-group-new]")) {
+    const fid = groupPickerFriendId;
+    closeGroupPicker();
+    createGroup();
+    /* 建完组顺手把人放进去 —— 不然用户还要再右键一次 */
+    const list = readGroups();
+    if (list.length) { setFriendGroup(fid, list[list.length - 1].id); renderFriends(); }
+    return;
+  }
+  /* 点别处就关掉分组选择菜单 */
+  if (!$("#group-picker")?.hidden && !event.target.closest("#group-picker")) closeGroupPicker();
+
   const actionTarget = event.target.closest("[data-action]");
   if (!actionTarget) return;
   const action = actionTarget.dataset.action;
@@ -5007,30 +5037,6 @@ document.addEventListener("click", (event) => {
      按钮同时出现在导航 FAB 与空状态里，收起抽屉对两者都成立。 */
   /* ── 好友分组（#7）── */
   if (action === "new-group") { createGroup(); return; }
-  const groupDel = event.target.closest("[data-group-del]");
-  if (groupDel) { deleteGroup(groupDel.dataset.groupDel); return; }
-  const groupHead = event.target.closest(".group-heading[data-group-id]");
-  if (groupHead) { renameGroup(groupHead.dataset.groupId); return; }
-  const groupSet = event.target.closest("#group-picker [data-group-set]");
-  if (groupSet) {
-    const fid = $("#group-picker").dataset.friendId;
-    setFriendGroup(fid, groupSet.dataset.groupSet);
-    closeGroupPicker();
-    renderFriends();
-    showToast(groupSet.dataset.groupSet ? "已移动到分组" : "已移出分组");
-    return;
-  }
-  if (event.target.closest("#group-picker [data-group-new]")) {
-    const fid = $("#group-picker").dataset.friendId;
-    closeGroupPicker();
-    createGroup();
-    /* 建完组顺手把人放进去 —— 不然用户还要再右键一次 */
-    const list = readGroups();
-    if (list.length) { setFriendGroup(fid, list[list.length - 1].id); renderFriends(); }
-    return;
-  }
-  /* 点别处就关掉分组选择菜单 */
-  if (!$("#group-picker")?.hidden && !event.target.closest("#group-picker")) closeGroupPicker();
 
   /* 欢迎屏 logo 的互动。
      ⚠️ 动画重放必须「移除类 → 强制回流 → 再加类」：

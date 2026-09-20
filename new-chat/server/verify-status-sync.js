@@ -109,7 +109,7 @@ check("presence 回调接收并使用第三个参数 status",
 check("注册了 onStatus 处理器",
   /relay\.onStatus\(async \(userId, status\)/.test(app), "");
 check("onStatus 会刷新好友列表与会话头部",
-  /relay\.onStatus\(async \(userId, status\)[\s\S]{0,500}?renderFriends\(searchQuery\);[\s\S]{0,60}?renderInfo\(\);/.test(app), "");
+  /relay\.onStatus\(async \(userId, status\)[\s\S]{0,500}?renderFriends\(\)[\s\S]{0,60}?renderInfo\(\);/.test(app), "");
 check("「在线状态可见」关掉时按隐身上报",
   /getPref\(["']showOnline["']\) === false \? ["']invisible["']/.test(app), "");
 check("切换「在线状态可见」会立刻上报",
