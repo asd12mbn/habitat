@@ -1485,6 +1485,8 @@ function renderMessages() {
        这是「空状态提前 return」漏掉外围 UI 的典型情况。
        ⚠️ needle 要传真实的搜索词：写死空串的话，输入框每次重绘都会被清空，
        表现是「能看见框、但一个字也打不进去」。 */
+    const activeFriend = friends.find((item) => item.id === activeId);
+    const chibiIndex = getChibiIndex();
     if (searchMode === "messages") updateSearchToolbar(searchQuery.trim().toLowerCase(), 0, 0, "");
     /* 聊天顶部只在有会话时出现 —— 没选好友时整条隐藏，让欢迎屏占满空间。
        注意别忘了「没人接听时也要显示」，所以这里用 activeFriend 判空。 */
@@ -1498,8 +1500,6 @@ function renderMessages() {
         header.hidden = true;
       }
     }
-    const activeFriend = friends.find((item) => item.id === activeId);
-    const chibiIndex = getChibiIndex();
     list.innerHTML = !activeFriend ? welcomeMarkup() : `
       <div class="empty-chat is-cleared">
         <div class="empty-chat-figure">${chibiSVG(chibiIndex, "cheer")}</div>
@@ -3070,7 +3070,7 @@ function setCallStatus(text) {
   /* 通话中一律附上 ICE 诊断 —— 手机上没法开 devtools，
      这一行就是排查「跨网络打不通」的唯一线索。 */
   const d = callSession?.pc?.__diag;
-  el.textContent = d ? `${text} · ICE:${d.state} 候选:${d.types}${d.pair ? " 通道:" + d.pair : ""}` : text;
+  el.textContent = d ? `${text} · ICE:${d.state} 候选:${d.types} TURN:${d.turnCount ?? "?"}${d.pair ? " 通道:" + d.pair : ""}` : text;
 }
 
 /** 换掉某个元素里 .icon 的图标。
@@ -3330,7 +3330,10 @@ function refreshIceDiag(pc, iceStats) {
   if (!pc) return;
   const state = pc.iceConnectionState || pc.connectionState || "new";
   const types = Object.entries(iceStats).filter(([, n]) => n).map(([t, n]) => `${t}${n}`).join(" ");
-  pc.__diag = { state, types: types || "无" };
+  const turnCount = (currentIceServers() || []).filter((s) =>
+    [].concat(s.urls || []).some((u) => /^turns?:/.test(String(u)))
+  ).length;
+  pc.__diag = { state, types: types || "无", turnCount };
   /* 顺带查出真正选中的那条通道 —— 这是最有价值的一条信息 */
   if (state === "connected" || state === "completed") {
     pc.getStats?.().then((stats) => {
