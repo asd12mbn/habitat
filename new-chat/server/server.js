@@ -82,16 +82,43 @@ app.use(
           此后即使换成 https 也会提示「无法再改为 origin-keyed」，直到缓存过期。
        关掉它可以让控制台干净，且不损失任何本应用需要的能力。 */
     originAgentCluster: false,
-    /* HSTS 的前提是「这个源提供 https」，而不是「这是生产环境」。
-       原来只在 IS_PROD 时下发，于是本地 / 内网部署时浏览器每次导航都要
-       先发一次 http、拿到 302、再重新握手 —— 用户感知到的就是「跳转很慢」。
-       只要开了 TLS 就下发，浏览器记住之后会直接走 https，那次往返就省掉了。 */
-    hsts: CONFIG.TLS_ENABLED && CONFIG.HSTS_MAX_AGE > 0
-      ? { maxAge: CONFIG.HSTS_MAX_AGE, includeSubDomains: true }
-      : false,
+    /* HSTS 在这里**不能**配：helmet 的选项是启动时静态求值的，拿不到 req，
+       而「这个请求到底是不是 https」必须按请求判断（应用自己开 TLS 与
+       nginx 终结 TLS 两种部署并存）。具体下发逻辑见紧随其后的中间件。 */
+    hsts: false,
     referrerPolicy: { policy: "no-referrer" },
   })
 );
+
+/* ── HSTS：按「这个请求实际是不是 https」下发 ──
+ *
+ * 为什么不能只在 IS_PROD 时下发（更早的写法）：
+ *   本地 / 内网部署时浏览器每次导航都要先发一次 http、拿到 301、
+ *   再重新握手 —— 用户感知到的就是「跳转很慢」。
+ *
+ * 为什么也不能只看 TLS_ENABLED：
+ *   最常见的一种部署是 **nginx 终结 TLS**，应用只在 127.0.0.1 上跑 http。
+ *   此时 TLS_ENABLED 恒为 false，HSTS 一次都不下发 ——
+ *   于是每个用户每次访问都白付一个「http → 301 → https」的往返。
+ *   移动网络下这是实打实的 100~300ms，正是「手机端打开很慢」的来源之一。
+ *
+ * 所以三条取或，任一成立就下发：
+ *   · 应用自己开了 TLS               → 当然是 https
+ *   · X-Forwarded-Proto 是 https     → 前面有反代且它老实告知了协议
+ *   · IS_PROD                        → 生产部署按文档就是 nginx + TLS
+ * 第三条是兜底：即使反代漏配了 X-Forwarded-Proto（宝塔生成的配置就漏了），
+ * 生产环境也拿得到 HSTS。
+ *
+ * 浏览器记住之后会直接走 https，那次多余的往返就永久省掉了。 */
+app.use((req, res, next) => {
+  if (
+    CONFIG.HSTS_MAX_AGE > 0 &&
+    (CONFIG.TLS_ENABLED || CONFIG.IS_PROD || req.headers["x-forwarded-proto"] === "https")
+  ) {
+    res.setHeader("Strict-Transport-Security", `max-age=${CONFIG.HSTS_MAX_AGE}; includeSubDomains`);
+  }
+  next();
+});
 
 /* ========== CORS：默认同源，可通过 CORS_ORIGIN 显式放行 ========== */
 app.use((req, res, next) => {

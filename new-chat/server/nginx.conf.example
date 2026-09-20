@@ -48,8 +48,18 @@ server {
     ssl_session_timeout 1d;
 
     # ── 安全响应头 ──
-    # 注意：应用自身已用 helmet 设置了 CSP / HSTS 等，
-    # 这里只补充与部署相关的项，避免两处冲突互相覆盖。
+    # 应用自身用 helmet 设置了 CSP / X-Frame-Options 等，这里只补与部署相关的项，
+    # 避免两处冲突互相覆盖。
+    #
+    # ⚠️ 但 HSTS 必须在 nginx 这一层也加一份：
+    #   应用侧那份依赖「它自己知道这是 https」，而 nginx 终结 TLS 时它看到的是
+    #   明文 http（TLS_ENABLED=false）。server.js 里虽然已用 IS_PROD 兜底，
+    #   在 nginx 加仍然是更直接的一层 —— 它连静态资源的响应也一起覆盖。
+    #
+    #   少了 HSTS 的代价：用户每次访问都要先发一次 http、拿到 301、再重新握手，
+    #   移动网络下这是 100~300ms 的纯等待，正是「手机端打开慢」的来源之一。
+    #   浏览器记住之后会直接走 https，那次往返就永久省掉了。
+    add_header Strict-Transport-Security "max-age=86400; includeSubDomains" always;
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options DENY always;
     add_header Referrer-Policy no-referrer always;
