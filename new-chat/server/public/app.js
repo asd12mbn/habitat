@@ -550,7 +550,7 @@ function rememberMobileOrigin() {
 function updateMobileUI() {
   const mobile = isMobileView();
   if (mobileNav) mobileNav.hidden = !mobile;
-  // 手机端列表页本身就是通讯录，无需额外的菜单按钮
+  // 手机端列表页本身就是好友，无需额外的菜单按钮
   if (menuBtn) menuBtn.hidden = true;
   if (!mobile) {
     // 退出移动端布局时清理移动端专属状态，避免残留
@@ -1036,7 +1036,7 @@ function renderMessages() {
       <div class="empty-chat">
         <div class="empty-chat-figure" data-action="chibi-picker" title="点击更换形象">${chibiSVG(chibiIndex, "search")}</div>
         <strong>当前没有聊天记录，快去寻找好友吧</strong>
-        <p>点击左侧通讯录的加号添加好友，发送的第一条消息会在本机加密后送达。</p>
+        <p>点击左侧好友的加号添加好友，发送的第一条消息会在本机加密后送达。</p>
         <button class="primary-button" data-action="add-friend">寻找好友</button>
       </div>` : `
       <div class="empty-chat is-cleared">
@@ -1461,6 +1461,10 @@ function openProfileModal(tab = "profile") {
   $("#profile-name-input").value = name;
   $("#profile-bio-input").value = profile.bio || "";
   $("#profile-display-name").textContent = name;
+  /* 好友码（#12）：每人唯一、可分享，别人靠它加你。
+     取不到时留占位符而不是空白 —— 空白会让人以为这块坏了。 */
+  const codeEl = $("#profile-code-value");
+  if (codeEl) codeEl.textContent = currentUser?.code || "--------";
   setSelfAvatarColor(profileDraftColor);
   renderSelfAvatarPreview(name);
   $("#remove-avatar-btn").hidden = !readCustomAvatar();
@@ -2955,6 +2959,155 @@ async function sendVoiceMessage(blob, duration, transcript) {
 }
 
 let previewState = null;
+/* ══ 添加好友（#12 #13） ══════════════════════════════════════
+   按好友码或用户名**精确查找** → 发起请求 → 对方确认。
+
+   刻意不做「浏览全部用户」的入口 —— 那正是之前把全站名单暴露出去的根源：
+   原来的 /api/users 返回除自己以外的所有注册用户，任何人注册进来就能看到
+   全站有谁在用。现在那个接口只返回已是好友的人。 */
+
+let addFriendTimer = null;
+
+function setAddFriendHint(text) {
+  const el = $("#addfriend-hint");
+  if (el) el.textContent = text;
+}
+
+function openAddFriend() {
+  closeDrawers();
+  const bd = $("#addfriend-backdrop");
+  if (!bd) return;
+  bd.hidden = false;
+  const input = $("#addfriend-input");
+  if (input) input.value = "";
+  const results = $("#addfriend-results");
+  if (results) results.innerHTML = "";
+  setAddFriendHint("好友码在对方的「我 → 资料」里，也可以直接输入用户名");
+  loadFriendRequests();
+  setTimeout(() => input?.focus(), 60);
+}
+
+function closeAddFriend() {
+  const bd = $("#addfriend-backdrop");
+  if (bd) bd.hidden = true;
+  if (addFriendTimer) { clearTimeout(addFriendTimer); addFriendTimer = null; }
+}
+
+/** 渲染「一个人」这一行。搜索列表和待处理请求共用同一套外观。 */
+function addFriendRow(u, { incoming = false } = {}) {
+  const relation = u.relation || "none";
+  let action;
+  if (incoming) {
+    action = `<button class="text-button" data-friend-reject="${escapeHtml(u.id)}">拒绝</button>
+              <button class="text-button" data-friend-accept="${escapeHtml(u.id)}">接受</button>`;
+  } else if (relation === "accepted") {
+    action = `<span class="addfriend-hint">已是好友</span>`;
+  } else if (relation === "pending_out") {
+    action = `<span class="addfriend-hint">等待确认</span>`;
+  } else if (relation === "pending_in") {
+    action = `<button class="text-button" data-friend-accept="${escapeHtml(u.id)}">接受</button>`;
+  } else {
+    /* 用好友码作为添加凭据 —— 服务端就是按码 / 用户名精确匹配的 */
+    action = `<button class="text-button" data-friend-add="${escapeHtml(u.code || u.username)}">添加</button>`;
+  }
+  return `<div class="addfriend-row">
+    <div class="avatar avatar-mint">${escapeHtml(u.avatar || (u.displayName || "友")[0] || "友")}</div>
+    <div class="addfriend-row-info">
+      <strong>${escapeHtml(u.displayName || u.username)}</strong>
+      <span>@${escapeHtml(u.username)}${u.code ? " · " + escapeHtml(u.code) : ""}</span>
+    </div>
+    ${action}
+  </div>`;
+}
+
+function renderAddFriendResults(users, emptyNote) {
+  const box = $("#addfriend-results");
+  if (!box) return;
+  box.innerHTML = users.length
+    ? users.map((u) => addFriendRow(u)).join("")
+    : (emptyNote ? `<div class="addfriend-empty">${escapeHtml(emptyNote)}</div>` : "");
+}
+
+async function loadFriendRequests() {
+  const section = $("#addfriend-requests");
+  const list = $("#addfriend-request-list");
+  if (!section || !list) return;
+  const data = await api("/api/friends/requests", null, getToken());
+  const incoming = data.incoming || [];
+  section.hidden = incoming.length === 0;
+  list.innerHTML = incoming.map((u) => addFriendRow({ ...u, relation: "pending_in" }, { incoming: true })).join("");
+}
+
+/**
+ * 输入即搜（防抖 260ms）。
+ * 本地先做一道长度闸：少于 2 个字符直接提示、不发请求 ——
+ * 服务端同样会拒，但少一次无意义的往返，输入体验更跟手。
+ */
+function scheduleAddFriendSearch() {
+  if (addFriendTimer) clearTimeout(addFriendTimer);
+  const raw = ($("#addfriend-input")?.value || "").trim();
+  if (!raw) {
+    renderAddFriendResults([]);
+    setAddFriendHint("好友码在对方的「我 → 资料」里，也可以直接输入用户名");
+    return;
+  }
+  if (raw.length < 2) {
+    renderAddFriendResults([]);
+    setAddFriendHint("再多输入一个字符就能搜索了");
+    return;
+  }
+  addFriendTimer = setTimeout(async () => {
+    const data = await api(`/api/users/search?q=${encodeURIComponent(raw)}`, null, getToken());
+    if (data.error) { setAddFriendHint(data.error); return; }
+    const users = data.users || [];
+    renderAddFriendResults(users, "没有找到匹配的人，请核对好友码或用户名");
+    setAddFriendHint(users.length ? `找到 ${users.length} 个匹配` : "没有找到匹配的人");
+  }, 260);
+}
+
+/** 发起好友请求 */
+async function sendFriendRequest(query) {
+  if (!query) return;
+  const r = await api("/api/friends/requests", { query }, getToken());
+  if (r.error) { showToast(r.error); return; }
+  showToast(r.status === "accepted" ? "你们已经成为好友" : "好友请求已发出，等待对方确认");
+  await refreshFriendList();
+  scheduleAddFriendSearch();
+}
+
+/** 接受 / 拒绝收到的请求 */
+async function respondFriendRequest(userId, accept) {
+  const path = `/api/friends/requests/${encodeURIComponent(userId)}/${accept ? "accept" : "reject"}`;
+  const r = await api(path, { __method: "POST" }, getToken());
+  if (r.error) { showToast(r.error); return; }
+  showToast(accept ? "已添加为好友" : "已拒绝");
+  if (accept) await refreshFriendList();
+  await loadFriendRequests();
+  scheduleAddFriendSearch();
+}
+
+/**
+ * 把服务端返回的用户数组映射成本地好友对象。
+ * 抽出来是因为「首次加载」和「加/删好友后刷新」两条路径都要用 ——
+ * 各写一份迟早会写歪（字段一多就漏）。
+ */
+function mapFriendList(list) {
+  return (list || []).map((u) => ({
+    id: u.username, serverId: u.id, name: u.displayName,
+    handle: `@${u.username}`, avatar: u.avatar || u.displayName[0],
+    color: avatarColor(u.id), online: u.online || false,
+    status: u.status || (u.online ? "online" : "offline"), preview: "", time: "", unread: 0,
+  }));
+}
+
+/** 重新拉好友列表（加 / 删好友之后调用） */
+async function refreshFriendList() {
+  const data = await api("/api/users", null, getToken());
+  if (data.error) return;
+  friends = mapFriendList(data.users);
+  renderFriends(searchQuery);
+}
+
 async function openPreview({ fileId, src, name, kind }) {
   $("#preview-name").textContent = name || "文件预览";
   const body = $("#preview-body");
@@ -3535,9 +3688,10 @@ document.addEventListener("click", (event) => {
   /* add-friend 的唯一分支：收起抽屉 + 提示。
      按钮同时出现在导航 FAB 与空状态里，收起抽屉对两者都成立。 */
   if (action === "add-friend") {
-    closeDrawers();
-    showToast("添加好友功能将在远程身份验证模块接入后开放");
+    /* 这里原来是一句「添加好友功能将在远程身份验证模块接入后开放」的占位提示 */
+    openAddFriend();
   }
+  if (action === "close-addfriend") closeAddFriend();
   if (action === "self-status") showMenu("status-menu", actionTarget);
   if (action === "profile-menu") showMenu("profile-menu", actionTarget);
   if (action === "more-contact") showToast("这里可以放置设备管理、昵称和会话权限");
@@ -3611,6 +3765,44 @@ $("#incoming-decline").addEventListener("click", () => declineIncomingCall());
 $("#voice-toggle")?.addEventListener("click", () => {
   hideAttachPanel();
   startVoiceRecording();
+});
+
+/* 添加好友弹窗：输入即搜 + 行内按钮（添加 / 接受 / 拒绝）。
+   用一个委托处理器接全部按钮，避免每渲染一次就重新绑一批监听
+   （那正是「重绘后事件失效 / 重复触发」这类问题的来源）。 */
+$("#addfriend-input")?.addEventListener("input", scheduleAddFriendSearch);
+$("#addfriend-input")?.addEventListener("keydown", (e) => {
+  /* 回车直接对第一个结果发起请求 —— 手打好友码时不必再去点按钮 */
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  const first = document.querySelector("#addfriend-results [data-friend-add]");
+  if (first) sendFriendRequest(first.dataset.friendAdd);
+});
+$("#addfriend-backdrop")?.addEventListener("click", (e) => {
+  if (e.target.id === "addfriend-backdrop") { closeAddFriend(); return; }
+  const add = e.target.closest("[data-friend-add]");
+  if (add) { sendFriendRequest(add.dataset.friendAdd); return; }
+  const accept = e.target.closest("[data-friend-accept]");
+  if (accept) { respondFriendRequest(accept.dataset.friendAccept, true); return; }
+  const reject = e.target.closest("[data-friend-reject]");
+  if (reject) { respondFriendRequest(reject.dataset.friendReject, false); return; }
+});
+
+/* 好友码：点一下复制。
+   复制失败（非安全上下文 / 用户没授权剪贴板）时把码原样弹出来让人手抄 ——
+   静默失败的话用户只会看到「点了没反应」。 */
+$("#profile-code")?.addEventListener("click", async () => {
+  const code = currentUser?.code || "";
+  if (!code) { showToast("好友码还没就绪，稍后再试"); return; }
+  try {
+    await navigator.clipboard.writeText(code);
+    const el = $("#profile-code");
+    el?.classList.add("is-copied");
+    showToast(`好友码已复制：${code}`);
+    setTimeout(() => el?.classList.remove("is-copied"), 1600);
+  } catch {
+    showToast(`好友码：${code}（可长按选中复制）`);
+  }
 });
 $("#message-input").addEventListener("keydown", (event) => {
   const enterSend = getPref("enterSend");
@@ -3788,15 +3980,9 @@ const initAfterAuth = async () => {
      白白把「HTTP 往返」和「WS 握手 + 票据换取」串成两段串行等待。
      手机端每次刷新都要多付一次握手的时间。 */
   friendsReady = api("/api/users", null, getToken())
-    .then((list) => {
-      friends = (list.users || []).map((u) => ({
-        id: u.username, serverId: u.id, name: u.displayName,
-        handle: `@${u.username}`, avatar: u.avatar || u.displayName[0],
-        color: avatarColor(u.id), online: u.online || false,
-        /* 服务端已把自选状态一起下发；老版本服务端没有这个字段时退回按在线离线推断 */
-        status: u.status || (u.online ? "online" : "offline"), preview: "", time: "", unread: 0,
-      }));
-    })
+    /* 服务端已把自选状态一起下发；老版本服务端没有这个字段时退回按在线离线推断。
+       映射逻辑抽到 mapFriendList，与「加 / 删好友后刷新」共用同一份实现。 */
+    .then((list) => { friends = mapFriendList(list.users); })
     .catch(() => { friends = []; });
 
   connectRelay();
@@ -4080,6 +4266,21 @@ async function connectRelay() {
         }
       }
       if (touched) persistConversations();
+    });
+
+    /* 服务端推来的好友关系变更（对方接受 / 拒绝了我的请求）。
+       收到就刷新列表并提示 —— 否则发起方要等下次刷新页面才看得到，
+       而用户的心理预期是「对方一点接受，我这边立刻出现」。 */
+    relay.onFriendUpdate(async (envelope) => {
+      const who = envelope.user?.displayName || envelope.user?.username || "对方";
+      if (envelope.action === "accept") {
+        showToast(`${who} 接受了你的好友请求`);
+        await refreshFriendList();
+      } else if (envelope.action === "reject") {
+        showToast(`${who} 拒绝了好友请求`);
+      }
+      /* 「添加好友」弹窗开着的话，把里面的按钮状态一并刷新 */
+      if ($("#addfriend-backdrop") && !$("#addfriend-backdrop").hidden) scheduleAddFriendSearch();
     });
     relay.onTyping(async (fromId) => {
       /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */

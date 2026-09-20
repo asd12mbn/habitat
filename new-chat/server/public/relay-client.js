@@ -128,6 +128,8 @@ class RelayClient {
   onTyping(fn) { return this.on("typing", fn); }
   /** 端到端送达确认：对端解出消息后回执，收到才把「已发送」改成「已送达」 */
   onDelivered(fn) { return this.on("delivered", fn); }
+  /** 服务端推送的好友关系变更（对方接受了请求 / 新好友上线等） */
+  onFriendUpdate(fn) { return this.on("friendUpdate", fn); }
   onKeyExchange(fn) { return this.on("keyExchange", fn); }
   onCallOffer(fn) { return this.on("callOffer", fn); }
   onCallAnswer(fn) { return this.on("callAnswer", fn); }
@@ -361,6 +363,8 @@ class RelayClient {
       case "read": this._emit("read", envelope); break;
       /* 端到端送达确认：对端解出消息之后回给我们的回执 */
       case "delivered": this._emit("delivered", envelope); break;
+      /* 服务端发起的好友关系变更（对方接受了你的请求等） */
+      case "friend-update": this._emit("friendUpdate", envelope); break;
       case "file": this._emit("file", envelope); break;
       case "error": this._emit("error", envelope); break;
       case "pong": this.lastPongAt = Date.now(); break;

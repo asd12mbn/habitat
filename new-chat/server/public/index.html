@@ -102,13 +102,13 @@
     <!-- 主应用 -->
     <div class="app-shell" id="app-shell">
       <!-- 移动端底部导航
-           原本 5 项：消息 / 通讯录 / ＋ / 设置 / 我。
+           原本 5 项：消息 / 好友 / ＋ / 设置 / 我。
            「设置」已移除 —— 点进去和「我」是同一个页面，留着没有意义（#14）。
            「＋」原本只有图标没有文字，且尺寸比其它项大一圈，现在补上标签、
            规格与其它项对齐（#11）。 -->
       <nav class="mobile-nav" id="mobile-nav" hidden>
         <button class="nav-item" data-tab="chats" aria-label="消息"><span class="icon icon-chat"></span><span>消息</span></button>
-        <button class="nav-item" data-tab="contacts" aria-label="通讯录"><span class="icon icon-users"></span><span>通讯录</span></button>
+        <button class="nav-item" data-tab="contacts" aria-label="好友"><span class="icon icon-users"></span><span>好友</span></button>
         <button class="nav-item fab" data-action="add-friend" aria-label="添加好友"><span class="icon icon-plus"></span><span>加好友</span></button>
         <button class="nav-item" data-tab="profile" aria-label="我"><span class="icon icon-fingerprint"></span><span>我</span></button>
       </nav>
@@ -116,7 +116,7 @@
       <!-- 抽屉遮罩 -->
       <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
 
-      <aside class="sidebar drawer drawer-left mobile-list" id="sidebar" role="navigation" aria-label="通讯录">
+      <aside class="sidebar drawer drawer-left mobile-list" id="sidebar" role="navigation" aria-label="好友">
         <div class="brand" data-action="open-about" title="关于栖息地">
           <div class="brand-mark"><span></span><span></span><span></span></div>
           <div>
@@ -147,7 +147,7 @@
 
         <div class="sidebar-section">
           <div class="section-heading">
-            <span>通讯录</span>
+            <span>好友</span>
             <button class="icon-button small" title="添加好友" aria-label="添加好友" data-action="add-friend">
               <span class="icon icon-plus"></span>
             </button>
@@ -182,7 +182,7 @@
             <button data-action="security">安全中心</button>
           </div>
         </div>
-        <button class="drawer-close" id="sidebar-close" aria-label="关闭通讯录" hidden><span class="icon icon-x"></span></button>
+        <button class="drawer-close" id="sidebar-close" aria-label="关闭好友" hidden><span class="icon icon-x"></span></button>
       </aside>
 
       <!-- 右侧信息抽屉：这里只保留移动端抽屉专用的「关闭」按钮定位锚点。
@@ -198,7 +198,7 @@
           <button class="mobile-back" id="mobile-back-btn" aria-label="返回会话列表" data-action="back-to-list">
             <span class="icon icon-chevron-left"></span>
           </button>
-          <button class="icon-button header-menu" id="menu-btn" aria-label="打开通讯录" data-action="open-sidebar" hidden>
+          <button class="icon-button header-menu" id="menu-btn" aria-label="打开好友" data-action="open-sidebar" hidden>
             <span class="icon icon-menu"></span>
           </button>
           <div class="chat-person">
@@ -313,7 +313,7 @@
           <div class="info-section-title"><span>会话操作</span></div>
           <div class="ops-card">
             <button class="ops-row" data-op="mute"><span class="ops-icon"><span class="icon icon-bell"></span></span><div><strong>消息免打扰</strong><span>静音该会话的新消息提醒</span></div><span class="toggle" data-op-toggle="mute"><span></span></span></button>
-            <button class="ops-row" data-op="pin"><span class="ops-icon"><span class="icon icon-pin"></span></span><div><strong>置顶会话</strong><span>在通讯录中优先显示</span></div><span class="toggle" data-op-toggle="pin"><span></span></span></button>
+            <button class="ops-row" data-op="pin"><span class="ops-icon"><span class="icon icon-pin"></span></span><div><strong>置顶会话</strong><span>在好友中优先显示</span></div><span class="toggle" data-op-toggle="pin"><span></span></span></button>
             <button class="ops-row" data-op="search"><span class="ops-icon"><span class="icon icon-search"></span></span><div><strong>搜索聊天记录</strong><span>查找会话中的内容</span></div><span class="icon icon-chevron-right"></span></button>
             <button class="ops-row" data-op="mark-unread"><span class="ops-icon"><span class="icon icon-check-double"></span></span><div><strong>标为未读</strong><span>稍后提醒自己回看</span></div><span class="icon icon-chevron-right"></span></button>
             <button class="ops-row" data-op="clear"><span class="ops-icon"><span class="icon icon-trash"></span></span><div><strong>清空聊天记录</strong><span>删除本机保存的全部消息</span></div><span class="icon icon-chevron-right"></span></button>
@@ -436,6 +436,14 @@
           <div class="profile-head-copy">
             <h2 id="profile-display-name">林知夏</h2>
             <span>@zhixia · 栖息地账号</span>
+            <!-- 好友码（#12）：每人唯一、可分享。点一下复制。
+                 为什么用短码而不是用户名 —— 「把号码告诉别人」和「把用户名
+                 告诉别人」在隐私感上完全不同，号码可以随手给。 -->
+            <button class="friend-code" id="profile-code" type="button" title="点击复制好友码">
+              <span class="friend-code-label">好友码</span>
+              <strong id="profile-code-value">--------</strong>
+              <span class="icon icon-check friend-code-done"></span>
+            </button>
           </div>
           <span class="status-chip" id="profile-status-chip"><i class="status-dot is-online"></i>在线</span>
         </div>
@@ -572,6 +580,29 @@
         <div class="preview-body" id="preview-body"></div>
         <div class="preview-foot">
           <button class="primary-button" id="preview-download">下载到本机</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 添加好友（#12）：按好友码或用户名精确查找 → 发起请求 → 对方确认。
+         刻意不做「浏览全部用户」的入口 —— 那正是之前泄露全站名单的根源。 -->
+    <div class="modal-backdrop" id="addfriend-backdrop" hidden>
+      <div class="addfriend-modal" role="dialog" aria-modal="true" aria-labelledby="addfriend-title">
+        <div class="preview-head">
+          <strong id="addfriend-title">添加好友</strong>
+          <button class="icon-button" title="关闭" aria-label="关闭添加好友" data-action="close-addfriend"><span class="icon icon-x"></span></button>
+        </div>
+        <div class="addfriend-body">
+          <label class="addfriend-field">
+            <span>好友码或用户名</span>
+            <input id="addfriend-input" type="text" placeholder="输入 8 位好友码" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="addfriend-hint" id="addfriend-hint">好友码在对方的「我 → 资料」里，也可以在下方直接输入用户名</p>
+          <div class="addfriend-results" id="addfriend-results"></div>
+          <section class="addfriend-requests" id="addfriend-requests" hidden>
+            <h3>待处理的好友请求</h3>
+            <div id="addfriend-request-list"></div>
+          </section>
         </div>
       </div>
     </div>

@@ -77,7 +77,12 @@ function createRelayServer(httpServer) {
     const now = Date.now();
     const list = (offlineQueue.get(userId) || []).filter((item) => now - item.ts < CONFIG.OFFLINE_QUEUE_TTL_MS);
     list.push({ envelope, ts: now });
-    while (list.length > CONFIG.OFFLINE_QUEUE_LIMIT) list.shift();
+    while (list.length > CONFIG.OFFLINE_QUEUE_LIMIT) {
+      list.shift();
+      /* 内存里挤掉一条，聊天库里也要跟着删 —— 否则两边对不上，
+         重启后会「复活」一条早该被淘汰的旧消息。 */
+      store.dropOldestOffline(userId, 1);
+    }
 
     // 全局上限保护：超出时丢弃最旧的整批，避免内存被撑爆
     if (offlineTotal + 1 > CONFIG.OFFLINE_QUEUE_TOTAL_LIMIT) {
@@ -85,10 +90,15 @@ function createRelayServer(httpServer) {
       if (oldestKey !== undefined) {
         offlineTotal -= offlineQueue.get(oldestKey).length;
         offlineQueue.delete(oldestKey);
+        store.clearOffline(oldestKey);
       }
     }
     offlineTotal += 1;
     offlineQueue.set(userId, list);
+
+    /* 落库到聊天库（relay.db）。存的是**服务端解不开的密文**，
+       与内存里那份完全一致。这样进程重启不会把待投递的消息弄丢。 */
+    store.persistOffline(userId, envelope, now);
   }
 
   function flushOffline(userId, ws) {
@@ -98,7 +108,21 @@ function createRelayServer(httpServer) {
     offlineTotal -= list.length;
     for (const item of list) safeSend(ws, item.envelope);
     safeSend(ws, { type: "offline-delivered", count: list.length });
+    /* 投递成功才清库。先发后清 —— 反过来的话，
+       发送中途断线就变成「内存里没有、库里也没有」，消息直接消失。 */
+    store.clearOffline(userId);
   }
+
+  /* 启动时把上次进程遗留的待投递信封读回来。
+     在此之前离线队列是纯内存的：**服务一重启，对方离线期间发的消息就没了**，
+     而且没有任何提示。现在它们落在聊天库里，重启后照常补投。 */
+  for (const { userId, envelope, ts } of store.loadAllOffline()) {
+    const list = offlineQueue.get(userId) || [];
+    list.push({ envelope, ts });
+    offlineQueue.set(userId, list);
+    offlineTotal += 1;
+  }
+  if (offlineTotal) console.log(`[relay] 从聊天库恢复了 ${offlineTotal} 条待投递消息`);
 
   /* ---------- 连接建立 ---------- */
   wss.on("connection", (ws, req) => {
@@ -432,6 +456,10 @@ function createRelayServer(httpServer) {
     if (removed && CONFIG.IS_PROD === false && process.env.RELAY_DEBUG) {
       console.log(`[relay] 清理过期会话 ${removed} 条`);
     }
+    /* 聊天库里的过期信封也要清 —— 内存里的那份是按 TTL 过滤的，
+       落库的那份不会自己过期，不清就会越积越多。 */
+    const pruned = store.pruneOffline(CONFIG.OFFLINE_QUEUE_TTL_MS);
+    if (pruned) console.log(`[relay] 清理过期离线消息 ${pruned} 条`);
     for (const [clientWs, meta] of clients) {
       if (meta.isAlive === false) {
         clientWs.terminate();
@@ -447,7 +475,23 @@ function createRelayServer(httpServer) {
   wss.on("close", () => clearInterval(timer));
 
   console.log(`[relay] WebSocket 就绪: ${CONFIG.WS_PATH}  (ICE: ${CONFIG.ICE_SERVERS.length} 组${CONFIG.ICE_SERVERS.some(s => [].concat(s.urls).some(u => String(u).startsWith("turn"))) ? "，含 TURN" : "，仅 STUN"})`);
-  return { wss, issueTicket };
+  /**
+   * 主动给某个在线用户推一条消息（不在线就丢弃）。
+   *
+   * 用于「对方接受了你的好友请求」这类**服务端发起**的通知：
+   * 没有它的话，发起方要等下次刷新页面才会看到新好友 ——
+   * 而用户的心理预期是「对方一点接受，我这边立刻出现」。
+   */
+  function notify(userId, message) {
+    const target = store.online.get(userId);
+    if (target && target.ws && target.ws.readyState === 1) {
+      safeSend(target.ws, message);
+      return true;
+    }
+    return false;
+  }
+
+  return { wss, issueTicket, notify };
 }
 
 module.exports = { createRelayServer };

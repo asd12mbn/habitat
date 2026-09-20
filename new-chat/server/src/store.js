@@ -7,10 +7,59 @@ const CONFIG = require("./config");
 
 /* 确保数据库目录存在（首次部署时目录可能不存在） */
 fs.mkdirSync(path.dirname(CONFIG.DB_PATH), { recursive: true });
+fs.mkdirSync(path.dirname(CONFIG.RELAY_DB_PATH), { recursive: true });
 
-const db = new Database(CONFIG.DB_PATH);
+/* ---------- 老库自动搬迁（#13′） ----------
+ * 数据分区把主库从 data/habitat.db 挪到了 data/db/app.db。
+ * 如果不搬，老部署升级后应用会对着一个**空的新库**启动 ——
+ * 表现就是「所有账号和好友都不见了」，而文件其实还躺在原地。
+ * 这里做一次性搬迁：新路径不存在、老文件存在 → 移过去（同盘 rename 是瞬时的）。
+ *
+ * 用 rename 而不是 copy：省一倍空间，也不会出现「两份数据各写各的」。
+ * 失败则回退到老路径继续跑，绝不因为搬迁把服务卡死。 */
+const LEGACY_DB_PATH = path.join(CONFIG.ROOT, "data", "habitat.db");
+/* ⚠️ 只在用**默认路径**时才迁移。
+   显式指定了 DB_PATH（测试临时库、或部署到数据盘）说明调用方清楚自己要哪个
+   文件 —— 这时去「搬老库」等于把真实数据挪到测试路径上。
+   这个坑真踩过：测试时传了 DB_PATH=./data/test-xxx.db，结果启动瞬间把
+   data/habitat.db 改名成了 test-xxx.db。 */
+const USING_DEFAULT_DB_PATH = !process.env.DB_PATH;
+if (USING_DEFAULT_DB_PATH && !fs.existsSync(CONFIG.DB_PATH) && fs.existsSync(LEGACY_DB_PATH)) {
+  try {
+    fs.renameSync(LEGACY_DB_PATH, CONFIG.DB_PATH);
+    for (const suffix of ["-wal", "-shm"]) {
+      if (fs.existsSync(LEGACY_DB_PATH + suffix)) fs.renameSync(LEGACY_DB_PATH + suffix, CONFIG.DB_PATH + suffix);
+    }
+    console.log(`[store] 已把老库迁移到 ${path.relative(CONFIG.ROOT, CONFIG.DB_PATH)}`);
+  } catch (err) {
+    console.error(`[store] 老库迁移失败（${err.message}），继续使用原路径`);
+  }
+}
+
+/* 回退到老路径**只在「用默认路径 + 搬迁失败」这一种情况下**成立。
+   早期写法是无条件回退：只要 CONFIG.DB_PATH 不存在就用 LEGACY_DB_PATH ——
+   于是传了 DB_PATH=./data/test-xxx.db 时（文件当然还不存在），
+   应用会悄悄去写真实的 habitat.db，测试数据全进了正式库。 */
+const ACTIVE_DB_PATH = fs.existsSync(CONFIG.DB_PATH)
+  ? CONFIG.DB_PATH
+  : (USING_DEFAULT_DB_PATH && fs.existsSync(LEGACY_DB_PATH) ? LEGACY_DB_PATH : CONFIG.DB_PATH);
+const db = new Database(ACTIVE_DB_PATH);
 db.pragma("journal_mode = WAL");
 db.pragma("foreign_keys = ON");
+
+/* ---------- 挂载聊天库（#13′） ----------
+ * 待投递的密文信封单独一个库，与账号 / 会话 / 好友关系分开。
+ * ATTACH 之后跨库查询照常写，只是表名要带库前缀：relay.offline_messages。
+ * 挂载失败不致命 —— 离线队列会退回纯内存模式（旧行为）。 */
+let RELAY_ATTACHED = false;
+try {
+  /* SQLite 在 Windows 上对反斜杠路径不友好，统一成正斜杠 */
+  const relayPath = path.resolve(CONFIG.RELAY_DB_PATH).replace(/\\/g, "/").replace(/'/g, "''");
+  db.exec(`ATTACH DATABASE '${relayPath}' AS relay`);
+  RELAY_ATTACHED = true;
+} catch (err) {
+  console.error(`[store] 挂载聊天库失败（${err.message}），离线消息将退回内存模式`);
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -34,7 +83,44 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_sessions_userId ON sessions(userId);
   CREATE INDEX IF NOT EXISTS idx_sessions_expiresAt ON sessions(expiresAt);
+
+  /* ---------- 好友关系（#12 #13） ----------
+   * 一对用户**只存一条记录**：a 恒为字典序较小的那个 id。
+   * 好处是「A 加了 B」与「B 加了 A」天然只会有一条，
+   * 不必担心双向插入写出两份、或者两边状态对不上。
+   *   status      'pending' 待对方接受 | 'accepted' 已成为好友
+   *   requestedBy 谁发起的 —— 决定这条待处理请求该展示给谁
+   */
+  CREATE TABLE IF NOT EXISTS friendships (
+    a TEXT NOT NULL,
+    b TEXT NOT NULL,
+    status TEXT NOT NULL,
+    requestedBy TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER,
+    PRIMARY KEY (a, b)
+  );
+  CREATE INDEX IF NOT EXISTS idx_friend_status ON friendships(status);
 `);
+
+/* 聊天库的表：待投递的密文信封。
+   挂载失败时跳过 —— 那种情况下离线队列退回纯内存模式（旧行为）。 */
+if (RELAY_ATTACHED) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS relay.offline_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      userId TEXT NOT NULL,
+      envelope TEXT NOT NULL,
+      ts INTEGER NOT NULL
+    );
+    /* ⚠️ CREATE INDEX 只能限定**索引名**的库前缀，不能限定表名 ——
+       写成 ON relay.offline_messages(...) 会报 near ".": syntax error。
+       正确写法是 CREATE INDEX relay.xxx ON offline_messages(...)。
+       （注意：这段注释在模板字符串里，不能出现反引号，否则会把模板截断。） */
+    CREATE INDEX IF NOT EXISTS relay.idx_offline_user ON offline_messages(userId);
+    CREATE INDEX IF NOT EXISTS relay.idx_offline_ts ON offline_messages(ts);
+  `);
+}
 
 /* ---------- 轻量迁移：为老库补齐新增列 ---------- */
 function ensureColumn(table, column, definition) {
@@ -46,8 +132,49 @@ function ensureColumn(table, column, definition) {
 ensureColumn("users", "bio", "TEXT");
 ensureColumn("users", "avatarColor", "TEXT");
 ensureColumn("users", "updatedAt", "INTEGER");
+ensureColumn("users", "code", "TEXT");
 ensureColumn("sessions", "lastSeenAt", "INTEGER");
 ensureColumn("sessions", "expiresAt", "INTEGER");
+
+/* ---------- 好友码（#12） ----------
+ * 每人一个**唯一、短、可分享**的号码，用来加好友。
+ *
+ * 为什么不直接用 id：id 是 UUID（36 位），让人手打或口头转述都不现实。
+ * 为什么不用 username：它是用户自己起的，隐私感完全不同 ——
+ *   号码可以随手给别人，用户名往往等于半个身份。
+ *
+ * 字母表去掉了 0/O/1/I/L 这些容易看错的字符，避免手抄出错。
+ * 唯一性由 UNIQUE 索引兜底：先建索引（SQLite 允许多个 NULL 并存），
+ * 再补号码，撞号时 UPDATE 会抛错，换一个重试即可。
+ */
+const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+function randomCode(len = 8) {
+  const bytes = crypto.randomBytes(len);
+  let out = "";
+  for (let i = 0; i < len; i += 1) out += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  return out;
+}
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_code ON users(code)");
+
+/* 给老账号补号码 —— 升级后不能让已有用户没有号码可用 */
+{
+  const missing = db.prepare("SELECT id FROM users WHERE code IS NULL OR code = ''").all();
+  if (missing.length) {
+    const upd = db.prepare("UPDATE users SET code = ? WHERE id = ?");
+    const tx = db.transaction((rows) => {
+      for (const row of rows) {
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+          try {
+            upd.run(randomCode(), row.id);
+            break;
+          } catch { /* 撞号就换一个 */ }
+        }
+      }
+    });
+    tx(missing);
+    console.log(`[store] 已为 ${missing.length} 个老账号补发好友码`);
+  }
+}
 
 const uuid = () => crypto.randomUUID();
 const isBcryptHash = (value) => typeof value === "string" && /^\$2[aby]?\$\d{2}\$/.test(value);
@@ -79,9 +206,19 @@ class Store {
     const createdAt = Date.now();
     const hash = bcrypt.hashSync(password, BCRYPT_ROUNDS);
 
-    db.prepare(
-      "INSERT INTO users (id, username, password, displayName, avatar, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).run(id, username, hash, name, avatar, createdAt, createdAt);
+    /* 好友码唯一性靠 UNIQUE 索引兜底：撞号时 INSERT 抛错，换一个重试。
+       只在「确实撞在 code 上」时重试 —— 别的冲突（比如并发注册同名）
+       重试多少次都没用，直接抛出去。 */
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        db.prepare(
+          "INSERT INTO users (id, username, password, displayName, avatar, code, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run(id, username, hash, name, avatar, randomCode(), createdAt, createdAt);
+        break;
+      } catch (err) {
+        if (attempt >= 11 || !/users\.code/.test(err.message || "")) throw err;
+      }
+    }
 
     return { ok: true, user: this.getUser(id) };
   }
@@ -136,12 +273,12 @@ class Store {
   getUser(id) {
     const u = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
     if (!u) return null;
-    return { id: u.id, username: u.username, displayName: u.displayName, avatar: u.avatar, bio: u.bio || "", avatarColor: u.avatarColor || "" };
+    return { id: u.id, username: u.username, displayName: u.displayName, avatar: u.avatar, bio: u.bio || "", avatarColor: u.avatarColor || "", code: u.code || "" };
   }
 
   /** 对外暴露的用户资料（不含密码），供 /api/users 使用 */
   getUserList() {
-    return db.prepare("SELECT id, username, displayName, avatar, bio, avatarColor FROM users").all();
+    return db.prepare("SELECT id, username, displayName, avatar, bio, avatarColor, code FROM users").all();
   }
 
   /** 更新资料：昵称 / 签名 / 头像色值，服务端持久化以便多设备一致 */
@@ -238,6 +375,188 @@ class Store {
     return db.prepare("DELETE FROM sessions WHERE expiresAt IS NOT NULL AND expiresAt < ?").run(Date.now()).changes;
   }
 
+  /* ---------- 好友关系（#12 #13） ---------- */
+
+  /** 归一化一对用户：a 恒为字典序较小者 —— 保证一对人只有一条关系记录 */
+  _pair(x, y) {
+    return x < y ? [x, y] : [y, x];
+  }
+
+  /**
+   * 按**好友码或用户名**精确查找一个人（加好友用）。
+   *
+   * 为什么必须精确匹配：这是「主动去找某个人」的场景，用户手里有对方的
+   * 号码或用户名。模糊匹配在这里只会让结果不可预期，而且会变成一种
+   * 「遍历全站用户」的入口 —— 正是要避免的事。
+   * 需要模糊查找时走 searchUsers（有长度门槛和数量上限）。
+   */
+  findByCodeOrUsername(meId, query) {
+    const q = String(query || "").trim();
+    if (!q) return null;
+    return db.prepare(
+      `SELECT id, username, displayName, avatar, bio, avatarColor, code FROM users
+       WHERE id != ? AND (code = ? COLLATE NOCASE OR username = ? COLLATE NOCASE)`
+    ).get(meId, q.toUpperCase(), q) || null;
+  }
+
+  /**
+   * 模糊搜索 —— 只给「你可能想找的人」，**绝不返回全表**。
+   *
+   * 刻意加了两道闸：
+   *   1. 查询串至少 2 个字符。一个字符的查询会把大半个用户表捞出来，
+   *      那和「返回所有人」没有区别。
+   *   2. 结果硬上限（默认 10）。即使查询串很短也不会一次吐出一屏人。
+   * 「输入 → 看有没有匹配」这个交互仍然好用，但拿不到用户名单。
+   */
+  searchUsers(meId, query, limit = 10) {
+    const q = String(query || "").trim();
+    if (q.length < 2) return [];
+    const like = `%${q.replace(/[%_]/g, "")}%`;
+    return db.prepare(
+      `SELECT id, username, displayName, avatar, bio, avatarColor, code FROM users
+       WHERE id != ? AND (username LIKE ? COLLATE NOCASE OR displayName LIKE ? COLLATE NOCASE OR code LIKE ? COLLATE NOCASE)
+       ORDER BY username LIMIT ?`
+    ).all(meId, like, like, like, Math.min(Math.max(limit, 1), 20));
+  }
+
+  /** 两个人之间的关系：'none' | 'pending_out' | 'pending_in' | 'accepted' */
+  getRelation(meId, otherId) {
+    const [a, b] = this._pair(meId, otherId);
+    const row = db.prepare("SELECT status, requestedBy FROM friendships WHERE a = ? AND b = ?").get(a, b);
+    if (!row) return "none";
+    if (row.status === "accepted") return "accepted";
+    return row.requestedBy === meId ? "pending_out" : "pending_in";
+  }
+
+  /** 发起好友请求。返回 { ok, status } —— status 是操作后的关系状态。 */
+  requestFriend(meId, targetId) {
+    if (!targetId || meId === targetId) return { ok: false, reason: "不能添加自己" };
+    const target = db.prepare("SELECT id FROM users WHERE id = ?").get(targetId);
+    if (!target) return { ok: false, reason: "找不到这个用户" };
+
+    const [a, b] = this._pair(meId, targetId);
+    const existing = db.prepare("SELECT status, requestedBy FROM friendships WHERE a = ? AND b = ?").get(a, b);
+    const now = Date.now();
+
+    if (existing) {
+      if (existing.status === "accepted") return { ok: false, reason: "你们已经是好友了" };
+      if (existing.requestedBy === meId) return { ok: false, reason: "请求已发出，等待对方确认" };
+      /* 对方先发过请求 → 我这一下等于「接受」，直接成为好友 */
+      db.prepare("UPDATE friendships SET status = 'accepted', updatedAt = ? WHERE a = ? AND b = ?").run(now, a, b);
+      return { ok: true, status: "accepted" };
+    }
+
+    db.prepare("INSERT INTO friendships (a, b, status, requestedBy, createdAt, updatedAt) VALUES (?, ?, 'pending', ?, ?, ?)")
+      .run(a, b, meId, now, now);
+    return { ok: true, status: "pending_out" };
+  }
+
+  /** 接受 / 拒绝收到的请求 */
+  respondFriendRequest(meId, requesterId, accept) {
+    const [a, b] = this._pair(meId, requesterId);
+    const row = db.prepare("SELECT status, requestedBy FROM friendships WHERE a = ? AND b = ?").get(a, b);
+    if (!row || row.status !== "pending" || row.requestedBy === meId) {
+      return { ok: false, reason: "没有待处理的请求" };
+    }
+    if (accept) {
+      db.prepare("UPDATE friendships SET status = 'accepted', updatedAt = ? WHERE a = ? AND b = ?").run(Date.now(), a, b);
+      return { ok: true, status: "accepted" };
+    }
+    db.prepare("DELETE FROM friendships WHERE a = ? AND b = ?").run(a, b);
+    return { ok: true, status: "none" };
+  }
+
+  /** 我的好友 id 列表（只含已接受的） */
+  getFriendIds(meId) {
+    return db.prepare(
+      "SELECT CASE WHEN a = ? THEN b ELSE a END AS fid FROM friendships WHERE status = 'accepted' AND (a = ? OR b = ?)"
+    ).all(meId, meId, meId).map((r) => r.fid);
+  }
+
+  /** 我收到的待处理请求（带发起人资料） */
+  getIncomingRequests(meId) {
+    return db.prepare(
+      `SELECT u.id, u.username, u.displayName, u.avatar, u.bio, u.avatarColor, u.code, f.createdAt
+       FROM friendships f
+       JOIN users u ON u.id = f.requestedBy
+       WHERE f.status = 'pending' AND f.requestedBy != ? AND (f.a = ? OR f.b = ?)
+       ORDER BY f.createdAt DESC`
+    ).all(meId, meId, meId);
+  }
+
+  /** 我发出去、还没被接受的请求 */
+  getOutgoingRequests(meId) {
+    return db.prepare(
+      "SELECT CASE WHEN a = ? THEN b ELSE a END AS fid FROM friendships WHERE status = 'pending' AND requestedBy = ?"
+    ).all(meId, meId).map((r) => r.fid);
+  }
+
+  /** 删除好友（只有一条记录，删一次即双向解除） */
+  removeFriend(meId, otherId) {
+    const [a, b] = this._pair(meId, otherId);
+    return { ok: db.prepare("DELETE FROM friendships WHERE a = ? AND b = ?").run(a, b).changes > 0 };
+  }
+
+  /* ---------- 离线队列持久化（#13′ 聊天数据独立成库） ---------- */
+
+  /**
+   * 落库一条待投递的密文信封。存的就是**服务端解不开的密文**，
+   * 与内存里那份完全一致。返回 false 表示聊天库没挂上（退化为纯内存）。
+   */
+  persistOffline(userId, envelope, ts) {
+    if (!RELAY_ATTACHED) return false;
+    try {
+      db.prepare("INSERT INTO relay.offline_messages (userId, envelope, ts) VALUES (?, ?, ?)")
+        .run(userId, JSON.stringify(envelope), ts);
+      return true;
+    } catch (err) {
+      console.error("[store] 离线消息落库失败：", err.message);
+      return false;
+    }
+  }
+
+  /** 启动时把所有待投递的信封读回来（按写入顺序） */
+  loadAllOffline() {
+    if (!RELAY_ATTACHED) return [];
+    try {
+      return db.prepare("SELECT userId, envelope, ts FROM relay.offline_messages ORDER BY id").all()
+        .map((r) => {
+          try { return { userId: r.userId, envelope: JSON.parse(r.envelope), ts: r.ts }; }
+          catch { return null; }
+        })
+        .filter(Boolean);
+    } catch (err) {
+      console.error("[store] 读取离线消息失败：", err.message);
+      return [];
+    }
+  }
+
+  /** 清掉某个用户的全部待投递消息（投递成功后调用） */
+  clearOffline(userId) {
+    if (!RELAY_ATTACHED) return 0;
+    return db.prepare("DELETE FROM relay.offline_messages WHERE userId = ?").run(userId).changes;
+  }
+
+  /** 丢掉某个用户最旧的 N 条（超过单用户上限时用） */
+  dropOldestOffline(userId, count = 1) {
+    if (!RELAY_ATTACHED) return 0;
+    return db.prepare(
+      "DELETE FROM relay.offline_messages WHERE id IN (SELECT id FROM relay.offline_messages WHERE userId = ? ORDER BY id LIMIT ?)"
+    ).run(userId, count).changes;
+  }
+
+  /** 过期清理（TTL 之外的信封不再保留） */
+  pruneOffline(ttlMs) {
+    if (!RELAY_ATTACHED) return 0;
+    return db.prepare("DELETE FROM relay.offline_messages WHERE ts < ?").run(Date.now() - ttlMs).changes;
+  }
+
+  /** 待投递总数（全局上限保护用） */
+  countOffline() {
+    if (!RELAY_ATTACHED) return 0;
+    return db.prepare("SELECT COUNT(*) AS c FROM relay.offline_messages").get().c;
+  }
+
   /* ---------- 调试 / 健康检查 ---------- */
 
   debug() {
@@ -246,6 +565,8 @@ class Store {
     return {
       env: CONFIG.NODE_ENV,
       dbPath: CONFIG.DB_PATH,
+      relayDbPath: CONFIG.RELAY_DB_PATH,
+      relayDbAttached: RELAY_ATTACHED,
       users: usersCount,
       sessions: sessionsCount,
       online: this.online.size,

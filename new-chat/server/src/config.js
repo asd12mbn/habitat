@@ -39,7 +39,28 @@ const HTTP_PORT = num(process.env.PORT, 3101);
 const HOST = unquote(process.env.HOST) || "0.0.0.0";
 
 /* 数据库路径：环境变量优先，默认落在项目内 data/ 目录（跨平台，无需 D 盘） */
-const DB_PATH = unquote(process.env.DB_PATH) || path.join(ROOT, "data", "habitat.db");
+/* ---------- 数据分区（#13′） ----------
+ *
+ * 之前所有东西挤在 data/habitat.db 一个文件里：账号、会话令牌、好友关系、
+ * 离线消息……「运行数据」和「聊天数据」混在一起。改成分库：
+ *
+ *   data/db/app.db    —— 运行数据：账号、会话令牌、好友关系
+ *   data/db/relay.db  —— 聊天数据：待投递的密文信封（离线队列）
+ *
+ * 两个库用 ATTACH 挂在同一个连接上，跨库查询照常写（见 store.js）。
+ *
+ * 为什么离线队列要单独落库、而不是继续放内存：
+ *   它本来就是纯内存的 Map，**进程一重启，所有待投递的密文就没了** ——
+ *   对方离线期间发的消息会在服务重启后静默消失。这既是数据可靠性问题，
+ *   也正好是「聊天数据应当与运行数据分开」的天然分界线。
+ *
+ * 老部署的 data/habitat.db 由 store.js 在启动时自动搬迁，不会「数据不见了」。
+ */
+const DB_DIR = path.join(ROOT, "data", "db");
+const DB_PATH = unquote(process.env.DB_PATH) || path.join(DB_DIR, "app.db");
+/* 测试用临时库时（DB_PATH 指向别处）让聊天库跟着走，避免污染真实数据 */
+const RELAY_DB_PATH = unquote(process.env.RELAY_DB_PATH) ||
+  (unquote(process.env.DB_PATH) ? `${DB_PATH}.relay.db` : path.join(DB_DIR, "relay.db"));
 
 /* 反向代理层数：nginx 单层反代填 1；直连公网填 0。
    切勿使用 true —— 那会让客户端伪造 X-Forwarded-For 绕过 IP 限流。 */
@@ -133,6 +154,7 @@ const CONFIG = {
   HOST,
   WS_PATH,
   DB_PATH,
+  RELAY_DB_PATH,
 
   /* 留空则按请求 Host 动态推导 ws(s):// 地址，换服务器无需改配置 */
   PUBLIC_URL: unquote(process.env.PUBLIC_URL) || "",

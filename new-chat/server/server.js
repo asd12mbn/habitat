@@ -343,10 +343,11 @@ const ASSET_VERSION = (() => {
   return crypto.createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 12);
 })();
 
-/* 启动时读一次首页并注入版本号。之后每个请求直接发这份字符串，不再读盘。
-   注意 index.html 里用的是**相对路径**（./app.js），不是 /app.js ——
-   正则必须带上 `\.?\/`，否则一个都匹配不到、注入静默失效。 */
-const INDEX_HTML = (() => {
+/* 读首页并注入资源版本号。
+   ⚠️ 生产环境把结果缓存在内存里（启动时读一次），开发环境**每次重读** ——
+   否则改完 index.html 必须重启服务才能看到，调试时极容易误判成
+   「我改了怎么没生效」。这个坑真踩过：加了缓存之后改 HTML 完全没反应。 */
+function buildIndexHtml() {
   try {
     const raw = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
     const out = raw.replace(
@@ -363,7 +364,8 @@ const INDEX_HTML = (() => {
     console.error("[static] 读取 index.html 失败：", err.message);
     return null;
   }
-})();
+}
+const INDEX_HTML = CONFIG.IS_PROD ? buildIndexHtml() : null;
 
 /* 带版本号的静态资源：一年长缓存。
    ⚠️ 必须注册在 express.static **之前** —— 否则静态中间件会先把文件发出去，
@@ -551,15 +553,24 @@ app.post("/api/me/password", authLimiter, authMiddleware, (req, res) => {
   res.json({ ok: true, message: "密码已更新，请重新登录" });
 });
 
-/* --- 用户列表（带关键字与分页上限） --- */
+/* --- 好友列表（#13′：只返回**已是好友**的人） ---
+ *
+ * ⚠️ 这里原来是「返回除自己以外的所有注册用户」—— 于是任何人注册进来
+ * 就能看到全站名单，等于把用户表公开了。对一个私密聊天应用来说，
+ * 「谁在用」恰恰是最不该泄露的东西。
+ *
+ * 现在只返回 friendships 里 status='accepted' 的人。
+ * **响应结构保持不变**，所以前端（把 /api/users 当好友列表用）零改动。
+ */
 app.get("/api/users", apiLimiter, authMiddleware, (req, res) => {
   const q = String(req.query.q || "").toLowerCase().slice(0, 64);
   const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 200, 1), 500);
   const onlineIds = new Set(store.getOnlineUserIds());
+  const friendIds = new Set(store.getFriendIds(req.user.id));
 
   const users = store
     .getUserList()
-    .filter((u) => u.id !== req.user.id)
+    .filter((u) => friendIds.has(u.id))
     .filter((u) => !q || u.username.toLowerCase().includes(q) || (u.displayName || "").toLowerCase().includes(q))
     .slice(0, limit)
     .map((u) => ({
@@ -569,6 +580,7 @@ app.get("/api/users", apiLimiter, authMiddleware, (req, res) => {
       avatar: u.avatar,
       bio: u.bio || "",
       avatarColor: u.avatarColor || "",
+      code: u.code || "",
       online: onlineIds.has(u.id),
       /* 首次拉取好友列表时就带上真实状态，
          否则刷新页面后所有在线好友都先显示成「在线」，要等对方下一次
@@ -577,6 +589,74 @@ app.get("/api/users", apiLimiter, authMiddleware, (req, res) => {
     }));
 
   res.json({ users, total: users.length });
+});
+
+/* --- 搜索用户（加好友用） ---
+ * 只给「你可能想找的人」：查询串至少 2 个字符、结果硬上限 10 条。
+ * **绝不返回全表** —— 那正是这个接口存在的意义。 */
+app.get("/api/users/search", apiLimiter, authMiddleware, (req, res) => {
+  const q = String(req.query.q || "").trim().slice(0, 64);
+  const rows = store.searchUsers(req.user.id, q, 10);
+  res.json({
+    users: rows.map((u) => ({
+      id: u.id,
+      username: u.username,
+      displayName: u.displayName,
+      avatar: u.avatar,
+      bio: u.bio || "",
+      avatarColor: u.avatarColor || "",
+      code: u.code || "",
+      relation: store.getRelation(req.user.id, u.id),
+    })),
+    /* 查询串太短时明确告诉前端「再多打一个字」，
+       而不是静默返回空列表让人以为「查无此人」。 */
+    tooShort: q.length > 0 && q.length < 2,
+  });
+});
+
+/* --- 好友请求：待处理的 + 我发出的 --- */
+app.get("/api/friends/requests", apiLimiter, authMiddleware, (req, res) => {
+  res.json({
+    incoming: store.getIncomingRequests(req.user.id),
+    outgoing: store.getOutgoingRequests(req.user.id),
+  });
+});
+
+/* --- 发起好友请求（按好友码或用户名精确查找） --- */
+app.post("/api/friends/requests", apiLimiter, authMiddleware, (req, res) => {
+  const query = String(req.body?.query || "").trim().slice(0, 64);
+  if (!query) return res.status(400).json({ error: "请输入好友码或用户名" });
+
+  const target = store.findByCodeOrUsername(req.user.id, query);
+  if (!target) return res.status(404).json({ error: "没有找到这个人，请核对好友码或用户名" });
+
+  const result = store.requestFriend(req.user.id, target.id);
+  if (!result.ok) return res.status(409).json({ error: result.reason });
+
+  res.json({ ok: true, status: result.status, user: target });
+});
+
+/* --- 接受 / 拒绝好友请求 --- */
+app.post("/api/friends/requests/:id/:action", apiLimiter, authMiddleware, (req, res) => {
+  const { id, action } = req.params;
+  if (action !== "accept" && action !== "reject") return res.status(400).json({ error: "未知操作" });
+  const result = store.respondFriendRequest(req.user.id, id, action === "accept");
+  if (!result.ok) return res.status(400).json({ error: result.reason });
+
+  /* 主动通知**发起方**：他的请求被处理了。
+     没有这一步，发起方要等下次刷新页面才会看到新好友 ——
+     而用户的心理预期是「对方一点接受，我这边立刻出现」。
+     对方不在线就丢掉，下次拉列表时自然会带上。 */
+  notify(id, { type: "friend-update", action, from: req.user.id, user: store.getUser(req.user.id) });
+
+  res.json({ ok: true, status: result.status });
+});
+
+/* --- 删除好友 --- */
+app.delete("/api/friends/:id", apiLimiter, authMiddleware, (req, res) => {
+  const result = store.removeFriend(req.user.id, req.params.id);
+  if (!result.ok) return res.status(404).json({ error: "你们不是好友" });
+  res.json({ ok: true });
 });
 
 /* --- 申请 WS 一次性票据（避免长期 token 出现在 URL / 日志） --- */
@@ -651,9 +731,11 @@ app.post("/api/testing/reset-limits", (req, res) => {
  * 这里只是 send 出去，不再读盘。 */
 app.get(/^\/(?!api\/|healthz).*/, (req, res, next) => {
   if (req.path.includes(".")) return next();
-  if (INDEX_HTML) {
+  /* 生产用启动时缓存的那份；开发每次现读（改完 HTML 刷新即可见） */
+  const html = INDEX_HTML || buildIndexHtml();
+  if (html) {
     res.setHeader("Cache-Control", "no-cache, must-revalidate");
-    res.type("html").send(INDEX_HTML);
+    res.type("html").send(html);
     return;
   }
   res.sendFile(path.join(__dirname, "public", "index.html"));
@@ -763,7 +845,7 @@ if (CONFIG.TLS_ENABLED) {
   protocolTarget = server;
 }
 
-const { wss, issueTicket: issueWsTicket } = createRelayServer(protocolTarget);
+const { wss, issueTicket: issueWsTicket, notify } = createRelayServer(protocolTarget);
 
 const SCHEME = CONFIG.TLS_ENABLED ? "https" : "http";
 const WS_SCHEME = CONFIG.TLS_ENABLED ? "wss" : "ws";

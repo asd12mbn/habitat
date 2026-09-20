@@ -212,6 +212,34 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
   .modal-backdrop.is-image .preview-foot { padding: 9px 12px; }
 }
 
+/* ── 添加好友（#12） ── */
+.addfriend-modal { background: var(--panel); border-radius: 14px; box-shadow: 0 25px 80px rgba(0, 0, 0, .4); display: flex; flex-direction: column; max-height: calc(100dvh - 60px); max-width: min(460px, calc(100vw - 40px)); overflow: hidden; width: 100%; }
+.addfriend-body { display: flex; flex-direction: column; gap: 12px; overflow: auto; padding: 16px 18px 18px; }
+.addfriend-field { display: flex; flex-direction: column; gap: 6px; }
+.addfriend-field > span { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; }
+/* 好友码是大写字母数字，输入框跟着大写 + 加字距，方便逐位核对 */
+.addfriend-field input { background: var(--soft); border: 1px solid transparent; border-radius: 9px; color: var(--ink); font-size: 15px; letter-spacing: .14em; padding: 11px 13px; text-transform: uppercase; width: 100%; }
+.addfriend-field input:focus { background: var(--panel); border-color: var(--line-strong); outline: none; }
+.addfriend-hint { color: var(--muted); font-size: 11px; line-height: 1.6; margin: 0; }
+.addfriend-results { display: flex; flex-direction: column; gap: 6px; }
+.addfriend-row { align-items: center; background: var(--card-bg); border: 1px solid var(--line); border-radius: 10px; display: flex; gap: 10px; padding: 10px 12px; }
+.addfriend-row .avatar { flex: 0 0 auto; font-size: 13px; height: 34px; width: 34px; }
+.addfriend-row-info { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.addfriend-row-info strong { font-size: 13px; }
+.addfriend-row-info span { color: var(--muted); font-size: 11px; }
+.addfriend-row .text-button { flex: 0 0 auto; }
+.addfriend-empty { color: var(--muted); font-size: 12px; padding: 14px 0; text-align: center; }
+.addfriend-requests { border-top: 1px solid var(--line); padding-top: 12px; }
+.addfriend-requests h3 { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; margin: 0 0 8px; text-transform: uppercase; }
+
+/* 个人主页里的好友码：点一下复制 */
+.friend-code { align-items: center; background: var(--soft); border: 1px solid transparent; border-radius: 9px; color: var(--ink); cursor: pointer; display: inline-flex; gap: 8px; margin-top: 8px; padding: 7px 11px; transition: background-color .18s ease, border-color .18s ease; }
+.friend-code:hover { background: var(--green-soft); border-color: var(--line-strong); }
+.friend-code-label { color: var(--muted); font-size: 10px; }
+.friend-code strong { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; letter-spacing: .12em; }
+.friend-code-done { color: var(--green); height: 13px; opacity: 0; transition: opacity .2s ease; width: 13px; }
+.friend-code.is-copied .friend-code-done { opacity: 1; }
+
 /* ── 音视频通话 ── */
 .call-overlay { align-items: center; background: #0c110f; display: flex; flex-direction: column; inset: 0; height: 100dvh; position: fixed; z-index: 60; }
 .call-overlay[hidden] { display: none; }
