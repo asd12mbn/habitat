@@ -518,17 +518,20 @@ mobileNav?.addEventListener("click", (e) => {
     appShell.classList.remove("is-chat-open");
     appShell.classList.remove("is-info-open");
     closeDrawers();
+    setListView("chats");
     return;
   }
   if (tab === "contacts") {
     /* ⚠️ 这里原来走的是 closeDrawers() + openDrawer(sidebar)，在手机端是错的：
-       侧边栏本身**就是**那个全屏好友列表（见 styles.css 的
+       侧边栏本身**就是**那个全屏列表页（见 styles.css 的
        `.app-shell.is-ready .sidebar.mobile-list { display:flex; inset:0 }`），
        再 openDrawer 一次会给它盖一层遮罩 —— 表现就是「点了没反应」甚至卡住。
-       正确行为是「回到列表页」：把聊天页 / 详情面板关掉，与「消息」一致。 */
+       现在改成切到**好友板块**（全部好友按名字排 + 顶上的「新的朋友」），
+       和「消息」板块真正区分开。 */
     appShell.classList.remove("is-chat-open");
     appShell.classList.remove("is-info-open");
     closeDrawers();
+    setListView("contacts");
     return;
   }
   /* 设置 / 我：关闭所有抽屉后打开对应的全屏弹窗，
@@ -633,6 +636,11 @@ const conversations = {
 let activeId = null;
 let activeFilter = "all";
 let searchMode = "friends";
+/* 底部导航的两个板块（#5 追加）：chats = 会话列表，contacts = 好友列表。
+   以前两个 tab 指向同一个页面，点「好友」当然没反应。 */
+let listView = "chats";
+/* 待处理的好友请求数 —— 好友板块顶部的「新的朋友」用它 */
+let pendingRequests = [];
 let searchQuery = "";
 let relay = null;
 let contextFriendId = null;
@@ -1012,31 +1020,101 @@ function avatarStatusClass(friend) {
   return friend.status === "away" ? "avatar-status is-away" : "avatar-status";
 }
 
+/**
+ * 切换底部导航的板块（#5 追加）：chats = 会话列表，contacts = 好友列表。
+ *
+ * 为什么必须做这个区分：手机端那个列表页以前**就是**「好友」的样子，
+ * 「消息」和「好友」两个 tab 指向同一个页面 —— 用户点「好友」时
+ * 页面已经长这样了，当然「没有任何反应」。
+ */
+function setListView(view) {
+  if (listView === view) {
+    /* 已经在这个板块 —— 至少给个可见的反应：把列表滚回顶部。
+       什么都不做的话，用户会以为按钮坏了（这正是 #5 反馈的现象）。 */
+    const sidebar = document.querySelector(".sidebar.mobile-list") || document.querySelector(".sidebar");
+    sidebar?.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+  listView = view;
+  /* 「全部 / 未读」是对**会话**的筛选，切到好友板块时重置回「全部」 */
+  if (view === "contacts" && activeFilter !== "all") {
+    activeFilter = "all";
+    document.querySelectorAll(".filter-tab").forEach((t) => t.classList.toggle("is-active", t.dataset.filter === "all"));
+  }
+  syncListViewUI();
+  renderFriends($("#friend-search")?.value || "");
+}
+
+/** 按当前板块同步外围 UI（标题、筛选条、搜索框提示、导航高亮） */
+function syncListViewUI() {
+  const contacts = listView === "contacts";
+  const filters = document.querySelector(".filter-tabs");
+  if (filters) filters.hidden = contacts;
+  const search = $("#friend-search");
+  if (search) search.placeholder = contacts ? "搜索好友" : "搜索消息或好友";
+  const heading = document.querySelector(".sidebar-section .section-heading > span");
+  if (heading) heading.textContent = contacts ? "好友" : "消息";
+  /* 底部导航的高亮也归这里管 —— 原来只有「点过之后」才有高亮，
+     刷新页面后一个 tab 都不亮，用户不知道自己现在在哪一页。 */
+  const nav = document.querySelector(".mobile-nav");
+  if (nav) {
+    nav.querySelectorAll(".nav-item").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.tab === (contacts ? "contacts" : "chats"));
+    });
+  }
+}
+
 function renderFriends(query = "") {
   const needle = query.trim().toLowerCase();
   const prefs = readFriendPrefs();
   const searchingMessages = searchMode === "messages";
+  /* 「消息」和「好友」是**两个板块**（#5 追加）。
+     以前两个 tab 指向同一个页面 —— 用户点「好友」时页面已经就是这个样子，
+     当然「没有任何反应」。现在：
+       chats    —— 会话列表：按最近有往来排前，带预览、时间、未读数
+       contacts —— 好友列表：全部好友按名字排，只显示在线状态，顶上挂「新的朋友」 */
+  const contacts = listView === "contacts";
+
   const visible = friends.filter((friend) => {
     const matches = !needle || (searchingMessages
       ? (conversations[friend.id]?.messages || []).some((message) => messageMatches(message, needle))
       : `${friend.name} ${friend.handle} ${friend.preview}`.toLowerCase().includes(needle));
-    const matchesFilter = activeFilter === "all" || friend.unread > 0;
+    /* 「未读」是对**会话**的概念，好友板块不做这个筛选 */
+    const matchesFilter = contacts || activeFilter === "all" || friend.unread > 0;
     return matches && matchesFilter;
   });
-  visible.sort((a, b) => (prefs[b.id]?.pin ? 1 : 0) - (prefs[a.id]?.pin ? 1 : 0));
-  $("#friend-list").innerHTML = visible.length ? visible.map((friend) => {
+
+  visible.sort((a, b) => {
+    const pin = (prefs[b.id]?.pin ? 1 : 0) - (prefs[a.id]?.pin ? 1 : 0);
+    if (pin) return pin;
+    /* 会话列表靠插入顺序（最近往来在前）；好友列表按名字排 —— 各自合理 */
+    return contacts ? String(a.name).localeCompare(String(b.name), "zh-Hans-CN") : 0;
+  });
+
+  /* 「新的朋友」：待处理的好友请求，放在好友板块最上面（和常见 IM 一个位置） */
+  const newFriendRow = contacts && !needle && pendingRequests.length ? `
+    <button class="friend-item" data-action="add-friend">
+      <div class="avatar avatar-mint"><span class="icon icon-users"></span></div>
+      <div class="friend-info">
+        <div class="friend-topline"><span class="friend-name">新的朋友</span></div>
+        <span class="friend-preview">${pendingRequests.length} 条待处理的好友请求</span>
+      </div>
+      <span class="unread-count">${pendingRequests.length}</span>
+    </button>` : "";
+
+  $("#friend-list").innerHTML = (newFriendRow || visible.length) ? newFriendRow + visible.map((friend) => {
     const matchCount = searchingMessages && needle ? (conversations[friend.id]?.messages || []).filter((message) => messageMatches(message, needle)).length : 0;
     return `
     <button class="friend-item ${friend.id === activeId ? "is-active" : ""}" data-friend="${friend.id}">
       <div class="avatar ${friend.color} ${avatarStatusClass(friend)}">${escapeHtml(friend.avatar)}</div>
       <div class="friend-info">
-        <div class="friend-topline"><span class="friend-name">${escapeHtml(friend.name)}</span><span class="friend-time">${escapeHtml(friend.time)}</span></div>
-        <span class="friend-preview">${escapeHtml(friend.preview || statusView(friend).label)}</span>
+        <div class="friend-topline"><span class="friend-name">${escapeHtml(friend.name)}</span>${contacts ? "" : `<span class="friend-time">${escapeHtml(friend.time)}</span>`}</div>
+        <span class="friend-preview">${escapeHtml(contacts ? statusView(friend).label : (friend.preview || statusView(friend).label))}</span>
       </div>
-      ${friend.unread ? `<span class="unread-count">${friend.unread}</span>` : ""}
+      ${contacts ? "" : (friend.unread ? `<span class="unread-count">${friend.unread}</span>` : "")}
       ${matchCount ? `<span class="match-count" title="${matchCount} 条匹配消息">${matchCount}</span>` : ""}
     </button>
-  `; }).join("") : `<div class="empty-media">${searchingMessages && needle ? "没有好友的聊天记录包含该关键词" : "没有匹配的好友"}</div>`;
+  `; }).join("") : `<div class="empty-media">${searchingMessages && needle ? "没有好友的聊天记录包含该关键词" : (contacts ? "还没有好友，点上面的「+」添加" : "没有匹配的好友")}</div>`;
   document.querySelectorAll("[data-friend]").forEach((item) => {
     /* 长按（触屏）也要能打开这个菜单。
        它原来**只绑了 contextmenu（右键）**，而手机浏览器长按 <button>
@@ -3270,6 +3348,8 @@ async function loadFriendRequests() {
   if (!section || !list) return;
   const data = await api("/api/friends/requests", null, getToken());
   const incoming = data.incoming || [];
+  /* 记到状态里 —— 好友板块顶部的「新的朋友」要用 */
+  pendingRequests = incoming;
   section.hidden = incoming.length === 0;
   list.innerHTML = incoming.map((u) => addFriendRow({ ...u, relation: "pending_in" }, { incoming: true })).join("");
   /* 红点以**服务端数据**为准，不靠本地累加 —— 本地状态一旦和真实情况
@@ -4325,6 +4405,9 @@ const initializeApp = async () => {
         await friendsReady.catch(() => {});
         rekeyConversationsByServerId([], friends);
         await showApp({ name: me.user.displayName || me.user.username });
+        /* 板块 UI（标题 / 筛选条 / 搜索提示 / 导航高亮）由 initAfterAuth 末尾
+           的 syncListViewUI() 统一同步 —— showApp 内部就会调到它。
+           这里不重复调用。 */
         return;
       }
     } catch {}
@@ -4382,6 +4465,12 @@ const initAfterAuth = async () => {
   applyBannerVisibility();
   updatePrivacyTexts();
   initChibiPickers();
+  /* 按初始板块（会话）同步标题、筛选条、搜索提示、导航高亮。
+     ⚠️ 必须放在这里，而不是只放在 initializeApp 里 ——
+     那条路径只有「带着已存 token 刷新页面」才走；
+     用**表单登录**进来的是 handleLogin → showApp → initAfterAuth 这条路，
+     两边都要同步，否则登录后一个 tab 都不亮。 */
+  syncListViewUI();
   /* 注意：这里不再自己调 showApp()。
      进入主界面的时机由调用方（showApp / initializeApp）统一掌握，
      否则会形成 showApp → initAfterAuth → showApp 的无限递归。 */
