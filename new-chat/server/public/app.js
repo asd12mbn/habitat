@@ -2682,7 +2682,14 @@ const CALL_DROP_GRACE_MS = 3000;
    （见 resumeCallAfterForeground）。5 分钟只是个兜底上限。 */
 const CALL_DROP_GRACE_HIDDEN_MS = 5 * 60 * 1000;
 /* 呼叫无人接听的超时。注意它只在**呼叫阶段**有效，接通即撤（见 createPC）。 */
-const CALL_RING_TIMEOUT_MS = 45000;
+/* 呼叫无人接听的超时。
+   ⚠️ 只在**呼叫阶段**有效，收到 call-answer 立刻撤（见 onCallAnswer）——
+   否则对方明明接了，45 秒后还会弹一句「无人接听」。
+   60 秒：给接电话留足时间，又不至于让主叫干等太久。 */
+const CALL_RING_TIMEOUT_MS = 60000;
+/* 被叫侧的兜底超时：主叫那边如果因为断网/关页面没能发出 call-end，
+   来电界面就会一直挂着。给一个和主叫同长的上限，到点自己收场。 */
+const CALL_INCOMING_TIMEOUT_MS = 62000;
 /* ICE 协商阶段的超时。它和「无人接听」是**两件事**：
    对方可能已经接听了，但两端一直协商不出可用的候选对。
    原来只有呼叫阶段那个 45s 超时，这种情况下会误报「对方无响应」——
@@ -2722,7 +2729,10 @@ function armConnectTimer(pc) {
     if (!callSession || callSession.pc !== pc) return;
     if (pc.connectionState === "connected") return;
     const detail = describeIceFailure(pc.__iceStats);
-    endCall(false);
+    /* ⚠️ 必须 endCall(true)：对方是**在线**的（他接了，只是连不通），
+       不通知他，他那边会一直停在「正在接通」直到自己超时。
+       endCall(false) 只留给「对端已经先结束了」那种情况。 */
+    endCall(true);
     showToast(detail);
   }, limit);
 }
@@ -2895,6 +2905,8 @@ function teardownCall() {
   stopStream(pendingLocalStream);
   pendingLocalStream = null;
   stopStream(callSession?.localStream);
+  /* 被叫侧的兜底计时器也要清 —— 不清的话它到点还会再弹一句提示 */
+  clearTimeout(incomingOffer?.timer);
   callSession?.localStream?.getTracks().forEach((t) => t.stop());
   try { callSession?.pc?.close(); } catch {}
   const remote = $("#call-remote-video");
@@ -3055,11 +3067,16 @@ async function startCall(friend, video) {
   showCallOverlay(friend, video);
   setCallStatus("正在呼叫…");
   callSession.ringTimer = setTimeout(() => {
-    if (callSession) { endCall(true); showToast("对方无响应，通话已取消"); }
+    /* 一直没人接：结束呼叫并**明确告诉对方**（endCall(true) 会发 call-end）。
+       不带这句的话，主叫这边界面关了，被叫那边还在一直响 —— 双方都挂着。 */
+    if (callSession) { endCall(true); showToast("暂时无人接听"); }
   }, CALL_RING_TIMEOUT_MS);
-  /* 独立的 ICE 连接超时：对方接了但一直协商不出候选对时，
-     靠它给出可执行的提示，而不是让界面无限停在「正在连接」。 */
-  armConnectTimer(pc);
+  /* ⚠️ 连接超时**不能**在这里启动。
+     它衡量的是「对方接了之后，多久协商不出可用的候选对」，
+     而此刻对方还没接 —— 在呼叫阶段就让它跑，22 秒后必然先于呼叫超时触发，
+     于是：明明只是没人接，界面却报「TURN 未配置」，而且 endCall(false)
+     不通知对方，被叫会一直响下去。
+     正确的启动点是收到 call-answer 之后（见 onCallAnswer）。 */
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   relay.sendSignal("call-offer", friend.serverId, { sdp: offer.sdp, video, fromName: currentUser?.displayName || "好友" });
@@ -4626,23 +4643,55 @@ document.addEventListener("click", (event) => {
   }
   /* 「测试提醒」：把来电时会用到的手段各演示一遍，并说明哪些真的有效。
      手机浏览器能力差异极大（有的没有通知 API、有的不给震动），
-     与其让用户猜，不如当场测给他看。 */
+     与其让用户猜，不如当场测给他看。
+
+     现在还会**实际查一次推送订阅状态** —— 「Chrome 收不到通知」最常见的原因
+     就是订阅根本没建立（权限没给 / 服务端没启用），而界面上完全看不出来。
+     这个函数改成 async 就是为了这个查询。 */
   if (action === "test-call-alert") {
     const canNotify = typeof Notification !== "undefined" && Notification.permission === "granted";
     let canVibrate = false;
     try { canVibrate = typeof navigator.vibrate === "function"; if (canVibrate) navigator.vibrate([300, 160, 300, 160, 300]); } catch { canVibrate = false; }
+    /* 先响起来，别让用户等网络请求 */
     startRingtone();
     setTimeout(stopRingtone, 2600);
     if (canNotify) {
       try { new Notification("这是一条测试提醒", { body: "收到它说明系统通知已经生效", tag: "habitat-test" }); } catch { /* 忽略 */ }
     }
-    const parts = [
-      canNotify ? "系统通知 ✓" : "系统通知 ✗（此浏览器不支持）",
-      "铃声 ✓",
-      canVibrate ? "震动 ✓" : "震动 ✗（此浏览器不支持）",
-      pushSupported() ? "后台推送 ✓" : "后台推送 ✗（此浏览器不支持）",
-    ];
-    showToast("测试提醒：" + parts.join(" · "));
+
+    /* 真实查询推送订阅状态。
+       单独包一层 async IIFE —— 这个 click 处理链是同步的，
+       为了一个查询把它整体改成 async 影响面太大。 */
+    (async () => {
+      let pushNote = "后台推送 ✗（此浏览器不支持）";
+      if (pushSupported()) {
+        if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+          pushNote = "后台推送 ✗（先授予通知权限）";
+        } else {
+          try {
+            const reg = await navigator.serviceWorker.getRegistration();
+            const sub = await reg?.pushManager?.getSubscription();
+            if (!sub) {
+              pushNote = "后台推送 ✗（订阅没建立，可重开一次通知开关）";
+            } else {
+              const info = await api("/api/push/key", null, getToken());
+              pushNote = info && info.available
+                ? "后台推送 ✓（已订阅）"
+                : "后台推送 ✗（服务端未启用）";
+            }
+          } catch {
+            pushNote = "后台推送 ✗（查询失败）";
+          }
+        }
+      }
+      const parts = [
+        canNotify ? "系统通知 ✓" : "系统通知 ✗（此浏览器不支持）",
+        "铃声 ✓",
+        canVibrate ? "震动 ✓" : "震动 ✗（此浏览器不支持）",
+        pushNote,
+      ];
+      showToast("测试提醒：" + parts.join(" · "));
+    })();
   }
   /* 会话详情的「…」：展开一个菜单（#8），而不是弹一句占位提示。
      菜单里放的是「针对这个好友 / 这个会话」的低频动作。 */
@@ -5310,6 +5359,17 @@ async function connectRelay() {
       }
       const friend = friends.find((f) => f.serverId === envelope.from);
       incomingOffer = { from: envelope.from, payload: envelope.payload || {} };
+      /* 兜底超时：主叫那边断网、关掉页面时发不出 call-end，
+         来电界面会一直挂着响个不停。到点自己收场，和主叫的 60 秒对齐。 */
+      clearTimeout(incomingOffer.timer);
+      incomingOffer.timer = setTimeout(() => {
+        if (incomingOffer && incomingOffer.from === envelope.from) {
+          incomingOffer = null;
+          $("#incoming-backdrop").hidden = true;
+          stopRingtone();
+          showToast("暂时无人接听");
+        }
+      }, CALL_INCOMING_TIMEOUT_MS);
       $("#incoming-avatar").textContent = friend?.avatar || "友";
       $("#incoming-name").textContent = friend?.name || "好友";
       $("#incoming-type").textContent = incomingOffer.payload.video ? "邀请你进行视频通话" : "邀请你进行语音通话";
@@ -5321,6 +5381,11 @@ async function connectRelay() {
     relay.onCallAnswer(async (envelope) => {
       if (!callSession || callSession.serverId !== envelope.from) return;
       setCallStatus("正在接通…");
+      /* 对方接了 —— **这时**才开始算「连接超时」。
+         呼叫阶段不能跑它（见 startCall 里的说明：会让「没人接」误报成 TURN 问题）。 */
+      armConnectTimer(callSession.pc);
+      /* 呼叫阶段的 45 秒计时器到此为止：对方已经接了，再响就是误报「无人接听」 */
+      if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }
       /* 这里不能空 catch：setRemoteDescription 失败后 pc 常常停在 connecting，
          **不会**走到 failed —— 于是下面那个「连接失败」提示没有机会触发，
          界面就永远停在「正在接通…」，既不报错也不超时。 */
