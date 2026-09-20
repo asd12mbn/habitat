@@ -117,7 +117,18 @@ const configSrc = read("src/config.js");
     try {
       san = execFileSync("openssl", ["x509", "-in", certPath, "-noout", "-ext", "subjectAltName"],
         { encoding: "utf8" });
-    } catch { /* openssl 不可用时跳过 */ }
+    } catch { /* openssl 不可用（Windows 开发机常见）→ 走下面的 Node 回退 */ }
+    /* 没有 openssl 时用 node:crypto 读 —— 输出格式与 openssl 一致（IP Address:x.x.x.x）。
+       为什么必须有这条回退：缺 openssl 时上面那句 catch 会把 san 留空，
+       于是这条断言在 Windows 上**恒定失败** —— 而 test:all 是一条 && 链，
+       第一处失败就把后面全部套件挡在外面（实测整条链只跑了 2 个套件就停）。
+       回归网不能因为「开发机没装某个命令行工具」而出现整段盲区。 */
+    if (!san) {
+      try {
+        const { X509Certificate } = require("crypto");
+        san = new X509Certificate(fs.readFileSync(certPath)).subjectAltName || "";
+      } catch { /* 证书本身坏了 —— 下面的断言会如实报出来 */ }
+    }
     check("证书 SAN 解析成功且含 IP 地址",
       /IP Address:\s*\d+\.\d+\.\d+\.\d+/.test(san),
       (san.match(/IP Address:\s*\S+/g) || []).join(" ") || "未解析到");
