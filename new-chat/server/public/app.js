@@ -2113,9 +2113,37 @@ function sendReadReceipts(friendId) {
  *
  *   只有接收方解出消息后回的这一条，才代表「真的到了」。
  */
+/**
+ * 送达回执**攒批**发，不要一条消息回一个信令。
+ *
+ * 对方离线期间积压的消息在重连时会一次性补投，逐条回执会在瞬间打出一串
+ * 信令 —— 而信令窗口是有限的。实测这条链路会把 call-* 挤掉：
+ * 表现为「刚重连完拨号，通话一直卡在正在连接」。
+ * （服务端现在已经按用途分窗，但客户端也没必要浪费额度。）
+ *
+ * 攒 300ms 或满 100 条就发一次；每个对端合并成一条信令。
+ */
+let deliveredBatch = new Map();   // serverId -> Set<remoteId>
+let deliveredTimer = null;
+
 function sendDeliveredReceipt(serverId, remoteId) {
   if (!relay?.isConnected() || !serverId || !remoteId) return;
-  relay.sendDelivered(serverId, [remoteId]);
+  const set = deliveredBatch.get(serverId) || new Set();
+  set.add(remoteId);
+  deliveredBatch.set(serverId, set);
+  if (deliveredTimer) return;
+  deliveredTimer = setTimeout(flushDeliveredReceipts, 300);
+}
+
+/** 把攒下的送达回执一次性发出去（每个对端一条信令） */
+function flushDeliveredReceipts() {
+  deliveredTimer = null;
+  const batch = deliveredBatch;
+  deliveredBatch = new Map();
+  for (const [serverId, ids] of batch) {
+    if (!ids.size || !relay?.isConnected()) continue;
+    relay.sendDelivered(serverId, [...ids].slice(0, 100));
+  }
 }
 
 /* ── 音视频通话（WebRTC，信令经中继转发） ── */

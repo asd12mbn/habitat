@@ -38,7 +38,7 @@ function createRelayServer(httpServer) {
     maxPayload: CONFIG.MAX_MESSAGE_BYTES * 2,
   });
 
-  const clients = new Map(); // ws -> { userId, lastMessageTime, signalWindow: [], isAlive }
+  const clients = new Map(); // ws -> { userId, lastMessageTime, lastTypingTime, signalWindows, isAlive }
 
   /* WS 一次性票据：避免长期 token 出现在 URL、浏览器历史与 nginx 日志中 */
   const tickets = new Map(); // ticket -> { userId, expiresAt }
@@ -146,7 +146,7 @@ function createRelayServer(httpServer) {
     }
 
     const userId = user.id;
-    const client = { userId, lastMessageTime: 0, lastTypingTime: 0, signalWindow: [], isAlive: true };
+    const client = { userId, lastMessageTime: 0, lastTypingTime: 0, signalWindows: {}, isAlive: true };
     clients.set(ws, client);
     store.setOnline(userId, ws, /Mobi|Android|iPhone|iPad/i.test(req.headers["user-agent"] || "") ? "mobile" : "desktop");
     broadcastPresence(userId, true);
@@ -216,7 +216,7 @@ function createRelayServer(httpServer) {
        走 200ms 限流的普通消息通道会明显滞后。
        限流沿用信令的滑动窗口，防止脚本疯狂刷状态。 */
     if (envelope.type === "status") {
-      if (!allowSignal(client)) {
+      if (!allowSignal(client, "status")) {
         safeSend(ws, { type: "error", code: "RATE_LIMITED", message: "状态切换过于频繁" });
         return;
       }
@@ -258,7 +258,9 @@ function createRelayServer(httpServer) {
     /* WebRTC 与密钥交换信令：不参与 200ms 普通限流，改用宽松的滑动窗口防刷。
        这是修复「发完消息立即拨号 → 呼叫被静默丢弃」的关键。 */
     if (SIGNAL_TYPES.has(envelope.type)) {
-      if (!allowSignal(client)) {
+      /* 按类型分窗限流：call-* 不能被 receipt / key-exchange 挤掉，
+         否则表现就是「通话一直卡在正在连接」（见 allowSignal 的注释）。 */
+      if (!allowSignal(client, envelope.type)) {
         safeSend(ws, { type: "error", code: "RATE_LIMITED", message: "信令发送过于频繁" });
         return;
       }
@@ -394,12 +396,44 @@ function createRelayServer(httpServer) {
     }
   }
 
-  /** 信令滑动窗口限流：10 秒内最多 SIGNAL_BURST_LIMIT 条，正常通话远达不到 */
-  function allowSignal(client) {
+  /**
+   * 信令限流：**按用途分窗**，而不是所有信令挤一个窗口。
+   *
+   * 为什么必须分开：WebRTC 的 ICE 候选是「连上之前一直在发」的，
+   * 一旦窗口被别的信令吃满，call-offer / call-ice 会被直接拒掉 ——
+   * 表现就是「通话一直卡在正在连接」，而且重试也没用（下一轮照样被吃满）。
+   *
+   * 这个坑在文件分片上已经踩过一次（见 allowFileChunk 的注释：
+   * 「共用窗口会导致传大文件时把 ICE 候选挤掉」）。后来加的
+   * read / delivered 回执又把它带了回来：
+   * 对方离线期间积压的消息在重连时会一次性补投，接收方**每收一条就回一条
+   * delivered** —— 几十条回执在瞬间打满窗口，此时拨号必被拒。
+   */
+  const SIGNAL_CATEGORY = {
+    "call-offer": "call", "call-answer": "call", "call-ice": "call", "call-end": "call",
+    "key-exchange": "key",
+    recall: "misc",
+    read: "receipt", delivered: "receipt",
+  };
+  const SIGNAL_LIMITS = {
+    /* 通话：ICE 候选天然偏多，给足额度。这是**最不能被饿死**的一类。 */
+    call: [CONFIG.SIGNAL_BURST_LIMIT, CONFIG.SIGNAL_WINDOW_MS],
+    /* 密钥交换：正常几轮就结束，给一个小额度防刷即可 */
+    key: [40, CONFIG.SIGNAL_WINDOW_MS],
+    /* 回执：量大但单个极廉价（只带 id），额度给宽，反正它只影响自己那一窗 */
+    receipt: [240, CONFIG.SIGNAL_WINDOW_MS],
+    misc: [40, CONFIG.SIGNAL_WINDOW_MS],
+  };
+
+  function allowSignal(client, type) {
+    const category = SIGNAL_CATEGORY[type] || "misc";
+    const [limit, windowMs] = SIGNAL_LIMITS[category] || SIGNAL_LIMITS.misc;
     const now = Date.now();
-    client.signalWindow = client.signalWindow.filter((t) => now - t < CONFIG.SIGNAL_WINDOW_MS);
-    if (client.signalWindow.length >= CONFIG.SIGNAL_BURST_LIMIT) return false;
-    client.signalWindow.push(now);
+    if (!client.signalWindows) client.signalWindows = {};
+    const win = (client.signalWindows[category] || []).filter((t) => now - t < windowMs);
+    client.signalWindows[category] = win;
+    if (win.length >= limit) return false;
+    win.push(now);
     return true;
   }
 
