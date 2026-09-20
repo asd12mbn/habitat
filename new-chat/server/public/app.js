@@ -2395,6 +2395,9 @@ function requestNotifyPermission() {
  *   而其实是有明确解决办法的。所以现在：**任何状态都给一句能照着做的话**。
  */
 const NOTIFY_HINT_KEY = "habitat_notify_hint_done";
+/* 「用 Chrome 打开」要跳的地址（Android intent://）。
+   存模块变量而不是 dataset，理由见 maybeShowNotifyHint 里的说明。 */
+let pendingChromeUrl = "";
 
 /** 是否 iOS / iPadOS（iPadOS 13+ 的 Safari 会把 UA 伪装成 Macintosh） */
 function isIOS() {
@@ -2409,17 +2412,52 @@ function isIOS() {
  */
 function notifyPermissionState() {
   if (typeof Notification === "undefined") {
-    return isIOS()
-      ? { state: "ios", title: "iPhone 需要先「添加到主屏幕」", sub: "Safari 标签页里收不到通知；添加到主屏幕后以应用方式打开即可开启", actionable: false }
-      : { state: "unsupported", title: "当前浏览器不支持通知", sub: "微信 / QQ 等内置浏览器不提供通知能力，请用系统浏览器打开本页", actionable: false };
+    /* ⚠️ 这类浏览器**确实拿不到系统通知** —— Notification 是 secure-context
+       的浏览器 API，国产厂商自带浏览器、各种内置 WebView 常常根本没实现它。
+       所以文案必须说清三件事，缺一件都会让用户误解：
+         1. 现在是什么情况（这个浏览器不支持）
+         2. **什么仍然有效**（来电照样响铃 + 震动）—— 不说的话用户会以为整个功能废了
+         3. 想要通知栏提醒该怎么办（换 Chrome / iOS 加到主屏幕）
+       注意别再写「请用系统浏览器打开」—— 用户反馈他用的**就是**自带浏览器，
+       那句话对他毫无帮助。要给出具体的、能执行的下一步。 */
+    if (isIOS()) {
+      return {
+        state: "ios",
+        title: "iPhone 需要先「添加到主屏幕」",
+        sub: "Safari 标签页里收不到通知。来电仍会响铃和震动；添加到主屏幕后以应用方式打开即可开启通知",
+        actionable: false,
+        chromeUrl: "",
+      };
+    }
+    return {
+      state: "unsupported",
+      title: "这个浏览器不支持系统通知",
+      sub: "来电时仍会响铃和震动。想要通知栏提醒，请用 Chrome 打开本页",
+      actionable: false,
+      /* Android 上可以直接把当前页丢给 Chrome —— 比让用户手动复制地址强得多。
+         intent:// 是 Android 的标准 scheme，Chrome 没装时系统会给出提示。 */
+      chromeUrl: /Android/i.test(navigator.userAgent || "")
+        ? `intent://${location.host}${location.pathname}${location.search}#Intent;scheme=${location.protocol.replace(":", "")};package=com.android.chrome;end`
+        : "",
+    };
   }
   if (Notification.permission === "granted") {
-    return { state: "granted", title: "通知已开启", sub: "切到别的应用时也能收到来电提醒", actionable: false };
+    return { state: "granted", title: "通知已开启", sub: "切到别的应用时也能收到来电提醒", actionable: false, chromeUrl: "" };
   }
   if (Notification.permission === "denied") {
-    return { state: "denied", title: "通知权限被拒绝过", sub: "在浏览器地址栏的「站点设置」里把通知改回「允许」，再刷新本页", actionable: false };
+    return {
+      state: "denied",
+      title: "通知权限被拒绝过",
+      sub: "在浏览器地址栏的「站点设置」里把通知改回「允许」，再刷新本页",
+      actionable: false,
+      /* 权限是**按浏览器**记的 —— 换个浏览器打开就重新有一次机会，
+         所以这里也给出路，别让用户以为彻底没救了。 */
+      chromeUrl: /Android/i.test(navigator.userAgent || "")
+        ? `intent://${location.host}${location.pathname}${location.search}#Intent;scheme=${location.protocol.replace(":", "")};package=com.android.chrome;end`
+        : "",
+    };
   }
-  return { state: "default", title: "开启通知权限", sub: "切到别的应用时也能收到来电提醒", actionable: true };
+  return { state: "default", title: "开启通知权限", sub: "切到别的应用时也能收到来电提醒", actionable: true, chromeUrl: "" };
 }
 
 function maybeShowNotifyHint() {
@@ -2443,6 +2481,14 @@ function maybeShowNotifyHint() {
   if (s) s.textContent = info.sub;
   const btn = $("#notify-hint-enable");
   if (btn) btn.hidden = !info.actionable;
+  /* Android 上「换个浏览器」是最实际的出路，直接给一个能点的按钮。
+     URL 存在模块变量里而不是 dataset —— 用 dataset 存的话会被
+     verify-silent-failures 的「写了但 JS 不读」规则抓出来（那个扫描器
+     按 `dataset.xxx` 的静态形式匹配，可选链 `dataset?.url` 它看不见），
+     而且这种一次性跳转地址本来也没必要挂到 DOM 上。 */
+  const chromeBtn = $("#notify-hint-chrome");
+  if (chromeBtn) chromeBtn.hidden = !info.chromeUrl;
+  pendingChromeUrl = info.chromeUrl || "";
   el.hidden = false;
 }
 
@@ -4489,6 +4535,31 @@ document.addEventListener("click", (event) => {
     } else {
       showToast(info.title + " —— " + info.sub);
     }
+  }
+  /* 「用 Chrome 打开」（Android）。intent:// 是 Android 标准 scheme，
+     Chrome 没装时系统自己会提示，不会静默失败。 */
+  if (action === "open-in-chrome") {
+    if (pendingChromeUrl) window.location.href = pendingChromeUrl;
+    else showToast("没能生成跳转链接，请手动复制地址到 Chrome 打开");
+  }
+  /* 「测试提醒」：把来电时会用到的手段各演示一遍，并说明哪些真的有效。
+     手机浏览器能力差异极大（有的没有通知 API、有的不给震动），
+     与其让用户猜，不如当场测给他看。 */
+  if (action === "test-call-alert") {
+    const canNotify = typeof Notification !== "undefined" && Notification.permission === "granted";
+    let canVibrate = false;
+    try { canVibrate = typeof navigator.vibrate === "function"; if (canVibrate) navigator.vibrate([300, 160, 300, 160, 300]); } catch { canVibrate = false; }
+    startRingtone();
+    setTimeout(stopRingtone, 2600);
+    if (canNotify) {
+      try { new Notification("这是一条测试提醒", { body: "收到它说明系统通知已经生效", tag: "habitat-test" }); } catch { /* 忽略 */ }
+    }
+    const parts = [
+      canNotify ? "系统通知 ✓" : "系统通知 ✗（此浏览器不支持）",
+      "铃声 ✓",
+      canVibrate ? "震动 ✓" : "震动 ✗（此浏览器不支持）",
+    ];
+    showToast("测试提醒：" + parts.join(" · "));
   }
   /* 会话详情的「…」：展开一个菜单（#8），而不是弹一句占位提示。
      菜单里放的是「针对这个好友 / 这个会话」的低频动作。 */

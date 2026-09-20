@@ -163,6 +163,7 @@
               <span id="notify-hint-sub">切到别的应用时也能收到提醒</span>
             </div>
             <button class="primary-button" id="notify-hint-enable" data-action="enable-notify">开启</button>
+            <button class="text-button" id="notify-hint-chrome" data-action="open-in-chrome" hidden>用 Chrome 打开</button>
             <button class="text-button" data-action="dismiss-notify">以后再说</button>
           </div>
 
@@ -531,6 +532,14 @@
               <button class="ops-row" data-action="notify-permission">
                 <span class="ops-icon"><span class="icon icon-bell"></span></span>
                 <div><strong id="notify-perm-title">开启通知权限</strong><span id="notify-perm-sub">切到别的应用时也能收到来电提醒</span></div>
+                <span class="icon icon-chevron-right"></span>
+              </button>
+              <!-- 「测试提醒」：把来电时会用到的三种提醒各演示一遍，
+                   并明确告诉用户**哪些在这台设备上是有效的**。
+                   手机浏览器的能力差异极大，与其让用户猜，不如直接测给他看。 -->
+              <button class="ops-row" data-action="test-call-alert">
+                <span class="ops-icon"><span class="icon icon-mic"></span></span>
+                <div><strong>测试提醒</strong><span>看看这台设备上哪些提醒方式有效</span></div>
                 <span class="icon icon-chevron-right"></span>
               </button>
             </div>
