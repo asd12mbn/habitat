@@ -78,8 +78,25 @@ const CORS_ORIGIN = (unquote(process.env.CORS_ORIGIN) || "")
   .map((s) => unquote(s))
   .filter(Boolean);
 
-/* ICE 服务器：支持 STUN/TURN，多个用逗号分隔；TURN 需 TURN_USERNAME/TURN_CREDENTIAL */
-const ICE_SERVERS = (unquote(process.env.ICE_SERVERS) || "stun:stun.l.google.com:19302")
+/* ICE 服务器：支持 STUN/TURN，多个用逗号分隔；TURN 需 TURN_USERNAME/TURN_CREDENTIAL
+ *
+ * ⚠️ 这里给的是**多台**默认 STUN，别退回只写一台 ——
+ * 浏览器对多台 STUN 是**并行**发起 Binding 请求、谁先回用谁，
+ * 所以多配几台不会互相拖慢，反而两件事同时变好：
+ *   · 延迟：取最快的那台（实测 2026-09-21，国内各 5 次取中位）
+ *       stun:dkj0314.online:3478         43ms（自家服务器，顺带确认它活着）
+ *       stun:stun.miwifi.com:3478        39ms
+ *       stun:stun.chat.bilibili.com:3478 45ms
+ *       stun:stun.l.google.com:19302    104ms、最差 213ms ← 原来只配了这台
+ *   · 可用性：某台被网络屏蔽时（国内访问 Google 服务时好时坏），
+ *     ICE 收集会走满一整套重传超时才放弃 —— 用户看到的是「点了接听
+ *     干等好几秒才连上」。多台并存时其余几台照常应答，这个等待就没了。
+ *
+ * 自家那台排第一：它同时是 TURN（coturn 在 3478 上应答 STUN Binding），
+ * 所以这一次探测同时也验证了「中转服务是活的」。 */
+const DEFAULT_ICE_SERVERS =
+  "stun:dkj0314.online:3478,stun:stun.miwifi.com:3478,stun:stun.chat.bilibili.com:3478,stun:stun.l.google.com:19302";
+const ICE_SERVERS = (unquote(process.env.ICE_SERVERS) || DEFAULT_ICE_SERVERS)
   .split(",")
   .map((s) => unquote(s))
   .filter(Boolean);
@@ -102,8 +119,14 @@ function buildIceServers() {
     if (TURN_USERNAME && TURN_CREDENTIAL) {
       servers.push({ urls: turnUrls, username: TURN_USERNAME, credential: TURN_CREDENTIAL });
     } else if (!servers.length) {
-      /* 连 STUN 都没有时，至少给一个公共 STUN，避免完全裸奔 */
-      servers.push({ urls: ["stun:stun.l.google.com:19302"] });
+      /* 连 STUN 都没有时（.env 里只写了 turn: 又没给凭据），
+         至少给几台公共 STUN，避免完全裸奔 —— 与上面的默认清单一致。 */
+      servers.push({ urls: [
+        "stun:dkj0314.online:3478",
+        "stun:stun.miwifi.com:3478",
+        "stun:stun.chat.bilibili.com:3478",
+        "stun:stun.l.google.com:19302",
+      ] });
     }
   }
   return servers;

@@ -460,6 +460,37 @@ const DEFECTS = [
     `  persistConversations();\n  if (false) showToast(`,
     "收到文件时提示一声",
   ],
+
+  /* ── 来电预取媒体（2026-09-21 的接听提速改动） ──
+     这项优化的收益是「省几百毫秒到两秒」，但代价是**真的点亮了麦克风**。
+     所以反向自检要盯的不是「快不快」，而是**该放的时候有没有放** ——
+     漏一条路径就是「用户没接电话，麦克风却开着」，比慢严重得多。 */
+  [
+    "D57 预取：收到来电不预取（优化被做废，接听回到干等 2 秒）",
+    `      prefetchIncomingMedia({ audio: true, video: !!incomingOffer.payload.video });`,
+    `      /* DEFECT: 不预取 */`,
+    "来电响铃时就把媒体探好（等用户点接听才开始就白等了）",
+  ],
+  [
+    /* 拒接是最容易漏的一条：用户没接电话，却留着一路开着的麦克风。
+       目标串带上前一行的注释，保证唯一。 */
+    "D58 预取：拒接后不放掉设备（麦克风一直亮）",
+    `  stopRingtone();\n  /* 拒接 = 这通电话没打成，预取的设备必须当场放掉 */\n  dropPrefetchedStream();`,
+    `  stopRingtone();`,
+    "拒接后放掉预取的设备（否则麦克风一直亮着）",
+  ],
+  [
+    "D59 预取：接听时不复用、仍现取（等于没优化）",
+    `    localStream = await acquireLocalStream({ audio: true, video: !!payload.video });`,
+    `    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!payload.video });`,
+    "接听复用预取的流（不再开一次设备，这才是提速的来源）",
+  ],
+  [
+    "D60 预取：对方取消后不放掉设备（麦克风一直亮）",
+    `        stopRingtone();\n        /* 对方在我们接听前取消了 —— 同一类漏点，设备要放掉 */\n        dropPrefetchedStream();`,
+    `        stopRingtone();`,
+    "对方取消后放掉预取的设备",
+  ],
 ];
 
 let caught = 0;

@@ -289,6 +289,13 @@ const readSrc = (name) =>
     /* 接听 —— 被叫侧「候选搬移」那一步就在这个函数里，不真调它验不到。 */
     accept: () => acceptIncomingCall(),
     endCall: () => endCall(false),
+    /* 预取流的可观测面（来电提速那一条链路）。
+       「有没有泄漏」只能靠这两个探针判：
+         · prefetch 有值 = 有一路设备正被拿着（麦克风指示灯是亮的）
+         · 拒接/取消/超时之后它必须变回 null，否则就是「没接电话却一直开麦」。
+       直接读全局变量最可靠 —— 流的 stop 是幂等的，事后补调也看不出来。 */
+    prefetch: () => ({ stream: prefetchedStream, key: prefetchedFor, pending: !!prefetchPending }),
+    decline: () => declineIncomingCall(),
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
     friends: () => friends,
@@ -893,6 +900,77 @@ const readSrc = (name) =>
     check("接听时把响铃期间攒的候选搬到会话上（否则永远补不上）", candCarried,
       candCarried ? "" : `实际加进去 ${window.__iceAdded.length} 条：${JSON.stringify(window.__iceAdded)}`);
     window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 60));
+
+    /* ── 接听提速：来电时就预取媒体（2026-09-21 的 2-3 秒优化） ──
+       改动的价值全在「把 getUserMedia 的等待藏进响铃窗口」，
+       而它的风险全在**流泄漏**（没接电话却一直开着麦克风）。
+       两件事都必须有断言，否则改错了没人知道：
+         · 漏了预取 → 白改一场，速度没变；
+         · 漏了释放 → 用户看到麦克风灯亮着，比慢更严重。 */
+    console.log("\n21b. 来电预取（接听提速 + 不泄漏设备）");
+    /* 数一数真开了几次设备 —— 接听必须**复用**预取的，
+       再调一次 getUserMedia 就等于没提速（还要多占一份设备）。 */
+    const gmReal = window.navigator.mediaDevices.getUserMedia;
+    let gmCount = 0;
+    window.navigator.mediaDevices.getUserMedia = (c) => { gmCount += 1; return gmReal(c); };
+
+    gmCount = 0;
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const pf1 = window.__probe.prefetch();
+    check("来电响铃时就把媒体探好（等用户点接听才开始就白等了）", !!pf1.stream && gmCount === 1,
+      `stream=${!!pf1.stream} getUserMedia 调用 ${gmCount} 次`);
+
+    /* 接听：这里**不应该**再开一次设备 —— 直接复用上面那一路。 */
+    gmCount = 0;
+    await window.__probe.accept();
+    await new Promise((r) => setTimeout(r, 150));
+    const reused = gmCount === 0 && window.__probe.session();
+    check("接听复用预取的流（不再开一次设备，这才是提速的来源）", reused,
+      `接听时又开了 ${gmCount} 次 getUserMedia`);
+    check("接听后预取槽位已交出去（不再持有第二份设备）", !window.__probe.prefetch().stream,
+      `仍持有: ${!!window.__probe.prefetch().stream}`);
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 60));
+
+    /* 拒接：设备必须当场放掉。这条是这次改动最容易漏的路径 ——
+       拒接时压根没有 callSession，所有依赖 callSession 的回收都跑不到。 */
+    gmCount = 0;
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const beforeDecline = !!window.__probe.prefetch().stream;
+    window.__probe.decline();
+    await new Promise((r) => setTimeout(r, 60));
+    check("拒接后放掉预取的设备（否则麦克风一直亮着）", beforeDecline && !window.__probe.prefetch().stream,
+      `拒接前 ${beforeDecline}，拒接后 ${!!window.__probe.prefetch().stream}`);
+
+    /* 对方取消：同一类漏点，走的是另一条分支（onCallEnd 的 incomingOffer 那支）。 */
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const beforeCancel = !!window.__probe.prefetch().stream;
+    relay._emit("callEnd", { from: "srv-bob", payload: { reason: "cancelled" } });
+    await new Promise((r) => setTimeout(r, 60));
+    check("对方取消后放掉预取的设备", beforeCancel && !window.__probe.prefetch().stream,
+      `取消前 ${beforeCancel}，取消后 ${!!window.__probe.prefetch().stream}`);
+
+    /* 预取失败必须**静默** —— 浏览器普遍要求用户手势才能开麦，
+       自动预取被拒是家常便饭，绝不能因此弹一句「无法访问麦克风」
+       （用户还什么都没点，看到这句只会莫名其妙）。 */
+    const gmSaved = window.navigator.mediaDevices.getUserMedia;
+    window.navigator.mediaDevices.getUserMedia = async () => { throw new Error("NotAllowedError"); };
+    /* 「静默」的判据必须是**真的没弹提示**，不能只看预取槽位空着 ——
+       槽位空着既可能是「失败得干净」，也可能是「失败了但弹了句提示」。
+       这里把提示文字清成哨兵值，事后看它有没有被写脏。 */
+    setToast("PF-SENTINEL");
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const failedSoft = !window.__probe.prefetch().stream && toastText() === "PF-SENTINEL";
+    check("预取被拒时静默（不弹「无法访问麦克风」骚扰用户）", failedSoft,
+      `预取槽位=${!!window.__probe.prefetch().stream}，提示=${JSON.stringify(toastText())}`);
+    window.__probe.decline();
+    await new Promise((r) => setTimeout(r, 60));
+    window.navigator.mediaDevices.getUserMedia = gmSaved;
 
     /* 收文件这条线 verify-file-transfer.js 只静态断言了「relay 会把 file 派发出去」，
        从来没人真的 emit 过一次 —— 和 playMessageSound 是同一类缺口：

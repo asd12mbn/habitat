@@ -2986,8 +2986,21 @@ function flushDeliveredReceipts() {
 /* ── 音视频通话（WebRTC，信令经中继转发） ── */
 
 /* ICE 服务器由服务端下发（可在 .env 配置 STUN/TURN），
-   未下发时回退到公共 STUN。跨运营商/4G 通话需在服务端配置 TURN。 */
-const DEFAULT_ICE_SERVERS = { iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }] };
+   未下发时回退到公共 STUN。跨运营商/4G 通话需在服务端配置 TURN。
+
+   兜底也要给**多台**：多台是并行探测、谁先回用谁，不会互相拖慢；
+   而只写一台的风险是——那台恰好被网络屏蔽时，ICE 收集要走满超时才放弃，
+   用户感到的就是「点了接听干等好几秒」。清单与 src/config.js 保持一致。 */
+const DEFAULT_ICE_SERVERS = {
+  iceServers: [{
+    urls: [
+      "stun:dkj0314.online:3478",
+      "stun:stun.miwifi.com:3478",
+      "stun:stun.chat.bilibili.com:3478",
+      "stun:stun.l.google.com:19302",
+    ],
+  }],
+};
 function currentIceServers() {
   const fromServer = relay?.iceServers || window.__habitatIceServers;
   return Array.isArray(fromServer) && fromServer.length ? { iceServers: fromServer } : DEFAULT_ICE_SERVERS;
@@ -3199,9 +3212,118 @@ function resumeCallAfterForeground() {
  */
 let pendingLocalStream = null;
 
+/* ── 来电预取的媒体（2026-09-21：接通慢 2-3 秒的优化） ──
+ *
+ * 「点接听 → 听到声音」实测要 2-3 秒，其中**一半以上**花在
+ * getUserMedia 上（开麦克风/摄像头 300~2000ms：首次授权、设备冷启动、
+ * 蓝牙耳机唤醒更慢）。它原本在 acceptIncomingCall 的**最开头**，
+ * 也就是用户点完接听才开始等设备 —— 这段等待纯粹是白等的。
+ *
+ * 而从「来电响铃」到「用户点接听」通常有好几秒（人接电话的本能延迟），
+ * 足够把设备先探好。所以收到 callOffer 时就去预取，点接听时直接复用，
+ * 把这几百毫秒到两秒的时间**藏进响铃窗口里**。
+ *
+ * 代价与约束（都很要紧，漏一个就是「麦克风一直亮着」）：
+ *   · 预取会真的点亮系统麦克风指示灯 —— 这是隐私层面的真实代价。
+ *     只在「有来电正在响铃」期间持有，任何收场路径都必须释放。
+ *   · 用户可能拒接 / 主叫可能取消 / 可能超时 / 可能被新来电顶掉，
+ *     每条路径都要 stop 掉，不能只处理「接听成功」那条。
+ *   · 预取**失败不能吱声**（很多浏览器要求用户手势才能开麦，
+ *     自动预取很可能会被拒），接听时再真取一次并正常报错。
+ */
+let prefetchedStream = null;
+/** 预取只对「这一通来电」+「这个通话类型」有效，来电变了就必须作废 */
+let prefetchedFor = null;
+/** 预取进行中的 promise；晚到的结果也要能收掉，否则流会泄漏 */
+let prefetchPending = null;
+
 /** 停掉一路媒体流（幂等，重复调用无害） */
 function stopStream(stream) {
   try { stream?.getTracks?.().forEach((track) => track.stop()); } catch { /* 忽略 */ }
+}
+
+/**
+ * 丢弃预取的流（幂等）。
+ *
+ * ⚠️ 必须在**每一条**「这通电话没打成」的路径上调用：拒接、对方取消、
+ * 响铃超时、被新来电顶掉、接听时又取了一次、通话结束。
+ * 漏掉任何一条的后果都是「用户没接电话，但麦克风指示灯一直亮着」——
+ * 用户看到这个会直接怀疑应用在偷听，比功能失效严重得多。
+ *
+ * 同时把进行中的预取也标记作废：那个 promise 可能还没 settle，
+ * 晚到的结果由它自己的 then 收掉（见 prefetchIncomingMedia）。
+ */
+function dropPrefetchedStream() {
+  const stream = prefetchedStream;
+  prefetchedStream = null;
+  prefetchedFor = null;
+  stopStream(stream);
+  if (prefetchPending) {
+    const p = prefetchPending;
+    prefetchPending = null;
+    /* 预取晚一点才完成也不能留流 —— 但**不能**在这里 stop 它，
+       因为那一刻我们还没拿到它。由 then 里判「是否已作废」再收，
+       否则会把「正在使用中」的流误杀。 */
+    p.catch(() => {});
+  }
+}
+
+/**
+ * 预取一路媒体流给这通来电用（失败静默）。
+ *
+ * 只在 constraints 真的变了（音频↔视频）时重取 —— 同类型的第二次来电直接复用，
+ * 不会因为「对方又打了一次」而多开一次设备。
+ */
+function prefetchIncomingMedia(constraints) {
+  const key = constraints.video ? "video" : "audio";
+  if (prefetchedFor === key && prefetchedStream) return;      // 已经有合适的了
+  if (prefetchPending && prefetchedFor === key) return;       // 正在取同一路，别重复开设备
+  dropPrefetchedStream();
+  prefetchedFor = key;
+  const started = (async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      /* ⚠️ 取回来的时候可能已经晚了：用户拒绝了、对方取消了、
+         或者响铃超时收场了 —— 那时 prefetchedFor 已被清空。
+         这一路流必须当场收掉，否则就是**泄漏一个开着的麦克风**。 */
+      if (prefetchedFor !== key) { stopStream(stream); return null; }
+      prefetchedStream = stream;
+      return stream;
+    } catch {
+      /* 预取失败是**预期内**的（浏览器普遍要求用户手势后才能开麦），
+         绝不能在这里弹提示 —— 用户还什么都没点，弹一句「无法访问麦克风」
+         只会莫名其妙。接听时还会真取一次，那次失败才报错。 */
+      return null;
+    }
+  })();
+  prefetchPending = started;
+  /* 收尾时清掉 pending 标记（无论成功失败），避免它一直挡着后续预取 */
+  started.finally(() => { if (prefetchPending === started) prefetchPending = null; });
+}
+
+/**
+ * 取媒体流：优先用预取的，没有就现取。
+ *
+ * 返回值与 navigator.mediaDevices.getUserMedia 一致（失败时 throw），
+ * 调用方原有的 try/catch 报错逻辑不用改。
+ */
+async function acquireLocalStream(constraints) {
+  const key = constraints.video ? "video" : "audio";
+  /* 先等预取的结果 —— 它可能正在半路（用户点「接听」很快）。
+     等它比另开一次设备划算：另开会重复占用摄像头/麦克风。 */
+  if (prefetchPending && prefetchedFor === key) {
+    try { await prefetchPending; } catch { /* 失败就走下面的现取 */ }
+  }
+  if (prefetchedFor === key && prefetchedStream) {
+    const stream = prefetchedStream;
+    prefetchedStream = null;
+    prefetchedFor = null;
+    return stream;
+  }
+  /* 没有可用的预取流（预取被拒 / 类型不符 / 已被收掉）—— 按老实现现取。
+     这条路径的报错由原有逻辑处理，提示文案保持原样。 */
+  dropPrefetchedStream();
+  return navigator.mediaDevices.getUserMedia(constraints);
 }
 
 /**
@@ -3286,6 +3408,9 @@ function teardownCall() {
      漏掉的话会出现「通话结束了，摄像头灯还亮着」。 */
   stopStream(pendingLocalStream);
   pendingLocalStream = null;
+  /* 预取的那一份同样要收 —— 它比 pendingLocalStream 更早拿到，
+     更容易被忘掉（拿到时还没通话、结束时早就不记得它了）。 */
+  dropPrefetchedStream();
   stopStream(callSession?.localStream);
   /* 被叫侧的兜底计时器也要清 —— 不清的话它到点还会再弹一句提示 */
   clearTimeout(incomingOffer?.timer);
@@ -3590,8 +3715,12 @@ async function acceptIncomingCall() {
   const friend = friends.find((f) => f.serverId === from);
   let localStream;
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!payload.video });
+    /* 优先用响铃期间预取好的流 —— 那几百毫秒到两秒的等待
+       已经被藏进「来电响铃 → 用户点接听」这段时间里了。
+       没预取到（浏览器要求手势 / 预取被拒 / 刚好还没完成）就现取。 */
+    localStream = await acquireLocalStream({ audio: true, video: !!payload.video });
   } catch (error) {
+    dropPrefetchedStream();
     relay.sendSignal("call-end", from, { reason: "unavailable" });
     incomingOffer = null;
     $("#incoming-backdrop").hidden = true;
@@ -3656,6 +3785,8 @@ async function acceptIncomingCall() {
 }
 function declineIncomingCall() {
   stopRingtone();
+  /* 拒接 = 这通电话没打成，预取的设备必须当场放掉 */
+  dropPrefetchedStream();
   if (callSession) callSession.outcome = "declined";
   /* 被叫拒接时**还没有** callSession —— 构造伪会话记一条「已拒绝」（#3） */
   if (incomingOffer) recordCallOutcome({ serverId: incomingOffer.from, video: !!incomingOffer.payload?.video, role: "callee", outcome: "declined" });
@@ -5517,6 +5648,18 @@ document.addEventListener("visibilitychange", () => {
 /* 网络恢复（比如地铁出隧道、Wi-Fi 切回 4G）时立刻重连，
    不用等心跳超时（最长 60 秒）或下一轮退避。 */
 window.addEventListener("online", () => relay?.resume());
+
+/* 页面真的要走了（关闭 / 刷新 / 跳到别处）时把预取的设备放掉。
+   浏览器正常会随页面销毁一起释放，但**这不保证**：
+   某些实现里 getUserMedia 拿到的设备会被页面持有到 GC，表现为
+   「页面关了，摄像头指示灯还亮一会儿」—— 用户看到这个会以为被偷录。
+   显式 stop 掉是最便宜的保险（pagehide 比 beforeunload 可靠：
+   手机端切到后台、页面进 bfcache 时 beforeunload 不触发）。 */
+window.addEventListener("pagehide", () => {
+  stopStream(pendingLocalStream);
+  pendingLocalStream = null;
+  dropPrefetchedStream();
+});
 /* 桌面端切回窗口同理。visibilitychange 已经覆盖了标签页切换，
    focus 补上「同一标签页内从别的窗口切回来」这种情况。 */
 window.addEventListener("focus", () => relay?.resume());
@@ -5991,11 +6134,21 @@ async function connectRelay() {
       /* 好友列表已就绪就同步走（零开销），没就绪（连接早于列表到达）才等 */
       if (!friends.length) await friendsReady;
       if (callSession) {
+        /* 正在通话中，这通来电直接忙线拒掉 —— 顺手把可能残留的预取流收掉 */
+        dropPrefetchedStream();
         relay.sendSignal("call-end", envelope.from, { reason: "busy" });
         return;
       }
+      /* 新的来电会顶掉上一个还没接的 —— 上一通的预取流必须在这里作废，
+         否则两路流叠着，前一路永远没人收（麦克风一直亮）。 */
+      dropPrefetchedStream();
       const friend = friends.find((f) => f.serverId === envelope.from);
       incomingOffer = { from: envelope.from, payload: envelope.payload || {} };
+      /* ⚠️ 提速的关键一步：**现在**就把麦克风/摄像头探好。
+         从响铃到用户点接听通常好几秒，够设备醒过来；
+         等用户点了再接设备，那 300~2000ms 就是纯白等的。
+         失败静默（浏览器多半要求用户手势），接听时会再真取一次。 */
+      prefetchIncomingMedia({ audio: true, video: !!incomingOffer.payload.video });
       /* 兜底超时：主叫那边断网、关掉页面时发不出 call-end，
          来电界面会一直挂着响个不停。到点自己收场，和主叫的 60 秒对齐。 */
       clearTimeout(incomingOffer.timer);
@@ -6007,6 +6160,9 @@ async function connectRelay() {
           incomingOffer = null;
           $("#incoming-backdrop").hidden = true;
           stopRingtone();
+          /* 没人接就一定要把预取的设备放掉 —— 这是最容易漏的一条路径，
+             漏了就是「响了 60 秒没人接，麦克风却一直开着」。 */
+          dropPrefetchedStream();
           showToast("暂时无人接听");
         }
       }, CALL_INCOMING_TIMEOUT_MS);
@@ -6061,6 +6217,8 @@ async function connectRelay() {
         incomingOffer = null;
         $("#incoming-backdrop").hidden = true;
         stopRingtone();
+        /* 对方在我们接听前取消了 —— 同一类漏点，设备要放掉 */
+        dropPrefetchedStream();
         showToast("对方已取消通话");
         return;
       }
