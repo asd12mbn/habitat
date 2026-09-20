@@ -130,3 +130,12 @@ async function sendToUser(userId, payload) {
 }
 
 module.exports = { isAvailable, getPublicKey, saveSubscription, removeSubscription, sendToUser };
+
+/* 启动时明确说一句「就绪」。
+   ⚠️ 只在不缺依赖时打印 —— 缺依赖时上面已经有警告了。
+   为什么要有这句：Web Push 的失败方式全是静默的（库没装 → 降级；
+   密钥换了 → 推送服务拒收），部署完能一眼从日志确认「这项功能是开着的」，
+   比事后从「为什么收不到通知」倒查省太多事。 */
+if (webpush) {
+  console.log("[push] Web Push 已就绪（VAPID 密钥在首次需要时自动生成并持久化）");
+}
