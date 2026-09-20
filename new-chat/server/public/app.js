@@ -3330,7 +3330,7 @@ function refreshIceDiag(pc, iceStats) {
   if (!pc) return;
   const state = pc.iceConnectionState || pc.connectionState || "new";
   const types = Object.entries(iceStats).filter(([, n]) => n).map(([t, n]) => `${t}${n}`).join(" ");
-  const turnCount = (currentIceServers() || []).filter((s) =>
+  const turnCount = (currentIceServers().iceServers || []).filter((s) =>
     [].concat(s.urls || []).some((u) => /^turns?:/.test(String(u)))
   ).length;
   pc.__diag = { state, types: types || "无", turnCount };
