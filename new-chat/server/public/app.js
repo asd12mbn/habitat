@@ -1486,6 +1486,18 @@ function renderMessages() {
        ⚠️ needle 要传真实的搜索词：写死空串的话，输入框每次重绘都会被清空，
        表现是「能看见框、但一个字也打不进去」。 */
     if (searchMode === "messages") updateSearchToolbar(searchQuery.trim().toLowerCase(), 0, 0, "");
+    /* 聊天顶部只在有会话时出现 —— 没选好友时整条隐藏，让欢迎屏占满空间。
+       注意别忘了「没人接听时也要显示」，所以这里用 activeFriend 判空。 */
+    const header = $("#message-header");
+    const headerName = $("#message-header-name");
+    if (header) {
+      if (activeFriend) {
+        header.hidden = false;
+        if (headerName) headerName.textContent = activeFriend.name;
+      } else {
+        header.hidden = true;
+      }
+    }
     const activeFriend = friends.find((item) => item.id === activeId);
     const chibiIndex = getChibiIndex();
     list.innerHTML = !activeFriend ? welcomeMarkup() : `
@@ -4616,6 +4628,13 @@ document.addEventListener("click", (event) => {
       doLogout();
     }
     return;
+  }
+  if (action === "message-search") {
+    /* 聊天头部的搜索图标 —— 一键进消息内搜索。 */
+    setMessageSearch(true);
+    /* 自动把焦点送到搜索框 —— 不送的话用户还得再点一下。 */
+    const input = $("#msg-search-input");
+    if (input) input.focus();
   }
   /* 会话详情的「…」菜单（#8）：修改好友备注 / 搜索聊天记录。
      ⚠️ 选择器**必须限定在 #contact-menu 里** —— 好友列表的右键菜单

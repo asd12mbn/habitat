@@ -451,6 +451,11 @@ html.dark { --chat-bg-scrim: rgba(26, 31, 28, .84); }
 .date-divider::before, .date-divider::after { background: var(--line); content: ""; height: 1px; max-width: 100px; width: 13%; }
 .message-list { display: flex; flex-direction: column; gap: 17px; }
 
+/* 聊天头部（极简：好友名 + 搜索图标）。
+   没有会话时整条隐藏，所以样式上不用预留占位。 */
+.message-header { align-items: center; display: flex; justify-content: space-between; padding: 8px 14px; }
+.message-header-name { color: var(--ink); font-size: 14px; font-weight: 600; }
+
 /* ── 主界面欢迎屏（桌面端「还没选好友」时看到的那一屏）──────────
    这是用户每次打开都会先看到的地方，所以它要同时做三件事：
    亮明品牌、说清这个应用好在哪、给出明确的下一步。

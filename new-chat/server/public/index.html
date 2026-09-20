@@ -253,6 +253,16 @@
         </div>
 
         <section class="message-stage" id="message-stage" aria-live="polite">
+          <!-- 聊天的极简顶部：只放好友名 + 搜索图标。
+               没有好友时整条隐藏（让欢迎屏占满空间）。
+               ⚠️ 搜索聊天记录之前只在「…」菜单里，三层点击几乎找不到 ——
+               这里加一颗，无论在哪一层都能一键进去。 -->
+          <div class="message-header" id="message-header" hidden>
+            <span class="message-header-name" id="message-header-name"></span>
+            <button class="icon-button small" data-action="message-search" title="搜索聊天记录" aria-label="搜索聊天记录">
+              <span class="icon icon-search"></span>
+            </button>
+          </div>
           <div class="search-toolbar" id="search-toolbar" hidden></div>
           <!-- 日期分层不再写死在这里 —— 以前这里固定写着「写死的日期」，
                永远不变、而且手机端看不到。现在由 renderMessages 按每条消息的
