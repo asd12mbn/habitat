@@ -96,13 +96,29 @@ class RelayClient {
       /* 「已断线、正在自动重试」。没有它，界面只能把断线显示成红色「离线」，
          用户会以为彻底断了而反复刷新 —— 而刷新恰好会打断指数退避。 */
       reconnecting: [],
+      /* 端到端送达确认（对端解出消息后回执）与服务端推来的好友关系变更。
+         ⚠️ 这两个名字必须出现在这里：on() 对未登记的事件名是**静默丢弃**的，
+         漏登记的表现就是「回调注册了、永远不触发、也没有任何报错」。 */
+      delivered: [], friendUpdate: [],
     };
   }
 
   /* ---- 事件订阅 ---- */
 
   on(event, fn) {
-    if (this._handlers[event]) this._handlers[event].push(fn);
+    /* ⚠️ 未登记的事件名**当场报错**，而不是静默丢弃。
+       这个坑真踩过：加了 delivered / friendUpdate 两个事件，
+       两处都忘了在 _handlers 里登记，于是两个功能一起静默失效 ——
+       没有报错、没有异常，只是「什么都不发生」，极难定位。
+       宁可吵一声，也不要让人对着一个永远不触发的回调发呆。 */
+    if (!this._handlers[event]) {
+      console.error(
+        `[relay] on("${event}") 无效：这个事件名没有登记在 _handlers 里，回调永远不会触发。` +
+        `请先在构造函数中加上 ${event}: []`
+      );
+      return this;
+    }
+    this._handlers[event].push(fn);
     return this;
   }
 
