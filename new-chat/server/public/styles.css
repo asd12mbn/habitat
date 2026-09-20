@@ -168,6 +168,50 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
 .preview-note { align-items: center; color: var(--muted); display: inline-flex; font-size: 10px; gap: 4px; }
 .preview-foot .primary-button { width: auto; }
 
+/* ── 图片预览：单独一套 lightbox 形态，不复用「文件预览弹窗」 ──
+   原因：文件预览的约束是 max-width:760px + 图片 max-height:56vh，
+   结果 1200×900 的图在桌面上只显示 597×448 —— **比原图还小**，
+   点开「预览」反而更看不清。图片需要的是「尽可能大」而不是「省地方」。
+
+   实测（改动前）：手机 390 宽下显示 314px（占屏 81%）；
+                  桌面 1280 宽下显示 597px（占屏 47%）。 */
+.modal-backdrop.is-image { background: rgba(10, 14, 12, .92); padding: 12px; }
+.modal-backdrop.is-image .preview-modal {
+  background: transparent; box-shadow: none;
+  max-height: calc(100dvh - 24px); max-width: min(1600px, calc(100vw - 24px));
+}
+/* 头尾在深色底上改成半透明白，避免一块白条压在图片上 */
+.modal-backdrop.is-image .preview-head,
+.modal-backdrop.is-image .preview-foot {
+  background: rgba(255, 255, 255, .07); border-color: rgba(255, 255, 255, .12);
+  border-radius: 10px; color: #fff; flex: 0 0 auto;
+}
+.modal-backdrop.is-image .preview-head strong { color: #fff; }
+.modal-backdrop.is-image .preview-head .icon-button { color: rgba(255, 255, 255, .78); }
+.modal-backdrop.is-image .preview-head .icon-button:hover { background: rgba(255, 255, 255, .16); color: #fff; }
+.modal-backdrop.is-image .preview-foot .primary-button { background: rgba(255, 255, 255, .16); }
+.modal-backdrop.is-image .preview-foot .primary-button:hover { background: rgba(255, 255, 255, .26); }
+.modal-backdrop.is-image .preview-body {
+  background: transparent; min-height: 0; overflow: auto; padding: 10px;
+}
+/* 适应屏幕 —— 图片填满可用空间（头尾各约 56px + 间距） */
+.modal-backdrop.is-image .preview-media {
+  border-radius: 8px; cursor: zoom-in;
+  max-height: calc(100dvh - 170px); max-width: 100%; object-fit: contain;
+}
+/* 再点一下看 1:1 原始尺寸，超出部分靠 .preview-body 滚动 —— 这才是真正的「放大」 */
+.modal-backdrop.is-image .preview-media.is-zoomed {
+  cursor: zoom-out; max-height: none; max-width: none;
+}
+/* 手机端：边距再收一点，把纵向空间全留给图片 */
+@media (max-width: 720px) {
+  .modal-backdrop.is-image { padding: 8px; }
+  .modal-backdrop.is-image .preview-modal { max-height: calc(100dvh - 16px); max-width: calc(100vw - 16px); }
+  .modal-backdrop.is-image .preview-media { max-height: calc(100dvh - 150px); }
+  .modal-backdrop.is-image .preview-head,
+  .modal-backdrop.is-image .preview-foot { padding: 9px 12px; }
+}
+
 /* ── 音视频通话 ── */
 .call-overlay { align-items: center; background: #0c110f; display: flex; flex-direction: column; inset: 0; height: 100dvh; position: fixed; z-index: 60; }
 .call-overlay[hidden] { display: none; }

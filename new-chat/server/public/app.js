@@ -2939,6 +2939,9 @@ async function openPreview({ fileId, src, name, kind }) {
   const body = $("#preview-body");
   body.innerHTML = `<div class="preview-loading"><span class="loader"></span><span>正在本机解密…</span></div>`;
   $("#preview-download").hidden = !fileId;
+  /* 图片走 lightbox 形态（近全屏 + 深色底 + 可再点放大），
+     其它类型（文件 / 视频 / 音频）仍用原来的文件预览弹窗。 */
+  $("#preview-backdrop").classList.toggle("is-image", kind === "image");
   $("#preview-backdrop").hidden = false;
   let url = src || "";
   let created = false;
@@ -2968,8 +2971,17 @@ function closePreview() {
   if (previewState?.created && previewState.url) URL.revokeObjectURL(previewState.url);
   previewState = null;
   body.innerHTML = "";
+  $("#preview-backdrop").classList.remove("is-image");
   $("#preview-backdrop").hidden = true;
 }
+
+/* 图片预览里点一下图：在「适应屏幕」与「1:1 原始尺寸」之间切换。
+   放开的 max-width/max-height 交给 .preview-body 的 overflow 滚动，
+   这样手机上也能看清图里的细节 —— 只把图放大到适配屏幕是不够的。 */
+$("#preview-body")?.addEventListener("click", (e) => {
+  const img = e.target.closest("img.preview-media");
+  if (img) img.classList.toggle("is-zoomed");
+});
 
 /* ── 转发 ── */
 
