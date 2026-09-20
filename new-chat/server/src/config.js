@@ -140,11 +140,31 @@ if ((TURN_USERNAME || TURN_CREDENTIAL) && !TURN_URLS.length) {
 }
 if (turnProblems.length) {
   console.warn("\n[config] TURN 配置看起来不完整：\n" + turnProblems.map((p) => "         - " + p).join("\n") + "\n");
-} else if (!TURN_URLS.length && IS_PROD) {
+} else if (TURN_URLS.length && TURN_USERNAME && TURN_CREDENTIAL) {
+  /* 配置齐了 —— 也要明确说一句「跨网络可用」。
+     否则用户看到一堆 config 日志里没有 TURN 字样，会以为没生效。 */
+  const udpOnly = TURN_URLS.every((u) => /transport=udp/.test(u));
+  console.log(
+    "[config] ICE：STUN + TURN 已下发（" + TURN_URLS.join(", ") + "）\n" +
+    "         跨网络通话可用（前提是这些地址真的可达、凭据有效）"
+  );
+  if (udpOnly) {
+    /* ⚠️ 只配 UDP 是很常见的坑：4G / 企业网 / 部分公共 Wi-Fi 会封 UDP，
+       于是 TURN 连不上 —— 表现正是「局域网内通话正常，到外面就一直连不上」。
+       加一条 TCP 的 TURN_URLS 就能救回来，成本极低。 */
+    console.warn(
+      "[config] ⚠️ TURN 只配了 UDP。\n" +
+      "         4G / 企业网 / 部分公共 Wi-Fi 会封 UDP，那些网络下 TURN 会失效 ——\n" +
+      "         症状就是「局域网内通话正常，到外面一直连不上」。\n" +
+      "         建议补一条 TCP：TURN_URLS=turn:your-host:3478?transport=udp,turn:your-host:3478?transport=tcp"
+    );
+  }
+} else if (IS_PROD) {
   console.warn(
-    "\n[config] 未配置 TURN，只有 STUN。\n" +
-    "         两端若都在对称型 NAT 后面（常见于 4G / 企业网），通话会连通但无声音无画面。\n" +
-    "         生产环境建议补一台 TURN（自建 coturn 或云厂商服务），见 README 的「跨运营商通话」。\n"
+    "\n[config] ICE：只有 STUN，没有可用的 TURN。\n" +
+    "         ⚠️ 局域网内通话正常，但**跨网络（4G / 不同运营商 / 企业网）会一直连不上**。\n" +
+    "         这正是「局域网能打、外面打不通」的典型原因。\n" +
+    "         请配置 TURN（自建 coturn 或云厂商服务），见 README 的「跨运营商通话」。\n"
   );
 }
 

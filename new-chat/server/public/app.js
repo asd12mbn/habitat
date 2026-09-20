@@ -4781,11 +4781,19 @@ document.addEventListener("click", (event) => {
           }
         }
       }
+      /* 顺带报「跨网络通话能力」。
+         「局域网内能打、到外面一直连不上」是这个项目最容易踩的坑 ——
+         根因永远是 TURN 没生效，而界面上**完全看不出来**。
+         把结论直接摆在这里，就不用再从「为什么连不上」倒查。 */
+      const ice = relay?.iceServers || window.__habitatIceServers || [];
+      const hasTurn = ice.some((s) => [].concat(s.urls || []).some((u) => String(u).startsWith("turn")));
+
       const parts = [
         canNotify ? "系统通知 ✓" : "系统通知 ✗（此浏览器不支持）",
         "铃声 ✓",
         canVibrate ? "震动 ✓" : "震动 ✗（此浏览器不支持）",
         pushNote,
+        hasTurn ? "跨网络通话 ✓（有 TURN）" : "跨网络通话 ✗（只有 STUN，4G 下会打不通）",
       ];
       showToast("测试提醒：" + parts.join(" · "));
     })();
