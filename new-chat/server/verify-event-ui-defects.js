@@ -491,6 +491,34 @@ const DEFECTS = [
     `        stopRingtone();`,
     "对方取消后放掉预取的设备",
   ],
+  [
+    /* 授权时机：未授权就 getUserMedia，会在「还在响铃、用户还没决定接不接」
+       时弹权限框 —— 时机不对，还会被顺手拒绝、把正常接听一起堵死。
+       目标串含前缀（缩进 + 行首赋值）保证唯一。 */
+    "D61 预取：不看授权状态就开设备（响铃期间弹权限框）",
+    `    const perm = await queryMediaPermission(!!constraints.video);\n    if (perm !== "granted") return null;    // prompt / denied / unknown 都等用户点接听再取`,
+    `    /* DEFECT: 不看授权状态 */`,
+    "未授权时不预取（不在响铃期间弹权限框打扰用户）",
+  ],
+  [
+    /* 跳过预取之后**接听仍必须能取到流** —— 提速方案不能连可用性一起废掉。
+       ⚠️ 缺陷要打在**兜底那条路**上（`return getUserMedia`），不是复用分支：
+       只删复用分支时后面还有现取兜底，流照样拿得到，断言当然不红
+       （实测就是这么「没抓到」的 —— 是缺陷造得不够狠，不是断言无效）。 */
+    "D62 预取：跳过预取后连接听也取不到流（可用性被废）",
+    `  dropPrefetchedStream();\n  const stream = await navigator.mediaDevices.getUserMedia(constraints);\n  mediaGrantedOnce = true;\n  return stream;`,
+    `  dropPrefetchedStream();\n  return null;`,
+    "未授权时接听照常能取到流（只是退化成现取，不影响可用性）",
+  ],
+  [
+    /* Safari / Firefox / 微信内置浏览器（WKWebView）按 name 查媒体权限会抛错。
+       没有 mediaGrantedOnce 兜底的话，这些浏览器上预取永不启动 ——
+       **提速优化在 iOS/微信里等于白改**，而那两处恰恰最需要它。 */
+    "D63 预取：权限 API 抛错时不给兜底（iOS/微信上提速失效）",
+    `    return mediaGrantedOnce ? "granted" : "unknown";`,
+    `    return "unknown";`,
+    "权限 API 不可用但已授权过时仍预取（否则 iOS/微信上提速完全失效）",
+  ],
 ];
 
 let caught = 0;

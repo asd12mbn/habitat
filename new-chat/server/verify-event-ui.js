@@ -145,6 +145,7 @@ const readSrc = (name) =>
              实测第 10 节起 20 多条断言**一条都没跑**，回归网直接破了个大洞。 */
           value: {
             getUserMedia: async (constraints = {}) => {
+              (window.__gmCalls ||= []).push({ video: !!constraints.video });
               const tracks = [{ kind: "audio", stop() {}, enabled: true }];
               if (constraints.video) tracks.push({ kind: "video", stop() {}, enabled: true });
               return {
@@ -153,6 +154,28 @@ const readSrc = (name) =>
                 getVideoTracks: () => tracks.filter((t) => t.kind === "video"),
                 addTrack: (track) => tracks.push(track),
               };
+            },
+          },
+          configurable: true, writable: true,
+        });
+      }
+
+      /* ── Permissions API 桩件 ──
+         app 现在用 `navigator.permissions.query({name})` 判断「媒体是否已授权」，
+         **已授权才自动预取**（未授权就预取会在响铃期间弹权限框，时机不对）。
+         jsdom 没有这个 API，不补的话 app 会走到 catch 退化成 unknown →
+         预取永远不启动 → 新加的预取断言全部假红（看着像产品坏了，其实是桩件缺）。
+         默认给 granted（等于「用户之前允许过」），个别用例再临时改成 prompt。 */
+      window.__permState = "granted";
+      /* 模拟 Safari / Firefox / 微信内置浏览器：按 name 查媒体权限**直接抛错**。
+         这不是假想 —— WKWebView 内核就是这么做的，不兜底的话预取永不启动。 */
+      window.__permThrows = false;
+      if (!window.navigator.permissions) {
+        Object.defineProperty(window.navigator, "permissions", {
+          value: {
+            query: async (desc = {}) => {
+              if (window.__permThrows) throw new TypeError("permissions.query is not supported");
+              return { state: window.__permState, name: desc.name };
             },
           },
           configurable: true, writable: true,
@@ -295,6 +318,12 @@ const readSrc = (name) =>
          · 拒接/取消/超时之后它必须变回 null，否则就是「没接电话却一直开麦」。
        直接读全局变量最可靠 —— 流的 stop 是幂等的，事后补调也看不出来。 */
     prefetch: () => ({ stream: prefetchedStream, key: prefetchedFor, pending: !!prefetchPending }),
+    /* 预取的判据必须落在「真实调用」上 —— 开设备的次数与授权状态，
+       而不是内部变量。上面那行是给「有没有拿到流」用的。 */
+    gmCalls: () => (window.__gmCalls || []).slice(),
+    gmCount: () => (window.__gmCalls || []).length,
+    setPerm: (state) => { window.__permState = state; },
+    setPermThrows: (v) => { window.__permThrows = !!v; },
     decline: () => declineIncomingCall(),
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
@@ -971,6 +1000,52 @@ const readSrc = (name) =>
     window.__probe.decline();
     await new Promise((r) => setTimeout(r, 60));
     window.navigator.mediaDevices.getUserMedia = gmSaved;
+
+    /* ⚠️ 授权时机：**只在已授权时预取**。
+       未授权就 getUserMedia，会在「还在响铃、用户还没决定接不接」的时候
+       弹出「是否允许使用麦克风」—— 时机完全不对（用户会觉得被冒犯，
+       而且不少人会顺手点拒绝，反倒把正常接听也堵死）。
+       这条断言判的就是「有没有在不该问的时候去问设备」。 */
+    window.__probe.setPerm("prompt");
+    /* ⚠️ 计数是**全局累计**的（前面几节已经开过多次设备），
+       所以判据必须取「本段前后之差」，不能拿累计值直接比 —— 否则会
+       看着像产品多开了 8 次设备，实际是计数器压根没清零。 */
+    const gmBase = window.__probe.gmCount();
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 100));
+    const gmDelta = window.__probe.gmCount() - gmBase;
+    const noNag = gmDelta === 0 && !window.__probe.prefetch().stream;
+    check("未授权时不预取（不在响铃期间弹权限框打扰用户）", noNag,
+      `本段新增 getUserMedia 调用 ${gmDelta} 次，槽位=${!!window.__probe.prefetch().stream}`);
+
+    /* 但**接听时必须还能取到** —— 预取被跳过不能把正常接听也一起废掉。
+       这条路走的是「现取」，用户已经点过接听，此刻的授权请求时机是对的。 */
+    const gmBeforeAccept = window.__probe.gmCount();
+    await window.__probe.accept();
+    await new Promise((r) => setTimeout(r, 150));
+    const acceptStillWorks = !!window.__probe.session() && window.__probe.gmCount() > gmBeforeAccept;
+    check("未授权时接听照常能取到流（只是退化成现取，不影响可用性）", acceptStillWorks,
+      `会话=${!!window.__probe.session()}，接听时 getUserMedia 调用 ${window.__probe.gmCount() - gmBeforeAccept} 次`);
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 60));
+    window.__probe.setPerm("granted");
+
+    /* ⚠️ Safari / Firefox / 微信内置浏览器（WKWebView）：按 name 查媒体权限会**抛错**。
+       如果只按「permissions 说了 granted 才预取」来判断，这些浏览器上预取
+       永远不启动 —— **提速优化在 iOS/微信里等于白改**（而这两处恰恰最需要它）。
+       兜底依据：本会话里成功开过设备就说明授权已通过（不弹框，安全）。
+       上面那轮接听已经真开过设备了，所以这时候应该敢预取。 */
+    window.__probe.setPermThrows(true);
+    const gmBase2 = window.__probe.gmCount();
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 100));
+    const safariPrefetch = window.__probe.gmCount() - gmBase2 === 1
+      && !!window.__probe.prefetch().stream;
+    check("权限 API 不可用但已授权过时仍预取（否则 iOS/微信上提速完全失效）", safariPrefetch,
+      `新增调用 ${window.__probe.gmCount() - gmBase2} 次，槽位=${!!window.__probe.prefetch().stream}`);
+    window.__probe.decline();
+    await new Promise((r) => setTimeout(r, 60));
+    window.__probe.setPermThrows(false);
 
     /* 收文件这条线 verify-file-transfer.js 只静态断言了「relay 会把 file 派发出去」，
        从来没人真的 emit 过一次 —— 和 playMessageSound 是同一类缺口：

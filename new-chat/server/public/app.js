@@ -3274,6 +3274,37 @@ function dropPrefetchedStream() {
  * 只在 constraints 真的变了（音频↔视频）时重取 —— 同类型的第二次来电直接复用，
  * 不会因为「对方又打了一次」而多开一次设备。
  */
+/* 本会话里只要成功开过一次麦克风/摄像头，就说明这个站点的授权已通过。
+   用途见 queryMediaPermission 的 catch 分支 —— 它是 Safari/Firefox 的兜底依据。 */
+let mediaGrantedOnce = false;
+
+/* 询问浏览器「麦克风/摄像头的授权状态」。
+   返回 "granted" | "denied" | "prompt" | "unknown"（不支持时给 unknown）。 */
+async function queryMediaPermission(needVideo) {
+  try {
+    const names = needVideo ? ["camera", "microphone"] : ["microphone"];
+    const results = await Promise.all(
+      names.map((name) => navigator.permissions.query({ name }))
+    );
+    if (results.some((r) => r.state === "denied")) return "denied";
+    if (results.every((r) => r.state === "granted")) return "granted";
+    return "prompt";
+  } catch {
+    /* ⚠️ Safari / Firefox / 微信内置浏览器（WKWebView 内核）**不支持**按 name
+       查媒体权限，`permissions.query({name:"microphone"})` 会直接抛错。
+       不兜底的话这里返回 unknown → 预取永不启动 → **提速优化在这些浏览器上
+       完全不生效**（iOS 上等于白改）。
+       兜底依据：本会话里成功开过设备 = 授权必然已通过，预取不会弹任何框。
+       没开过就老实返回 unknown，交给用户点接听那一步再取。 */
+    return mediaGrantedOnce ? "granted" : "unknown";
+  }
+}
+
+/* 预取的授权等待上限：用户没理会授权弹框时不能让接听悬着。
+   超过这个时长就放弃复用，走「现取」那条路（现取会重新发起授权，
+   用户点完接听本来就在等，这次弹框时机反而是对的）。 */
+const PREFETCH_AWAIT_MS = 1200;
+
 function prefetchIncomingMedia(constraints) {
   const key = constraints.video ? "video" : "audio";
   if (prefetchedFor === key && prefetchedStream) return;      // 已经有合适的了
@@ -3281,6 +3312,15 @@ function prefetchIncomingMedia(constraints) {
   dropPrefetchedStream();
   prefetchedFor = key;
   const started = (async () => {
+    /* ⚠️ 授权时机：只在**已经授权过**时才自动预取。
+       未授权就 getUserMedia 会在「还在响铃、用户还没决定接不接」的时候
+       弹出「是否允许使用麦克风」—— 时机完全不对，用户会觉得被冒犯，
+       而且很多人会顺手点「拒绝」，反倒把后面的正常接听也堵死。
+       已授权时预取完全无打扰（不弹任何框），这才是净赚。 */
+    const perm = await queryMediaPermission(!!constraints.video);
+    if (perm !== "granted") return null;    // prompt / denied / unknown 都等用户点接听再取
+    /* 上面这个 await 期间可能已经收场了（拒接/取消/超时），复查一次 */
+    if (prefetchedFor !== key) return null;
     try {
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       /* ⚠️ 取回来的时候可能已经晚了：用户拒绝了、对方取消了、
@@ -3290,7 +3330,7 @@ function prefetchIncomingMedia(constraints) {
       prefetchedStream = stream;
       return stream;
     } catch {
-      /* 预取失败是**预期内**的（浏览器普遍要求用户手势后才能开麦），
+      /* 预取失败是**预期内**的（设备被别的应用占着、系统层又被收回了授权），
          绝不能在这里弹提示 —— 用户还什么都没点，弹一句「无法访问麦克风」
          只会莫名其妙。接听时还会真取一次，那次失败才报错。 */
       return null;
@@ -3310,20 +3350,29 @@ function prefetchIncomingMedia(constraints) {
 async function acquireLocalStream(constraints) {
   const key = constraints.video ? "video" : "audio";
   /* 先等预取的结果 —— 它可能正在半路（用户点「接听」很快）。
-     等它比另开一次设备划算：另开会重复占用摄像头/麦克风。 */
+     等它比另开一次设备划算：另开会重复占用摄像头/麦克风。
+     ⚠️ 但**必须限时**：预取万一卡住（设备被占用、系统弹了权限框没人理），
+     无限等会把接听永久悬在「正在接通…」。超时就走现取那条路 ——
+     现取会重新发起一次请求，用户已经点过接听，这次的等待是合理的。 */
   if (prefetchPending && prefetchedFor === key) {
-    try { await prefetchPending; } catch { /* 失败就走下面的现取 */ }
+    await Promise.race([
+      prefetchPending.catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, PREFETCH_AWAIT_MS)),
+    ]);
   }
   if (prefetchedFor === key && prefetchedStream) {
     const stream = prefetchedStream;
     prefetchedStream = null;
     prefetchedFor = null;
+    mediaGrantedOnce = true;      // 能拿到流就说明授权已通过（Safari/Firefox 的兜底依据）
     return stream;
   }
-  /* 没有可用的预取流（预取被拒 / 类型不符 / 已被收掉）—— 按老实现现取。
+  /* 没有可用的预取流（预取被拒 / 类型不符 / 已被收掉 / 等超时了）—— 按老实现现取。
      这条路径的报错由原有逻辑处理，提示文案保持原样。 */
   dropPrefetchedStream();
-  return navigator.mediaDevices.getUserMedia(constraints);
+  const stream = await navigator.mediaDevices.getUserMedia(constraints);
+  mediaGrantedOnce = true;
+  return stream;
 }
 
 /**
