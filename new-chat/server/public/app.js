@@ -10,7 +10,88 @@ const CHIBI_STYLES = [
   { name: "鹅黄", hair: "#4a4436", shirt: "#eedc9f", deep: "#dcc787", arm: "#ccb87d", accent: "#eedc9f" }
 ];
 
+/* ── 外观自定义（#4）：主页背景 / 聊天背景 / 自定义空状态形象 ──
+ *
+ * ★ 为什么存本机而不是上传服务器
+ *   背景是「我这台设备想看到的样子」，属于个人偏好；而且上传照片到服务器
+ *   与「服务器读不到你的东西」的定位直接冲突。换设备重新设一次即可。
+ *
+ * ★ 为什么必须压缩
+ *   localStorage 只有约 5MB。手机相册的照片动辄 3~8MB，直接存会**立刻撑爆配额**，
+ *   而配额爆了的表现是 setItem 抛异常或静默失败 —— 用户完全看不出原因。
+ *   统一压到最长边 1600、JPEG 0.82，一张照片通常落到 200~400KB。
+ */
+const APPEARANCE_KEYS = { home: "habitat_bg_home", chat: "habitat_bg_chat", chibi: "habitat_chibi_custom" };
+/* action → 存哪个 key。查表比「条件里写三遍 action 名 + 三元再写两遍」干净得多，
+   也避免被「同一个 action 出现两个处理分支」的自检规则误报。 */
+const APPEARANCE_UPLOADS = { "upload-bg-home": "home", "upload-bg-chat": "chat", "upload-chibi": "chibi" };
+
+function readAppearance(key) {
+  try { return localStorage.getItem(APPEARANCE_KEYS[key]) || ""; } catch { return ""; }
+}
+
+function writeAppearance(key, value) {
+  try {
+    if (value) localStorage.setItem(APPEARANCE_KEYS[key], value);
+    else localStorage.removeItem(APPEARANCE_KEYS[key]);
+    return true;
+  } catch (error) {
+    /* 配额爆了要明确说出来 —— 静默失败的话用户以为设置成功了 */
+    console.warn("[appearance] 保存失败", error);
+    showToast("图片太大，本机存不下 —— 换一张小一点的试试");
+    return false;
+  }
+}
+
+/** 选图 → 压缩 → data URI。返回 null 表示用户取消或读取失败。 */
+function pickImage({ maxSide = 1600, quality = 0.82, png = false } = {}) {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return resolve(null);
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round((img.width || 1) * scale));
+          const h = Math.max(1, Math.round((img.height || 1) * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+          /* 空状态形象要**透明背景**（PNG）；背景图用 JPEG 体积小得多 */
+          resolve(canvas.toDataURL(png ? "image/png" : "image/jpeg", quality));
+        } catch { resolve(null); }
+        finally { URL.revokeObjectURL(url); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    };
+    input.click();
+  });
+}
+
+/** 把外观设置应用到界面。启动时和每次修改后都要调。 */
+function applyAppearance() {
+  const home = readAppearance("home");
+  const chat = readAppearance("chat");
+  const root = document.documentElement.style;
+  root.setProperty("--home-bg-image", home ? `url("${home}")` : "none");
+  root.setProperty("--chat-bg-image", chat ? `url("${chat}")` : "none");
+  const btn = $("#clear-appearance-btn");
+  if (btn) btn.hidden = !(home || chat || readAppearance("chibi"));
+}
+
 function chibiSVG(styleIndex, pose) {
+  /* 用户上传了自定义形象就用它（#4）。
+     放在这里而不是各调用点：空状态有好几处（没好友 / 清空过 / 搜不到），
+     分散判断迟早会漏掉一处，变成「换了形象但某个页面还是旧卡通」。 */
+  const custom = readAppearance("chibi");
+  if (custom) return `<img class="chibi-custom" src="${custom}" alt="" />`;
   const s = CHIBI_STYLES[Math.max(0, Math.min(CHIBI_STYLES.length - 1, styleIndex))] || CHIBI_STYLES[0];
   const hair = `<path d="M65 76C63 40 84 30 105 30c21 0 42 10 40 46-5-14-13-20-20-22 2 5 1 9-1 12-5-11-16-15-25-14-10 1-18 7-22 16-3 3-9 6-12 8Z" fill="${s.hair}"/>
   <path d="M99 26c2-7 9-10 15-8-5 2-7 6-7 10" stroke="${s.hair}" stroke-width="3.2" fill="none" stroke-linecap="round"/>`;
@@ -4637,6 +4718,26 @@ document.addEventListener("click", (event) => {
   if (action === "open-profile") openProfileModal("profile");
   if (action === "close-profile") $("#profile-backdrop").hidden = true;
   if (action === "upload-avatar") $("#avatar-input").click();
+  /* 外观自定义（#4）：三个上传入口共用一个处理，只是存到不同的 key。
+     空状态形象单独处理 —— 它要透明背景（PNG），而且尺寸小得多。 */
+  if (APPEARANCE_UPLOADS[action]) {
+    const which = APPEARANCE_UPLOADS[action];
+    const label = which === "home" ? "主页背景" : (which === "chat" ? "聊天背景" : "空状态形象");
+    pickImage(which === "chibi" ? { maxSide: 512, png: true } : {}).then((data) => {
+      if (!data) return;
+      if (!writeAppearance(which, data)) return;
+      applyAppearance();
+      if (which === "chibi") { renderMessages(); syncChibiPickers(); }   // 空状态与设置里的预览都要重画
+      showToast(label + "已更新");
+    });
+  }
+  if (action === "clear-appearance") {
+    writeAppearance("home", ""); writeAppearance("chat", ""); writeAppearance("chibi", "");
+    applyAppearance();
+    renderMessages();
+    syncChibiPickers();
+    showToast("已恢复默认外观");
+  }
   if (action === "remove-avatar") {
     localStorage.removeItem("habitat_avatar");
     applyProfileToUI();
@@ -5088,6 +5189,8 @@ let currentUser = null;
 let _typingTimer = null;
 applySelfStatus(localStorage.getItem("habitat_self_status") || "online");
 applyTheme();
+/* 背景与自定义形象是纯本机设置，启动时直接应用（#4） */
+applyAppearance();
 applyProfileToUI();
 applyBannerVisibility();
 updatePrivacyTexts();

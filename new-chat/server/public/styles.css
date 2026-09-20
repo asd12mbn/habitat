@@ -397,6 +397,22 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .notify-hint .primary-button { font-size: 11px; padding: 5px 12px; width: auto; }
 .notify-hint .text-button { font-size: 11px; }
 
+/* ── 外观自定义（#4）：主页背景 / 聊天背景 / 自定义空状态形象 ──
+   背景图由 app.js 的 applyAppearance() 通过 CSS 变量下发。
+   ⚠️ 聊天背景必须叠一层半透明遮罩 —— 不叠的话照片会盖住消息文字，
+      可读性直接崩掉（而且深色主题下更糟）。遮罩色随主题走。 */
+.sidebar { background-image: var(--home-bg-image, none); background-position: center; background-size: cover; }
+.message-stage {
+  background-image:
+    linear-gradient(var(--chat-bg-scrim, rgba(251, 252, 251, .8)), var(--chat-bg-scrim, rgba(251, 252, 251, .8))),
+    var(--chat-bg-image, none);
+  background-position: center;
+  background-size: cover;
+}
+html.dark { --chat-bg-scrim: rgba(26, 31, 28, .84); }
+/* 自定义空状态形象：和内置卡通保持同样的显示尺寸 */
+.chibi-custom { height: 100%; object-fit: contain; width: 100%; }
+
 /* ── 通话记录（#3）──
    居中的一条窄卡片。刻意**不做成左右气泡**：通话没有「谁说给谁听」的
    方向性，做成气泡反而让人去猜哪边是发起方。

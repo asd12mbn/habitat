@@ -584,6 +584,17 @@
             <div class="field"><span>空状态形象</span>
               <div class="chibi-options" data-chibi-picker></div>
             </div>
+
+            <!-- 外观自定义（#4）。图片存本机 localStorage，不上传服务器 ——
+                 背景是「我这台设备想看到的样子」，属于个人偏好，
+                 而且上传照片到服务器与「服务器读不到你的东西」的定位冲突。 -->
+            <div class="field-group-title">外观</div>
+            <div class="ops-card">
+              <button class="ops-row" data-action="upload-bg-home"><span class="ops-icon"><span class="icon icon-camera"></span></span><div><strong>主页背景</strong><span>选一张图作为好友列表的背景</span></div><span class="icon icon-chevron-right"></span></button>
+              <button class="ops-row" data-action="upload-bg-chat"><span class="ops-icon"><span class="icon icon-camera"></span></span><div><strong>聊天背景</strong><span>选一张图作为对话页的背景</span></div><span class="icon icon-chevron-right"></span></button>
+              <button class="ops-row" data-action="upload-chibi"><span class="ops-icon"><span class="icon icon-camera"></span></span><div><strong>自定义空状态形象</strong><span>用自己上传的图片替换内置卡通形象</span></div><span class="icon icon-chevron-right"></span></button>
+              <button class="ops-row danger" data-action="clear-appearance" id="clear-appearance-btn" hidden><span class="ops-icon danger"><span class="icon icon-x"></span></span><div><strong>恢复默认外观</strong><span>清除自定义背景与形象</span></div><span class="icon icon-chevron-right"></span></button>
+            </div>
           </section>
         </div>
       </div>
