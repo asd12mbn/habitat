@@ -3356,6 +3356,54 @@ function refreshCallStatusLine() {
   setCallStatus(callSession.connectedAt ? "通话中" : (callSession.ringTimer ? "正在呼叫…" : "正在接通…"));
 }
 
+/**
+ * 加候选 —— 时机不到就先**攒着**。
+ *
+ * ⚠️ 为什么不能「到了就 addIceCandidate，失败就吞掉」：
+ *   WebRTC 规定 addIceCandidate 必须在 setRemoteDescription **之后**调用，
+ *   早到的候选一律抛 InvalidStateError。这不是偶发失败，是必然。
+ *
+ *   而「候选比应答先到」恰恰是常态，两个窗口必然踩到：
+ *     · 被叫侧：主叫在**响铃期间**就把候选收集完发过来了，
+ *       而那一刻用户还没点接听，我们连 pc 都还没建 —— 整批被丢掉；
+ *     · 主叫侧：call-answer 刚收到、setRemoteDescription 还在进行中时
+ *       到达的第一批候选，同样会被丢掉。
+ *
+ *   丢掉的后果比「晚一点再加」严重得多：ICE 候选**一条只发一次**，
+ *   没有重传。对端从此不知道我们的可达地址，连接只能靠
+ *   peer-reflexive 候选兜底 —— 能救回来的场景看起来「时通时不通」，
+ *   救不回来时就是一直停在「正在接通…」，最后报连接超时。
+ *
+ *   正确做法：setRemoteDescription 落地之前先攒，落地之后一次性补加
+ *   （见 flushPendingIce）。所有成熟的 WebRTC 实现都是这么做的。
+ */
+function addOrBufferIce(target, candidate) {
+  if (!target || !candidate) return;
+  /* target 可以是 callSession（有 pc），也可以是 incomingOffer（还没有 pc，
+     响铃期间只需要攒着）—— 所以 pc 允许为空。 */
+  const pc = target.pc;
+  if (pc?.remoteDescription) {
+    pc.addIceCandidate(candidate).catch((error) => {
+      if (pc.remoteDescription) console.warn("[call] addIceCandidate 失败", error?.name || error);
+    });
+    return;
+  }
+  if (!target.pendingCandidates) target.pendingCandidates = [];
+  target.pendingCandidates.push(candidate);
+}
+
+/** setRemoteDescription 落地后调用：把之前攒下的候选一次性补加 */
+function flushPendingIce(target) {
+  const pc = target?.pc;
+  const pending = target?.pendingCandidates;
+  if (!pc || !pending?.length || !pc.remoteDescription) return;
+  for (const candidate of pending.splice(0)) {
+    pc.addIceCandidate(candidate).catch((error) => {
+      console.warn("[call] 补加候选失败", error?.name || error);
+    });
+  }
+}
+
 function createPC(serverId, wantVideo) {
   const pc = new RTCPeerConnection(currentIceServers());
   /* **只在语音通话里**预占一路 video transceiver。
@@ -3386,7 +3434,10 @@ function createPC(serverId, wantVideo) {
   };
   pc.oniceconnectionstatechange = () => refreshIceDiag(pc, iceStats);
   pc.onicegatheringstatechange = () => refreshIceDiag(pc, iceStats);
-  pc.onconnectionstatechange = () => refreshIceDiag(pc, iceStats);
+  /* ⚠️ onconnectionstatechange 在下面还会被赋值一次（接通/断开的正式处理）。
+     DOM 事件属性是**覆盖**不是叠加 —— 这里再写一遍会静默丢掉后面那个处理器，
+     或者被后面覆盖掉这个诊断刷新。所以诊断那一路合并进后面那个处理器，
+     不在这里单独挂。这个坑踩过：诊断行一直不更新，排查时以为是 ICE 没变化。 */
   pc.ontrack = (event) => {
     const remote = $("#call-remote-video");
     if (!remote) return;
@@ -3413,6 +3464,10 @@ function createPC(serverId, wantVideo) {
     remote.play?.().catch(() => {});
   };
   pc.onconnectionstatechange = () => {
+    /* 诊断也要在这一刻刷 —— connectionState 的变化（connected / failed）
+       往往比 iceConnectionState 更早到，缺了它状态行会晚一拍。
+       放在 callSession 判空**之前**：通话已经结束时也要把最后一帧状态留下来。 */
+    refreshIceDiag(pc, iceStats);
     if (!callSession) return;
     if (pc.connectionState === "connected") {
       /* 接通后必须撤掉「无人接听」计时器。
@@ -3553,6 +3608,13 @@ async function acceptIncomingCall() {
     pc = createPC(from, !!payload.video);
     localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
     callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null, connectTimer: null };
+    /* 响铃期间攒下的候选跟着搬到会话上 —— 接下来的补加点只看 callSession。
+       主叫的候选通常在我们还响着铃的时候就到齐了（收集只要一两秒，
+       而人接电话要好几秒），不搬过来的话它们就永久留在来电记录里，
+       接听后永远补不上。 */
+    if (incomingOffer?.pendingCandidates?.length) {
+      callSession.pendingCandidates = incomingOffer.pendingCandidates;
+    }
     pendingLocalStream = null;
   } catch (error) {
     stopStream(pendingLocalStream);
@@ -3573,6 +3635,9 @@ async function acceptIncomingCall() {
   armConnectTimer(pc);
   try {
     await pc.setRemoteDescription({ type: "offer", sdp: payload.sdp });
+    /* remoteDescription 一落地，立刻把响铃期间攒下的候选补加进去 ——
+       它们承载的是主叫的可达地址，缺了就只能靠 peer-reflexive 兜底。 */
+    if (callSession?.pc === pc) flushPendingIce(callSession);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     relay.sendSignal("call-answer", from, { sdp: answer.sdp });
@@ -5962,6 +6027,9 @@ async function connectRelay() {
          界面就永远停在「正在接通…」，既不报错也不超时。 */
       try {
         await callSession.pc.setRemoteDescription({ type: "answer", sdp: envelope.payload?.sdp });
+        /* 应答落地后立刻补加「应答处理期间先到」的那批候选 ——
+           它们是在 setRemoteDescription 进行中到达的，全被攒着了。 */
+        flushPendingIce(callSession);
       } catch (error) {
         console.warn("[call] 应用对端应答失败", error);
         endCall(true);
@@ -5969,14 +6037,19 @@ async function connectRelay() {
       }
     });
     relay.onCallIce(async (envelope) => {
-      if (!callSession || callSession.serverId !== envelope.from) return;
-      try {
-        await callSession.pc.addIceCandidate(envelope.payload?.candidate);
-      } catch (error) {
-        /* remoteDescription 还没设好时加候选是常见且无害的（候选比应答先到），
-           静默即可。但**已经设过**还失败，说明这条候选是真出问题了 ——
-           一律静默会把「连不上却毫无提示」盖住，所以留一条日志。 */
-        if (callSession.pc.remoteDescription) console.warn("[call] addIceCandidate 失败", error);
+      const candidate = envelope.payload?.candidate;
+      if (!candidate) return;
+      /* 已拨出 / 已接听：交给 addOrBufferIce —— remoteDescription 还没落地时
+         它会先攒着，避免抛 InvalidStateError 把候选（只发一次）丢掉。 */
+      if (callSession && callSession.serverId === envelope.from) {
+        addOrBufferIce(callSession, candidate);
+        return;
+      }
+      /* 还在响铃、用户尚未点接听：攒在来电记录上，接听后补加。
+         主叫的候选大多在我们响铃期间就发完了 —— 直接丢的话接听后
+         对端地址一个都没有，连接只能靠 ICE 的 peer-reflexive 兜底。 */
+      if (incomingOffer && incomingOffer.from === envelope.from) {
+        addOrBufferIce(incomingOffer, candidate);
       }
     });
     relay.onCallEnd((envelope) => {

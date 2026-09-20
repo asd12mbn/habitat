@@ -126,17 +126,44 @@ const readSrc = (name) =>
         async createOffer() { return { sdp: "stub-sdp" }; }
         async createAnswer() { return { sdp: "stub-sdp" }; }
         async setLocalDescription() {}
-        async setRemoteDescription() {}
+        /* 必须把 desc 记下来：app 里「候选攒到 setRemoteDescription 落地后补加」
+           这条链路判的就是 pc.remoteDescription，桩件不记的话那条链路永远跑不到。 */
+        async setRemoteDescription(desc) { this.remoteDescription = desc || { type: "answer" }; }
         async addIceCandidate() {}
         close() { this.connectionState = "closed"; }
         addEventListener() {} removeEventListener() {}
       };
       if (!window.navigator.mediaDevices) {
         Object.defineProperty(window.navigator, "mediaDevices", {
-          value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+          /* 桩件要给出 getAudioTracks / getVideoTracks / addTrack ——
+             app 的通话按钮状态（syncCallButtons）与「语音中途开摄像头」
+             都要读它们。少了任何一个，一次 TypeError 就把整段断言吞掉：
+             实测第 10 节起 20 多条断言**一条都没跑**，回归网直接破了个大洞。 */
+          value: {
+            getUserMedia: async (constraints = {}) => {
+              const tracks = [{ kind: "audio", stop() {}, enabled: true }];
+              if (constraints.video) tracks.push({ kind: "video", stop() {}, enabled: true });
+              return {
+                getTracks: () => tracks,
+                getAudioTracks: () => tracks.filter((t) => t.kind === "audio"),
+                getVideoTracks: () => tracks.filter((t) => t.kind === "video"),
+                addTrack: (track) => tracks.push(track),
+              };
+            },
+          },
           configurable: true, writable: true,
         });
       }
+
+      /* ── media 元素的 play() 桩件 ──
+         jsdom 的 HTMLMediaElement.play() 是「not implemented」桩，它**返回 undefined**，
+         于是 app.js 里 `el.play?.().catch(...)` 会在 `.catch` 处抛
+         TypeError: Cannot read properties of undefined —— 一次崩溃就把后面
+         **所有**断言吞掉（实测第 10 节「通话接通后不会自己挂断」起整段没跑，
+         20 多个断言等于没验）。真实浏览器里 play() 必定返回 Promise，
+         所以这是测试环境的缺口，不是产品 bug：补一个真返回 Promise 的桩。 */
+      window.HTMLMediaElement.prototype.play = () => Promise.resolve();
+      window.HTMLMediaElement.prototype.pause = () => {};
 
       /* ── 提示音 / 桌面通知 的探针 ──
          这两处的**函数本身** verify-prefs-features.js 验得很细，
@@ -324,8 +351,13 @@ const readSrc = (name) =>
     check("2 秒后自动收起（不会一直挂着）", !afterWait, afterWait ? "超时后仍然显示" : "");
 
     /* 整条状态链都走一遍：已发送 → 已送达 → 已读。
-       早先只测了「已送达 → 已读」，基线是手工设的 ——
-       等于默认了「ack 会把它推成已送达」这半条链，而它从来没被验过。 */
+       ⚠️ 「已送达」的依据是**对端的端到端回执**，不是服务端 ack ——
+       服务端判定投递只看目标 socket 的 readyState，手机切网络 / 进后台时
+       TCP 会静默死亡（没有 FIN），服务端要等心跳超时才发现，这期间消息
+       全写进死 socket 却照样回 delivered。「服务端说送达」和「对方真收到」
+       是两件事，所以 ack 只能证明「消息离开了本机」。
+       （这条断言以前发的是 ack，属于旧设计的残留 —— ack 改成调试痕迹之后
+        它就一直假红，还顺带把「已送达」整节拖下水。） */
     console.log("\n6. 消息状态链：已发送 → 已送达 → 已读");
     const listText = () => window.document.querySelector("#message-list")?.textContent || "";
     window.__probe.setConversation("bob", [
@@ -334,12 +366,14 @@ const readSrc = (name) =>
     window.__probe.render();
     check("基线：刚发出去是「已发送」", listText().includes("已发送"),
       listText().includes("已发送") ? "" : `实际「${listText().slice(0, 40)}」`);
-    /* 负例：只认 status === "delivered"，别的回执不该推进状态 */
-    relay._emit("ack", { status: "queued", id: "m1" });
-    check("非 delivered 的回执不会推进状态", listText().includes("已发送"),
-      listText().includes("已发送") ? "" : "被不相关的回执推进了");
+    /* 负例：服务端 ack（哪怕写着 delivered）**不能**推进状态 */
     relay._emit("ack", { status: "delivered", id: "m1" });
-    check("送达回执让状态变成「已送达」", listText().includes("已送达"),
+    check("服务端 ack 不会把状态推进成「已送达」（它只证明离开了本机）",
+      listText().includes("已发送") && !listText().includes("已送达"),
+      listText().includes("已发送") && !listText().includes("已送达") ? "" : `实际「${listText().slice(0, 40)}」`);
+    /* 对端的端到端回执才是「已送达」的唯一依据（from 是 serverId） */
+    relay._emit("delivered", { from: "srv-bob", payload: { ids: ["m1"] } });
+    check("对端端到端回执让状态变成「已送达」", listText().includes("已送达"),
       listText().includes("已送达") ? "" : `实际「${listText().slice(0, 40)}」`);
     /* 负例先行：不认识的发送方发来已读回执，不该动我这条消息 */
     relay._emit("read", { from: "srv-ghost", payload: { ids: ["m1"] } });
@@ -439,17 +473,20 @@ const readSrc = (name) =>
     const sess = window.__probe.session();
     check("拨号后建起通话会话", !!sess,
       sess ? "" : "callSession 仍为 null（WebRTC 桩件没撑住？）");
-    const ringPending = () => [...window.__timers.values()].filter((d) => d === 45000).length;
+    /* 呼叫超时的值从源码里取，不写死 —— 写死 45000 会在超时改成 60 秒后
+       变成假红（实测就是这么红的：断言写在 45 秒时代，改值后没人记得同步）。 */
+    const ringMs = Number((appRaw.match(/const CALL_RING_TIMEOUT_MS = (\d+)/) || [])[1] || 0);
+    const ringPending = () => [...window.__timers.values()].filter((d) => d === ringMs).length;
     const ringBefore = ringPending();
-    check("呼叫阶段挂着一个 45 秒的「无人接听」计时器", ringBefore > 0,
-      ringBefore > 0 ? "" : "没有 45 秒计时器 —— 后面那条断言就成了空转");
+    check(`呼叫阶段挂着「无人接听」计时器（${ringMs}ms）`, ringBefore > 0,
+      ringBefore > 0 ? "" : `没有 ${ringMs}ms 计时器 —— 后面那条断言就成了空转`);
     if (sess?.pc) {
       sess.pc.connectionState = "connected";
       sess.pc.onconnectionstatechange();
     }
     const ringAfter = ringPending();
-    check("接通后 45 秒计时器被撤掉（不会打到一半把自己掐断）", ringAfter === 0,
-      ringAfter === 0 ? "" : `还剩 ${ringAfter} 个 45 秒计时器在跑`);
+    check(`接通后「无人接听」计时器被撤掉（不会打到一半把自己掐断）`, ringAfter === 0,
+      ringAfter === 0 ? "" : `还剩 ${ringAfter} 个计时器在跑`);
     const callStatus = window.document.querySelector("#call-status")?.textContent || "";
     check("通话状态显示「通话中」", callStatus.includes("通话中"), `实际「${callStatus}」`);
 
@@ -786,20 +823,38 @@ const readSrc = (name) =>
       logged ? "" : `err-log「${errLog.slice(0, 60) || "（空）"}」`);
 
     console.log("\n21. 通话候选（onCallIce）");
-    /* 候选比应答先到是常见且无害的，一律静默会把「真出问题」也盖住；
-       但反过来，把无害的情况也报出来就是噪音。这里验的是**不误报**。 */
+    /* 候选比应答先到是**常态**：主叫在响铃期间（一两秒）就把候选收集完发过来了，
+       而被叫那一刻连 pc 都还没建。WebRTC 规定 addIceCandidate 必须在
+       setRemoteDescription 之后，早到的必须先攒着 —— 候选**一条只发一次**，
+       丢掉不是「等下一批」，是永久丢失，连接只能靠 peer-reflexive 兜底。 */
     window.__probe.endCall();
     await window.__probe.startCall(false);
     setToast("S");
-    /* 必须真的让 addIceCandidate 失败，否则根本进不到那个 catch，
-       「不报错」就成了「什么都没发生」—— 空断言。
-       remoteDescription 此时还没设，正是「候选比应答先到」这个常见场景。 */
-    window.__probe.session().pc.addIceCandidate = async () => { throw new Error("boom"); };
-    relay._emit("callIce", { from: "srv-bob", payload: { candidate: { candidate: "stub" } } });
+    relay._emit("callIce", { from: "srv-bob", payload: { candidate: { candidate: "stub-early" } } });
     await new Promise((r) => setTimeout(r, 150));
+    const earlySess = window.__probe.session();
+    const buffered = (earlySess?.pendingCandidates || []).length === 1;
+    check("setRemoteDescription 之前到的候选先攒起来（丢掉就是永久丢）", buffered,
+      buffered ? "" : `pendingCandidates=${(earlySess?.pendingCandidates || []).length}`);
     const quiet = toastText() === "S";
     check("候选先到时不报错（不是每条失败都值得惊动用户）", quiet,
       quiet ? "" : `实际「${toastText()}」`);
+
+    /* 应答一落地就要把它们真的补加进去 —— 只攒不加等于没修。
+       用记录调用的假 addIceCandidate 才能区分「补加了」和「什么都没发生」。 */
+    const added = [];
+    earlySess.pc.addIceCandidate = async (candidate) => { added.push(candidate); };
+    relay._emit("callAnswer", { from: "srv-bob", payload: { sdp: "stub-answer" } });
+    await new Promise((r) => setTimeout(r, 150));
+    const flushed = added.length === 1 && added[0]?.candidate === "stub-early";
+    check("应答落地后把攒下的候选补加进去", flushed,
+      flushed ? "" : `实际补加 ${added.length} 条${added[0] ? "：" + added[0].candidate : ""}`);
+
+    /* 已经设过 remoteDescription 之后加候选失败，必须真的走进 catch：
+       桩件要真的抛，否则「不报错」就成了「什么都没发生」—— 空断言。 */
+    earlySess.pc.addIceCandidate = async () => { throw new Error("boom"); };
+    relay._emit("callIce", { from: "srv-bob", payload: { candidate: { candidate: "stub-late" } } });
+    await new Promise((r) => setTimeout(r, 150));
     const stillCalling = !!window.__probe.session();
     check("加候选失败不会把通话挂掉", stillCalling, stillCalling ? "" : "通话已被挂断");
     window.__probe.endCall();
