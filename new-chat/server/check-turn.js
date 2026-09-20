@@ -320,6 +320,18 @@ async function checkOne(url, creds) {
   console.log("\n═════════════════════════");
   if (allOk) {
     console.log("  ✓ 全部通过。把这份配置原样抄到服务器的 .env 里即可。");
+    /* ⚠️ 这一段很重要，别删。
+       上面的检查只覆盖**控制面**（Allocate，走 3478），
+       而通话的音频/视频走的是 TURN 分配的**中继端口**（默认 49152-65535/UDP）。
+       云安全组只开 3478 的话，会出现最难查的一种情况：
+         check:turn 全绿、但跨网络通话一直连不上 ——
+       因为「能分配地址」和「媒体能通过」是两件事。 */
+    console.log("");
+    console.log("  ⚠️ 但这份检查只证明**控制面**通（Allocate 走 3478）。");
+    console.log("     通话的音视频走的是 TURN 分配的**中继端口范围**（默认 49152-65535/UDP）。");
+    console.log("     如果云安全组只放行了 3478，会出现「这里全绿、跨网络却一直连不上」——");
+    console.log("     请确认安全组/防火墙放行：UDP 3478 + UDP 49152-65535（+ TCP 3478 备用）。");
+    console.log("     另：coturn 若在 NAT 后面，还需正确配置 external-ip。");
     process.exit(0);
   }
   console.log("  ✗ 有未通过项，见上面逐条说明。");
