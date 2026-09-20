@@ -113,6 +113,15 @@ a, button, .friend-item, .shared-file, [role="button"], [data-action] { cursor: 
 .profile-copy { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .profile-copy strong { font-size: 13px; }
 .profile-copy span { color: var(--muted); font-size: 11px; margin-top: 3px; }
+/* 昵称与「个人主页 ›」同一行 —— 明确是入口，又不多占高度 */
+.profile-name-line { align-items: center; display: flex; gap: 6px; margin: 0 !important; min-width: 0; }
+.profile-name-line strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 「个人主页 ›」入口指示（#4）。
+   底部导航的「我」移除后这里是**唯一**的入口，光有头像和昵称不够 ——
+   实测用户会把它当成状态栏，找不到入口。所以给一个明确的、带箭头的可点提示。 */
+.profile-copy .profile-enter { align-items: center; color: var(--green-dark); cursor: pointer; display: inline-flex; flex: 0 0 auto; font-size: 11px; gap: 2px; margin-top: 0; }
+.profile-copy .profile-enter .icon { height: 11px; width: 11px; }
+.profile-copy .profile-enter:hover { text-decoration: underline; }
 .status-dot { background: #27a869; border-radius: 50%; display: inline-block; height: 6px; margin-right: 5px; vertical-align: 1px; width: 6px; }
 .avatar { align-items: center; border-radius: 50%; color: #28342e; display: flex; flex: 0 0 auto; font-size: 14px; font-weight: 700; height: 38px; justify-content: center; width: 38px; }
 .avatar-self { background: #f1d6ac; }
@@ -541,6 +550,8 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 
 .profile-row { transition: background-color .2s ease; }
 .profile-row:hover { background: var(--soft); }
+/* 触屏设备没有 hover，按下的反馈必须补上 —— 否则点下去毫无响应感 */
+.profile-row:active { background: var(--soft); }
 .avatar-self { transition: transform .2s ease; }
 .profile-row:hover .avatar-self { transform: scale(1.06); }
 

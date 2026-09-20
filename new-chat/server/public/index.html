@@ -126,11 +126,16 @@
         </div>
 
         <div class="profile-row">
-          <div class="avatar avatar-self" data-action="open-profile" title="打开个人主页">林</div>
+          <div class="avatar avatar-self" data-action="open-profile" title="打开个人主页" role="button" aria-label="打开个人主页">林</div>
           <div class="profile-copy">
-            <!-- 手机上头像只有 40px，单点头像很难点准；这里让「昵称 + 状态」
-                 整块也能打开个人主页，扩大触控热区（宽屏行为不变）。 -->
-            <strong data-action="open-profile" title="打开个人主页">林知夏</strong>
+            <!-- 手机端底部导航的「我」已移除（#4），个人主页**只能**从这里进。
+                 所以这一行必须一眼看出「能点」—— 光有头像和昵称不够，
+                 实测用户会把它当成状态栏。把「个人主页 ›」放在昵称**同一行**，
+                 既明确又不多占一行高度（手机端每一行都很贵）。 -->
+            <span class="profile-name-line">
+              <strong data-action="open-profile" title="打开个人主页">林知夏</strong>
+              <span class="profile-enter" data-action="open-profile" title="打开个人主页">个人主页 <span class="icon icon-chevron-right"></span></span>
+            </span>
             <button class="status-switcher" id="self-status" title="切换在线状态" data-action="self-status" aria-haspopup="menu">
               <i class="status-dot is-online" id="self-status-dot"></i><span id="self-status-text">在线</span><span class="icon icon-chevron-down"></span>
             </button>
