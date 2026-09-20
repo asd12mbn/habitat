@@ -519,12 +519,46 @@ const DEFECTS = [
     `    return "unknown";`,
     "权限 API 不可用但已授权过时仍预取（否则 iOS/微信上提速完全失效）",
   ],
+  [
+    /* ⚠️ 这个缺陷是**实测抓到过的真泄漏**（不是假想）：
+       判据只看 `prefetchedFor` 时，同类型来电连着来两次，第二次会把它设成
+       同一个值，于是第一次那一枪晚到的流被误判成「有效」存进槽位，
+       等第二次的流到达再覆盖它 —— **第一路再没人 stop，麦克风一直亮**。
+       实测：两路流全活着（期望只有 1 路）。改成世代号判据后才对。 */
+    "D64 预取：晚到的结果只看类型不看世代（同类型连打两次泄漏一路流）",
+    `      if (myGen !== prefetchGen) { stopStream(stream); return null; }`,
+    `      if (prefetchedFor !== key) { stopStream(stream); return null; }`,
+    "同类型来电连着来两次时，前一次的预取流不漏（麦克风不会一直亮）",
+  ],
+  [
+    /* 作废时不自增世代号 —— 在途的那一枪永远不会失效，等价于上一个缺陷。 */
+    "D65 预取：作废时不推进世代号（在途的预取永远不作废）",
+    `  prefetchGen += 1;`,
+    `  /* DEFECT: 不推进世代号 */`,
+    "同类型来电连着来两次时，前一次的预取流不漏（麦克风不会一直亮）",
+  ],
 ];
+
+/* 只验证改动到的那几条，不必每次把全部缺陷跑一遍（每条都要起一次
+   verify-event-ui，全量跑一次好几分钟）。
+   用法：HABITAT_DEFECTS_FILTER=D6 node verify-event-ui-defects.js
+   筛选的是**名称**，支持正则；不设就照旧全量跑。 */
+const filter = process.env.HABITAT_DEFECTS_FILTER || "";
+const selected = filter
+  ? DEFECTS.filter(([name]) => new RegExp(filter, "i").test(name))
+  : DEFECTS;
+
+if (filter && selected.length === 0) {
+  console.log(`筛选 "${filter}" 没有匹配到任何缺陷 —— 检查名称是否写对；`
+    + `现有名称：${DEFECTS.map(([n]) => n.split(" ")[0]).join(", ")}`);
+  process.exit(1);
+}
+if (filter) console.log(`只跑匹配 "${filter}" 的 ${selected.length} 条（共 ${DEFECTS.length} 条）`);
 
 let caught = 0;
 let missed = 0;
 
-for (const [name, target, replacement, expect] of DEFECTS) {
+for (const [name, target, replacement, expect] of selected) {
   if (!original.includes(target)) {
     missed += 1;
     console.log(`\n● ${name}\n   ! 没匹配到目标代码，注入失败（断言措辞或源码变了？）`);
@@ -577,6 +611,7 @@ const appHashAfter = sha(fs.readFileSync(APP, "utf8"));
 const untouched = appHashAfter === appHashBefore;
 
 console.log(`\n──────────────────────────────`);
-console.log(`抓到 ${caught} / ${DEFECTS.length} 个缺陷`);
+console.log(`抓到 ${caught} / ${selected.length} 个缺陷`
+  + (filter ? `（筛选 "${filter}"，全量共 ${DEFECTS.length} 条）` : ""));
 console.log(`仓库 app.js 未被改动: ${untouched ? "是" : "★ 否 —— 请 git checkout 恢复！"}`);
 process.exit(missed === 0 && untouched ? 0 : 1);

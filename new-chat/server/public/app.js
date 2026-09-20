@@ -3236,6 +3236,18 @@ let prefetchedStream = null;
 let prefetchedFor = null;
 /** 预取进行中的 promise；晚到的结果也要能收掉，否则流会泄漏 */
 let prefetchPending = null;
+/**
+ * 预取的**世代号**，每次作废/重新预取都自增。
+ *
+ * ⚠️ 光看 `prefetchedFor` 判「这一路还算不算数」是不够的 —— 实测一个真泄漏：
+ *   同类型来电连着来两次时，第二次会把 `prefetchedFor` 又设成同一个值，
+ *   于是**第一次那一枪晚到的结果会被误判成「有效」**并存进槽位；
+ *   等第二次的流到达再覆盖它，第一路就再也没人 stop ——
+ *   **用户没接电话，麦克风却一直亮着**。
+ * 世代号让「每一次预取」有自己的身份：晚到的结果只在**自己仍是当前世代**
+ * 时才算数，否则当场把那一流收掉。
+ */
+let prefetchGen = 0;
 
 /** 停掉一路媒体流（幂等，重复调用无害） */
 function stopStream(stream) {
@@ -3258,6 +3270,10 @@ function dropPrefetchedStream() {
   prefetchedStream = null;
   prefetchedFor = null;
   stopStream(stream);
+  /* 世代号自增 —— 这一条是**防泄漏的关键**：任何在途的预取（promise 还没
+     settle）从此都不再算数，它晚到的流会由自己的 then 收掉。
+     少了这一句，同类型来电连着来两次时前一路流会泄漏（实测过，见 prefetchGen 注释）。 */
+  prefetchGen += 1;
   if (prefetchPending) {
     const p = prefetchPending;
     prefetchPending = null;
@@ -3311,6 +3327,8 @@ function prefetchIncomingMedia(constraints) {
   if (prefetchPending && prefetchedFor === key) return;       // 正在取同一路，别重复开设备
   dropPrefetchedStream();
   prefetchedFor = key;
+  /* 领一个属于**本次预取**的世代号 —— 晚到的结果靠它判断自己还算不算数 */
+  const myGen = prefetchGen;
   const started = (async () => {
     /* ⚠️ 授权时机：只在**已经授权过**时才自动预取。
        未授权就 getUserMedia 会在「还在响铃、用户还没决定接不接」的时候
@@ -3320,13 +3338,17 @@ function prefetchIncomingMedia(constraints) {
     const perm = await queryMediaPermission(!!constraints.video);
     if (perm !== "granted") return null;    // prompt / denied / unknown 都等用户点接听再取
     /* 上面这个 await 期间可能已经收场了（拒接/取消/超时），复查一次 */
-    if (prefetchedFor !== key) return null;
+    if (myGen !== prefetchGen) return null;
     try {
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       /* ⚠️ 取回来的时候可能已经晚了：用户拒绝了、对方取消了、
-         或者响铃超时收场了 —— 那时 prefetchedFor 已被清空。
-         这一路流必须当场收掉，否则就是**泄漏一个开着的麦克风**。 */
-      if (prefetchedFor !== key) { stopStream(stream); return null; }
+         或者响铃超时收场了 —— 那时世代号已经变了（可能是被 drop 掉的，
+         也可能是**后面又来了新的一通**）。
+         ⚠️ 判据必须是「世代号还是不是我的」，**不能只看 prefetchedFor**：
+         同类型来电连着来时 prefetchedFor 会被后一次设成同一个值，
+         只看它会把这个陈旧的结果误判成有效 → 存进槽位 → 被后者覆盖 →
+         **这一路流再没人 stop，麦克风一直亮**（实测过的真泄漏）。 */
+      if (myGen !== prefetchGen) { stopStream(stream); return null; }
       prefetchedStream = stream;
       return stream;
     } catch {

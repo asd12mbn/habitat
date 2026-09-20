@@ -146,14 +146,28 @@ const readSrc = (name) =>
           value: {
             getUserMedia: async (constraints = {}) => {
               (window.__gmCalls ||= []).push({ video: !!constraints.video });
-              const tracks = [{ kind: "audio", stop() {}, enabled: true }];
-              if (constraints.video) tracks.push({ kind: "video", stop() {}, enabled: true });
-              return {
+              /* 记下每一路返回的流，并让 track.stop() 可被观测 ——
+                 预取最严重的失败是**流泄漏**（没接电话却一直开着麦克风），
+                 要断言它就必须能数出「还有几路流活着」。 */
+              const state = { video: !!constraints.video, stopped: false };
+              (window.__streams ||= []).push(state);
+              const mkTrack = (kind) => ({
+                kind, enabled: true, stop() { state.stopped = true; },
+              });
+              const tracks = [mkTrack("audio")];
+              if (constraints.video) tracks.push(mkTrack("video"));
+              const stream = {
                 getTracks: () => tracks,
                 getAudioTracks: () => tracks.filter((t) => t.kind === "audio"),
                 getVideoTracks: () => tracks.filter((t) => t.kind === "video"),
                 addTrack: (track) => tracks.push(track),
               };
+              /* 需要模拟「设备唤醒很慢」时，把这一路挂起，由用例决定何时放行 ——
+                 预取的并发泄漏只在「上一次还没返回」时才暴露，必须能控时序。 */
+              if (window.__gmGate) {
+                return new Promise((resolve) => { window.__gmGate.queue.push(() => resolve(stream)); });
+              }
+              return stream;
             },
           },
           configurable: true, writable: true,
@@ -324,6 +338,24 @@ const readSrc = (name) =>
     gmCount: () => (window.__gmCalls || []).length,
     setPerm: (state) => { window.__permState = state; },
     setPermThrows: (v) => { window.__permThrows = !!v; },
+    /* ── 预取并发泄漏的观测台 ──
+       「流泄漏」是预取最严重的失败，但它只在**上一次预取还没返回**时才出现，
+       默认桩件（立即 resolve）永远碰不到那个时序，等于没测。
+       这里开一个闸门：所有 getUserMedia 挂起，由用例决定放行顺序。 */
+    openGate: () => { window.__gmGate = { queue: [] }; },
+    closeGate: () => { const g = window.__gmGate; window.__gmGate = null; return g ? g.queue.length : 0; },
+    gateSize: () => (window.__gmGate ? window.__gmGate.queue.length : 0),
+    /* 放行第 n 个（0 起）挂起的取流请求 */
+    releaseGate: (n = 0) => {
+      const g = window.__gmGate;
+      if (!g || !g.queue[n]) return false;
+      const fn = g.queue.splice(n, 1)[0];
+      fn();
+      return true;
+    },
+    /* 还活着（没被 stop）的流 —— 判「有没有泄漏」的唯一可靠依据 */
+    liveStreams: () => (window.__streams || []).filter((s) => !s.stopped).length,
+    totalStreams: () => (window.__streams || []).length,
     decline: () => declineIncomingCall(),
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
@@ -1046,6 +1078,44 @@ const readSrc = (name) =>
     window.__probe.decline();
     await new Promise((r) => setTimeout(r, 60));
     window.__probe.setPermThrows(false);
+
+    /* ⚠️ 并发泄漏：同类型来电连着来两次，而第一次的预取**还没返回**。
+       这是预取最容易泄漏的一条时序，默认桩件（立即 resolve）永远碰不到：
+         1. 来电 A 开始预取，此时设备在「慢慢唤醒」（挂起）
+         2. 用户秒拒 A —— 清空槽位，但 A 那一枪已经开出，还在路上
+         3. 来电 B 紧接着来，又设 prefetchedFor="audio"
+         4. **A 的流这时才回来** —— 若判据只看 prefetchedFor，
+            它会看到 "audio"（B 设的）而**误判成有效**，把 A 存进槽位
+         5. B 的流到达后覆盖 A → **A 再也没人 stop，麦克风一直亮**
+       判据：所有开出来的流最终都必须被 stop，不能有活着的。 */
+    const liveBefore = window.__probe.liveStreams();
+    const totalBefore = window.__probe.totalStreams();
+    window.__probe.openGate();                    // 之后所有取流都挂起，由我们放行
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const gateA = window.__probe.gateSize();
+    window.__probe.decline();                     // 拒接 A —— 但 A 的流还在路上
+    await new Promise((r) => setTimeout(r, 60));
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const gateB = window.__probe.gateSize();
+    /* 先放行 A（旧的那一枪），再放行 B —— 顺序刻意反过来制造「陈旧结果晚到」 */
+    window.__probe.releaseGate(0);
+    await new Promise((r) => setTimeout(r, 60));
+    window.__probe.releaseGate(0);
+    await new Promise((r) => setTimeout(r, 80));
+    const liveAfter = window.__probe.liveStreams();
+    /* 此刻 B 的来电还挂着（没拒也没接），所以**允许恰好一路**活着 ——
+       那是 B 自己的预取。多出来的就是泄漏。 */
+    const leaked = liveAfter - liveBefore;
+    check("同类型来电连着来两次时，前一次的预取流不漏（麦克风不会一直亮）", leaked <= 1,
+      `两次预取共 ${window.__probe.totalStreams() - totalBefore} 路流，`
+      + `当前活着 ${liveAfter} 路（期望 ≤ 1：B 自己那一份）；挂起队列 A=${gateA} B=${gateB}`);
+    window.__probe.decline();
+    await new Promise((r) => setTimeout(r, 60));
+    window.__probe.releaseGate(0);
+    await new Promise((r) => setTimeout(r, 80));
+    window.__probe.closeGate();
 
     /* 收文件这条线 verify-file-transfer.js 只静态断言了「relay 会把 file 派发出去」，
        从来没人真的 emit 过一次 —— 和 playMessageSound 是同一类缺口：
