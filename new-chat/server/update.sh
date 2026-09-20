@@ -156,6 +156,12 @@ if [ "$COPIED" -eq 0 ]; then
   exit 1
 fi
 
+# update.sh 的**自我更新**要用到它的新版本，而临时解压目录在校验之后就会被删掉 ——
+# 所以先把新版本挪到一个能活到脚本结束的临时文件里（见文件末尾的 ⑧）。
+NEW_UPDATE_SH="$APP_DIR/.update.sh.new"
+rm -f "$NEW_UPDATE_SH" 2>/dev/null || true
+[ -f "$SRC/update.sh" ] && "$CP" -f "$SRC/update.sh" "$NEW_UPDATE_SH" 2>/dev/null || true
+
 # ⚠️ 临时解压目录要留到校验之后才能删 —— 校验就是拿它跟线上文件比对。
 # 提前删掉的话，check() 里的源文件全都不存在，会一路「通过」，
 # 等于校验形同虚设。这个坑很隐蔽：脚本不报错、结果还显示全绿。
@@ -251,3 +257,29 @@ cat <<EOF
     然后重启
 
 EOF
+
+# ───────── ⑧ 自更新 ─────────
+# ⚠️ update.sh **不在** ④ 的覆盖清单里，这是刻意的：
+#    bash 是边读边执行的，运行途中替换自己，后半段可能读到残缺内容。
+#
+#    但这就带来一个**自举问题**：脚本永远更新不了自己，
+#    于是「本次新增的步骤」要等下一次才生效。
+#    实测踩过：新加的「⑤b 安装依赖」没跑 → web-push 没装上 →
+#    而服务端只会在运行时静默降级（不报错、功能不可用），很难查。
+#
+#    所以把自我替换放在**最后一条语句** —— 此时脚本已经读完，替换是安全的。
+#    代价是脚本自身的改动要下次执行才生效，所以这里明确提示再跑一次。
+if [ -f "$NEW_UPDATE_SH" ]; then
+  SELF_DIFF=0
+  cmp -s "$NEW_UPDATE_SH" "$APP_DIR/update.sh" || SELF_DIFF=1
+  if [ "$SELF_DIFF" = "1" ]; then
+    if "$CP" -f "$NEW_UPDATE_SH" "$APP_DIR/update.sh" 2>/dev/null; then
+      chmod +x "$APP_DIR/update.sh" 2>/dev/null || true
+      printf "\n${BOLD}${YELLOW}═══ update.sh 自身也有更新 ═══${RESET}\n"
+      echo "  已替换为新版本，但它的改动**下次执行才生效** ——"
+      echo "  请再跑一次：bash update.sh"
+      echo "  （新版本里如果有「安装依赖」这类新步骤，不重跑就不会执行）"
+      printf "\n"
+    fi
+  fi
+fi
