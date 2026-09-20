@@ -45,7 +45,8 @@
     "test:eventui": "node verify-event-ui.js",
     "test:eventui:defects": "node verify-event-ui-defects.js",
     "test:eventui:coverage": "node verify-event-ui-coverage.js",
-    "test:all:chain": "node verify-test-infra.js && node verify-server-freshness.js && node verify-secure-context.js && node verify-ws-constants.js && node verify-e2e-decrypt.js && node verify-decrypt-heal.js && node verify-chat-flow.js && node test-relay.js && node verify-frontend.js && node verify-layout.js && node verify-mobile.js && node verify-login-flow.js && node verify-info-toggle.js && node verify-lan.js && node verify-message-actions.js && node verify-load-performance.js && node verify-file-transfer.js && node verify-encryption-proof.js && node verify-status-sync.js && node verify-prefs-features.js && node verify-silent-failures.js && node verify-event-ui.js"
+    "test:all:chain": "node verify-test-infra.js && node verify-server-freshness.js && node verify-secure-context.js && node verify-ws-constants.js && node verify-e2e-decrypt.js && node verify-decrypt-heal.js && node verify-chat-flow.js && node test-relay.js && node verify-frontend.js && node verify-layout.js && node verify-mobile.js && node verify-login-flow.js && node verify-info-toggle.js && node verify-lan.js && node verify-message-actions.js && node verify-load-performance.js && node verify-file-transfer.js && node verify-encryption-proof.js && node verify-status-sync.js && node verify-prefs-features.js && node verify-silent-failures.js && node verify-event-ui.js",
+    "check:turn": "node check-turn.js"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.3.1",
