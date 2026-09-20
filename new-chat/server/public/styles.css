@@ -315,6 +315,11 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .plus-toggle:active, .voice-toggle:active { transform: scale(.92); }
 .plus-toggle .icon, .voice-toggle .icon { height: 18px; width: 18px; }
 .plus-toggle.is-open { background: var(--green); color: white; }
+
+/* 输入区三个圆钮统一锁死正方、禁止被压缩。
+   任何一条「通用触控尺寸」规则（例如 min-height:44px）命中它们都会把圆顶成椭圆，
+   用 aspect-ratio 从根上堵死，而不是靠逐个把选择器从那些规则里摘出来。 */
+.plus-toggle, .voice-toggle, .send-button { aspect-ratio: 1 / 1; flex: 0 0 auto; }
 .send-button { align-items: center; align-self: flex-end; background: var(--green); border: 0; border-radius: 50%; color: white; cursor: pointer; display: inline-flex; flex: 0 0 auto; height: 34px; justify-content: center; width: 34px; }
 .send-button:hover { background: var(--green-dark); }
 .send-button .icon { height: 16px; width: 16px; }
@@ -888,7 +893,7 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
   .composer textarea { font-size: 16px; } /* ≥16px 防止 iOS 聚焦时自动放大 */
   .composer-wrap { padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); }
   .composer { border-radius: 20px; gap: 6px; padding: 5px 6px 5px 7px; }
-  .plus-toggle, .send-button { height: 38px; width: 38px; }
+  .plus-toggle, .voice-toggle, .send-button { height: 38px; width: 38px; }
   .attach-panel { border-radius: 16px; grid-template-columns: repeat(4, 1fr); padding: 8px; }
   .attach-item { padding: 8px 2px; }
   .voice-recording { padding: 7px 8px; }
@@ -1055,7 +1060,14 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
 
 /* 触摸优化 */
 @media (hover: none) and (pointer: coarse) {
-  .icon-button, .auth-submit, .primary-button, .send-button, .nav-item { min-height: 44px; }
+  /* ⚠️ 这里**不能**包含 .send-button。
+     它是固定宽高的圆形按钮（手机端 38×38），给它 min-height:44px 会把高度
+     顶到 44 而宽度仍是 38 —— 圆直接变成椭圆，里面的纸飞机图标跟着被压扁。
+     这正是「手机端发送图标变形」的根因。
+     这条规则只在**真实触屏设备**上命中（hover:none + pointer:coarse），
+     桌面浏览器和 headless 模拟都不触发，所以本地怎么测都是正圆。
+     触达区靠 .composer 的 padding 补，不靠拉高按钮本身。 */
+  .icon-button, .auth-submit, .primary-button, .nav-item { min-height: 44px; }
   .friend-item { padding: 14px 10px; }
   .auth-field input { font-size: 16px; }
   .composer textarea { min-height: 44px; }
