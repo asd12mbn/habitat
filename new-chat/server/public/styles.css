@@ -109,7 +109,10 @@ a, button, .friend-item, .shared-file, [role="button"], [data-action] { cursor: 
 .brand-mark span { background: #a6d9be; border-radius: 5px 5px 2px 2px; display: block; height: 16px; width: 4px; }
 .brand-mark span:nth-child(2) { background: #e2b861; height: 21px; }
 .brand-mark span:nth-child(3) { background: #83aecf; height: 11px; }
-.profile-row { align-items: center; border-bottom: 1px solid var(--line); border-top: 1px solid var(--line); display: flex; gap: 10px; padding: 14px 20px; }
+/* 个人信息行现在是侧栏的**顶栏**（上面那条品牌栏已移除，两行并成一行）。
+   作为顶栏：去掉上边框（原来靠它和品牌栏分隔）、加大上边距，
+   否则贴着屏幕边缘会很局促。 */
+.profile-row { align-items: center; border-bottom: 1px solid var(--line); display: flex; gap: 10px; padding: 20px 20px 14px; }
 .profile-copy { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .profile-copy strong { font-size: 13px; }
 .profile-copy span { color: var(--muted); font-size: 11px; margin-top: 3px; }
@@ -1160,7 +1163,8 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
   /* 品牌栏改为紧凑标题栏，省出纵向空间给会话列表 */
   .sidebar.mobile-list .brand { padding: 14px 16px 10px; }
   .sidebar.mobile-list .brand small { display: none; }
-  .sidebar.mobile-list .profile-row { padding: 8px 16px 12px; }
+  /* 这一行现在是顶栏（品牌栏已移除），上边距给足一点 */
+  .sidebar.mobile-list .profile-row { padding: 16px 16px 12px; }
   .sidebar.mobile-list .sidebar-section { padding-left: 14px; padding-right: 14px; }
   .sidebar.mobile-list .friend-list { padding: 0 8px; }
   .sidebar.mobile-list .friend-item { border-radius: 12px; margin-bottom: 2px; padding: 12px 10px; }

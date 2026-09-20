@@ -118,14 +118,12 @@
       <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
 
       <aside class="sidebar drawer drawer-left mobile-list" id="sidebar" role="navigation" aria-label="好友">
-        <div class="brand" data-action="open-about" title="关于栖息地">
-          <div class="brand-mark"><span></span><span></span><span></span></div>
-          <div>
-            <strong>栖息地</strong>
-          </div>
-        </div>
+        <!-- 「栖息地」品牌栏已移除（#4 追加）：
+             原来它和下面的个人信息各占一行，手机上白白吃掉两行高度。
+             现在这一栏**就是**个人入口 —— 头像 + 昵称 + 「个人主页 ›」。
+             品牌名没丢：登录页有，个人主页的「关于」里也有一项可打开关于弹窗。 -->
 
-        <div class="profile-row">
+        <div class="profile-row" id="profile-row">
           <div class="avatar avatar-self" data-action="open-profile" title="打开个人主页" role="button" aria-label="打开个人主页">林</div>
           <div class="profile-copy">
             <!-- 手机端底部导航的「我」已移除（#4），个人主页**只能**从这里进。
@@ -492,9 +490,12 @@
             </div>
             <button class="primary-button" data-action="save-profile">保存资料</button>
 
-            <!-- 版本号与安全中心原来挂在侧栏底部（#6 要求移进个人主页的对应板块）。 -->
+            <!-- 版本号与安全中心原来挂在侧栏底部（#6 要求移进个人主页的对应板块）。
+                 「关于栖息地」也是补进来的 —— 它原来靠点击侧栏的品牌栏触发，
+                 而品牌栏已移除（#4 追加），不补的话关于弹窗就再也打不开了。 -->
             <div class="field-group-title">关于</div>
             <div class="ops-card">
+              <button class="ops-row" data-action="open-about"><span class="ops-icon"><span class="icon icon-shield-check"></span></span><div><strong>关于栖息地</strong><span>产品说明与安全模型</span></div><span class="icon icon-chevron-right"></span></button>
               <button class="ops-row" data-action="security"><span class="ops-icon"><span class="icon icon-shield"></span></span><div><strong>安全中心</strong><span>加密方式、设备与会话安全</span></div><span class="icon icon-chevron-right"></span></button>
               <div class="ops-row is-static"><span class="ops-icon"><span class="icon icon-check"></span></span><div><strong>版本</strong><span>0.9.4</span></div></div>
             </div>
