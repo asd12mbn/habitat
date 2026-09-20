@@ -1671,6 +1671,8 @@ function openProfileModal(tab = "profile") {
   const statusConf = SELF_STATUS[localStorage.getItem("habitat_self_status") || "online"];
   $("#profile-status-chip").innerHTML = `<i class="status-dot ${statusConf.cls}"></i>${statusConf.label}`;
   syncSettingRows();
+  /* 「通知」分区里那行系统权限入口的文案跟着当前权限状态走 */
+  refreshNotifyPermissionRow();
   document.querySelectorAll(".avatar-swatch").forEach((s) => s.classList.toggle("is-active", s.dataset.avatarColor === profileDraftColor));
   document.querySelectorAll("#font-size-seg button").forEach((b) => b.classList.toggle("is-active", (getPref("fontSize") === "large" ? "large" : "std") === b.dataset.fontSize));
   switchProfileTab(tab);
@@ -2383,25 +2385,74 @@ function requestNotifyPermission() {
   return Promise.resolve("unknown");
 }
 
-/* ── 通知权限引导条 ──────────────────────────────────────
- * 为什么需要：权限入口藏在「个人主页 → 通知」里太深，实测用户根本不知道要开，
- * 结果切出去之后来电完全没有提醒（这正是「后台收不到来电」的直接原因之一）。
+/* ── 通知权限：状态判定 + 侧栏引导条 + 个人主页常驻入口 ──────
  *
- * 为什么是「条」而不是自动弹权限框：见 requestNotifyPermission 的说明 ——
- * 自动调用会被浏览器拒绝且不可逆。只能引导用户点一下。
- *
- * 只提示一次：点了「以后再说」就记进 localStorage，不再出现。
+ * 为什么需要这一整套：
+ *   手机上「收不到来电提醒」最常见的**不是**「权限没开」，而是这两种：
+ *     · iOS Safari（没添加到主屏幕）—— 系统就不给网页通知能力
+ *     · 微信 / QQ 等内置浏览器 —— 同样不提供该 API
+ *   旧代码在这两种情况下会**默默隐藏**引导条，用户只会觉得「功能没做 / 坏了」，
+ *   而其实是有明确解决办法的。所以现在：**任何状态都给一句能照着做的话**。
  */
 const NOTIFY_HINT_KEY = "habitat_notify_hint_done";
+
+/** 是否 iOS / iPadOS（iPadOS 13+ 的 Safari 会把 UA 伪装成 Macintosh） */
+function isIOS() {
+  const ua = navigator.userAgent || "";
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  return /Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+}
+
+/**
+ * 当前通知权限的状态。
+ * 引导条和「个人主页 → 通知」共用这一份判断 —— 两处各写一套迟早会对不上。
+ */
+function notifyPermissionState() {
+  if (typeof Notification === "undefined") {
+    return isIOS()
+      ? { state: "ios", title: "iPhone 需要先「添加到主屏幕」", sub: "Safari 标签页里收不到通知；添加到主屏幕后以应用方式打开即可开启", actionable: false }
+      : { state: "unsupported", title: "当前浏览器不支持通知", sub: "微信 / QQ 等内置浏览器不提供通知能力，请用系统浏览器打开本页", actionable: false };
+  }
+  if (Notification.permission === "granted") {
+    return { state: "granted", title: "通知已开启", sub: "切到别的应用时也能收到来电提醒", actionable: false };
+  }
+  if (Notification.permission === "denied") {
+    return { state: "denied", title: "通知权限被拒绝过", sub: "在浏览器地址栏的「站点设置」里把通知改回「允许」，再刷新本页", actionable: false };
+  }
+  return { state: "default", title: "开启通知权限", sub: "切到别的应用时也能收到来电提醒", actionable: true };
+}
 
 function maybeShowNotifyHint() {
   const el = $("#notify-hint");
   if (!el) return;
-  /* 已经决定过（授权 / 拒绝）就别再提 —— 反复提醒只会让人烦 */
-  if (typeof Notification === "undefined" || Notification.permission !== "default") { el.hidden = true; return; }
+  const info = notifyPermissionState();
+  refreshNotifyPermissionRow();
+
+  /* 「新消息通知」总开关关着时一切免谈 */
   if (getPref("notify") === false) { el.hidden = true; return; }
-  if (localStorage.getItem(NOTIFY_HINT_KEY) === "1") { el.hidden = true; return; }
+  /* 已授权 → 没什么可引导的 */
+  if (info.state === "granted") { el.hidden = true; return; }
+  /* 点过「以后再说」→ 不再催。
+     ⚠️ 但**被拒绝 / 不支持**这两种状态不受它影响 ——
+     它们传达的是「为什么收不到」，属于解释而不是催促，藏起来等于让人永远搞不懂。 */
+  if (info.state === "default" && localStorage.getItem(NOTIFY_HINT_KEY) === "1") { el.hidden = true; return; }
+
+  const t = $("#notify-hint-title");
+  const s = $("#notify-hint-sub");
+  if (t) t.textContent = info.title;
+  if (s) s.textContent = info.sub;
+  const btn = $("#notify-hint-enable");
+  if (btn) btn.hidden = !info.actionable;
   el.hidden = false;
+}
+
+/** 同步「个人主页 → 通知」里那行常驻入口的文案 */
+function refreshNotifyPermissionRow() {
+  const info = notifyPermissionState();
+  const t = $("#notify-perm-title");
+  const s = $("#notify-perm-sub");
+  if (t) t.textContent = info.title;
+  if (s) s.textContent = info.sub;
 }
 
 function dismissNotifyHint() {
@@ -4427,6 +4478,17 @@ document.addEventListener("click", (event) => {
   if (action === "dismiss-notify") {
     dismissNotifyHint();
     showToast("已跳过 —— 之后可在「个人主页 → 通知」里开启");
+  }
+  /* 「个人主页 → 通知」里的常驻入口。
+     可操作 → 申请权限；不可操作（iOS 未加主屏 / 内置浏览器 / 已被拒绝）
+     → 把原因和解决办法完整说出来，否则用户点了一点反应都没有。 */
+  if (action === "notify-permission") {
+    const info = notifyPermissionState();
+    if (info.actionable) {
+      requestNotifyPermission().then(() => { refreshNotifyPermissionRow(); maybeShowNotifyHint(); });
+    } else {
+      showToast(info.title + " —— " + info.sub);
+    }
   }
   /* 会话详情的「…」：展开一个菜单（#8），而不是弹一句占位提示。
      菜单里放的是「针对这个好友 / 这个会话」的低频动作。 */

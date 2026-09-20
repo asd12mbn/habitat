@@ -159,10 +159,10 @@
           <div class="notify-hint" id="notify-hint" hidden>
             <span class="notify-hint-icon"><span class="icon icon-bell"></span></span>
             <div class="notify-hint-copy">
-              <strong>开启通知，来电不错过</strong>
-              <span>切到别的应用时也能收到提醒</span>
+              <strong id="notify-hint-title">开启通知，来电不错过</strong>
+              <span id="notify-hint-sub">切到别的应用时也能收到提醒</span>
             </div>
-            <button class="primary-button small" data-action="enable-notify">开启</button>
+            <button class="primary-button" id="notify-hint-enable" data-action="enable-notify">开启</button>
             <button class="text-button" data-action="dismiss-notify">以后再说</button>
           </div>
 
@@ -521,6 +521,18 @@
             <div class="ops-card">
               <button class="ops-row" data-setting="notify"><span class="ops-icon"><span class="icon icon-bell"></span></span><div><strong>新消息通知</strong><span>收到消息时提醒我</span></div><span class="toggle"><span></span></span></button>
               <button class="ops-row" data-setting="sound"><span class="ops-icon"><span class="icon icon-mic"></span></span><div><strong>提示音</strong><span>播放新消息提示音</span></div><span class="toggle"><span></span></span></button>
+            </div>
+            <!-- 系统通知权限的常驻入口。
+                 侧栏那条引导条只在「还没决定过」时出现一次，点了「以后再说」就没了；
+                 而权限状态是会变的（被拒绝、换浏览器、iOS 加到主屏幕…），
+                 必须有一个**随时能回到这里查看当前状态**的地方。 -->
+            <div class="field-group-title">系统通知权限</div>
+            <div class="ops-card">
+              <button class="ops-row" data-action="notify-permission">
+                <span class="ops-icon"><span class="icon icon-bell"></span></span>
+                <div><strong id="notify-perm-title">开启通知权限</strong><span id="notify-perm-sub">切到别的应用时也能收到来电提醒</span></div>
+                <span class="icon icon-chevron-right"></span>
+              </button>
             </div>
             <p class="setting-note">通知偏好保存在本机，正式版将跟随账号漫游。</p>
           </section>
