@@ -93,10 +93,18 @@ function buildIceServers() {
   const servers = [];
   if (stunUrls.length) servers.push({ urls: stunUrls });
   if (turnUrls.length) {
-    const turn = { urls: turnUrls };
-    if (TURN_USERNAME) turn.username = TURN_USERNAME;
-    if (TURN_CREDENTIAL) turn.credential = TURN_CREDENTIAL;
-    servers.push(turn);
+    /* ⚠️ 缺凭据的 TURN **不能下发**。
+       浏览器遇到 turn:/turns: 地址但没有 username/credential 时，
+       `new RTCPeerConnection(...)` 会直接抛 InvalidAccessError ——
+       不是「尝试后回退」，是**整个通话起不来**，而且报错信息完全不提配置问题。
+       实测踩过：本地 .env 只填了 TURN_URLS 没填凭据，点通话按钮毫无反应。
+       宁可不给 TURN（退回 P2P），也不能给一个会让通话彻底挂掉的配置。 */
+    if (TURN_USERNAME && TURN_CREDENTIAL) {
+      servers.push({ urls: turnUrls, username: TURN_USERNAME, credential: TURN_CREDENTIAL });
+    } else if (!servers.length) {
+      /* 连 STUN 都没有时，至少给一个公共 STUN，避免完全裸奔 */
+      servers.push({ urls: ["stun:stun.l.google.com:19302"] });
+    }
   }
   return servers;
 }
@@ -117,8 +125,11 @@ const turnProblems = [];
 if (TURN_URLS.length && (!TURN_USERNAME || !TURN_CREDENTIAL)) {
   turnProblems.push(
     `TURN_URLS 已配置，但缺少 ${!TURN_USERNAME ? "TURN_USERNAME" : ""}${!TURN_USERNAME && !TURN_CREDENTIAL ? " 和 " : ""}${!TURN_CREDENTIAL ? "TURN_CREDENTIAL" : ""}。\n` +
-    "         这样下发的是一个**无法认证**的 TURN，浏览器会尝试后静默失败 ——\n" +
-    "         症状和「没配 TURN」一样（跨网络通话接通了却没声音/没画面），极难排查。"
+    "         缺凭据的 TURN 会被**丢弃**（不下发）。这不是小事：浏览器遇到\n" +
+    "         turn: 地址却没有凭据时，`new RTCPeerConnection()` 会直接抛\n" +
+    "         InvalidAccessError —— 不是「尝试后回退」，是整个通话都起不来，\n" +
+    "         而且报错信息完全不提配置问题。实测踩过：只填 TURN_URLS 不填凭据，\n" +
+    "         点通话按钮毫无反应。"
   );
 }
 if ((TURN_USERNAME || TURN_CREDENTIAL) && !TURN_URLS.length) {

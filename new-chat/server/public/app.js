@@ -2385,6 +2385,10 @@ const CALL_RING_TIMEOUT_MS = 45000;
    原来只有呼叫阶段那个 45s 超时，这种情况下会误报「对方无响应」——
    而对方明明接了。给一个独立的、更短的连接超时，才能把话说准。 */
 const CALL_CONNECT_TIMEOUT_MS = 22000;
+/* 视频通话的连接超时单独给一个更宽的值。
+   视频的 ICE 协商更重（多一条 m-line、候选更多、对带宽要求也高），
+   用语音那套 22 秒会把它误杀 —— 表现就是「语音能通、视频一直连不上」。 */
+const CALL_CONNECT_TIMEOUT_VIDEO_MS = 32000;
 
 /**
  * 把「连不上」翻译成一句**能照着排查**的话。
@@ -2410,13 +2414,14 @@ function describeIceFailure(stats = {}) {
 function armConnectTimer(pc) {
   if (!callSession || callSession.pc !== pc) return;
   if (callSession.connectTimer) clearTimeout(callSession.connectTimer);
+  const limit = callSession.video ? CALL_CONNECT_TIMEOUT_VIDEO_MS : CALL_CONNECT_TIMEOUT_MS;
   callSession.connectTimer = setTimeout(() => {
     if (!callSession || callSession.pc !== pc) return;
     if (pc.connectionState === "connected") return;
     const detail = describeIceFailure(pc.__iceStats);
     endCall(false);
     showToast(detail);
-  }, CALL_CONNECT_TIMEOUT_MS);
+  }, limit);
 }
 
 let callSession = null;
@@ -2620,8 +2625,20 @@ async function startCall(friend, video) {
   let localStream;
   try {
     localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
-  } catch {
-    showToast(video ? "无法访问摄像头/麦克风，请检查权限" : "无法访问麦克风，请检查权限");
+  } catch (error) {
+    /* ⚠️ 分开报「摄像头」和「麦克风」。
+       原来只有一句笼统的「无法访问摄像头/麦克风，请检查权限」——
+       视频通话失败时用户根本不知道是哪个没授权，也无从下手。
+       摄像头失败最常见的原因其实是**被别的应用占用**（相机、会议软件），
+       不是权限问题，这句提示必须说出来。 */
+    const detail = `${error?.name || ""} ${error?.message || ""}`;
+    const cameraIssue = video && /camera|video|NotReadable|TrackStart|Overconstrained/i.test(detail);
+    showToast(video
+      ? (cameraIssue
+        ? "无法打开摄像头 —— 检查浏览器权限，并确认没有别的应用（相机、会议软件）正占用它"
+        : "无法访问麦克风，请检查权限")
+      : "无法访问麦克风，请检查权限");
+    console.warn("[call] getUserMedia 失败", error);
     return;
   }
   const pc = createPC(friend.serverId, video);
@@ -2646,11 +2663,17 @@ async function acceptIncomingCall() {
   let localStream;
   try {
     localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: !!payload.video });
-  } catch {
+  } catch (error) {
     relay.sendSignal("call-end", from, { reason: "unavailable" });
     incomingOffer = null;
     $("#incoming-backdrop").hidden = true;
-    showToast("无法访问麦克风/摄像头，已取消接听");
+    /* 同样分开报摄像头 / 麦克风 —— 见 startCall 里的说明 */
+    const detail = `${error?.name || ""} ${error?.message || ""}`;
+    const cameraIssue = !!payload.video && /camera|video|NotReadable|TrackStart|Overconstrained/i.test(detail);
+    showToast(payload.video
+      ? (cameraIssue ? "无法打开摄像头，已取消接听 —— 检查权限或是否有别的应用占用" : "无法访问麦克风，已取消接听")
+      : "无法访问麦克风，已取消接听");
+    console.warn("[call] 接听时 getUserMedia 失败", error);
     return;
   }
   const pc = createPC(from, !!payload.video);
