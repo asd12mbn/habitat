@@ -314,11 +314,72 @@ app.use((req, res, next) => {
  *    但响应是空 body 的 304，且可被复用连接，代价远小于重下 254KB。
  *
  *  · 图片 / 字体等带指纹的二进制 —— 长缓存，这类内容几乎不变。
+ *
+ * ── 补充（#7）：给三个大资源加「版本号 + 长效缓存」 ──
+ *
+ * 上面的 no-cache + ETag 已经把「重下 254KB」降成了「一次 304」，
+ * 但**每个文件仍然各占一个 RTT**。手机在移动网络下 RTT 动辄 100~300ms，
+ * 三个资源串起来就是一次实打实的等待。
+ *
+ * 所以启动时按文件的 size + mtime 算一个版本号，注入 index.html 的资源引用
+ * （app.js → app.js?v=xxx）。带版本号的请求走「一年长缓存 + immutable」，
+ * 浏览器之后**一次都不会再问**；不带版本号的（直接打开文件调试）仍走协商缓存，
+ * 保证手工调试时不会拿到陈旧内容。
+ *
+ * 为什么用 size+mtime 而不是内容哈希：三个文件几百 KB，读一遍算哈希也就几毫秒，
+ * 但 size+mtime 已经足够判断「变了没有」，而且不必把内容读进内存。
+ * 哈希那点严谨性换不来实际收益。
  */
+const ASSET_FILES = ["app.js", "styles.css", "relay-client.js"];
+const ASSET_VERSION = (() => {
+  const parts = ASSET_FILES.map((name) => {
+    try {
+      const st = fs.statSync(path.join(__dirname, "public", name));
+      return `${name}:${st.size}:${Math.round(st.mtimeMs)}`;
+    } catch {
+      return `${name}:missing`;
+    }
+  });
+  return crypto.createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 12);
+})();
+
+/* 启动时读一次首页并注入版本号。之后每个请求直接发这份字符串，不再读盘。
+   注意 index.html 里用的是**相对路径**（./app.js），不是 /app.js ——
+   正则必须带上 `\.?\/`，否则一个都匹配不到、注入静默失效。 */
+const INDEX_HTML = (() => {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
+    const out = raw.replace(
+      /(src|href)="\.?\/(app\.js|styles\.css|relay-client\.js)"/g,
+      (_m, attr, file) => `${attr}="./${file}?v=${ASSET_VERSION}"`
+    );
+    if (!/\?v=/.test(out)) {
+      /* 注入失败必须吵一声：静默失效的话，表现只是「缓存没生效」，
+         没有任何报错，极难察觉。 */
+      console.warn("[static] ⚠ index.html 里没有找到可注入版本号的资源引用，长缓存不会生效");
+    }
+    return out;
+  } catch (err) {
+    console.error("[static] 读取 index.html 失败：", err.message);
+    return null;
+  }
+})();
+
+/* 带版本号的静态资源：一年长缓存。
+   ⚠️ 必须注册在 express.static **之前** —— 否则静态中间件会先把文件发出去，
+   根本轮不到这里，表现为「路由写了但没生效」。 */
+app.get(/^\/(?:app\.js|styles\.css|relay-client\.js)$/, (req, res, next) => {
+  if (!req.query.v) return next();   // 没带版本号 → 交给 static 走协商缓存
+  res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  res.sendFile(path.join(__dirname, "public", req.path));
+});
+
 app.use(
   express.static(path.join(__dirname, "public"), {
     etag: true,
     lastModified: true,
+    /* 关掉 index：首页由下面的路由发，因为要注入资源版本号 */
+    index: false,
     /* 交给 setHeaders 逐类型设置，这里不写死全局值 */
     setHeaders: (res, filePath) => {
       const lower = filePath.toLowerCase();
@@ -583,9 +644,18 @@ app.post("/api/testing/reset-limits", (req, res) => {
   res.json({ ok: true, reset: ["authLimiter", "apiLimiter"] });
 });
 
-/* --- 前端路由兜底：非 /api 的未知路径回落到首页 --- */
+/* --- 前端路由兜底：非 /api 的未知路径回落到首页 ---
+ *
+ * 首页由这里发、而不是 express.static（那边设了 index: false），
+ * 因为要在启动时把资源版本号注入进去。INDEX_HTML 是启动时读好的字符串，
+ * 这里只是 send 出去，不再读盘。 */
 app.get(/^\/(?!api\/|healthz).*/, (req, res, next) => {
   if (req.path.includes(".")) return next();
+  if (INDEX_HTML) {
+    res.setHeader("Cache-Control", "no-cache, must-revalidate");
+    res.type("html").send(INDEX_HTML);
+    return;
+  }
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
