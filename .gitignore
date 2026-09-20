@@ -24,3 +24,6 @@ desktop.ini
 
 # ── 编辑器本地忽略文件（ZCode 生成，与 .gitignore 同源，不入库）──
 .zcodeignore
+
+# ── 打包临时目录（说明.txt 供打包脚本读取，不入库）──
+.pack-tmp/
