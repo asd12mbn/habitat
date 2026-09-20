@@ -297,6 +297,37 @@ class Store {
   }
 
   /** 修改密码：需校验旧密码，成功后吊销该用户全部会话 */
+  /**
+   * 改用户名（#2）。
+   *
+   * 用户名同时是「登录账号」和「别人看到的 @ 名」，所以：
+   *   · 限字符集 —— 它会被用在客户端的会话索引、@ 展示等地方，
+   *     放开任意字符只会制造麻烦（空格、@、emoji）
+   *   · 必须查重（UNIQUE 索引兜底并发，但先查一次能给友好提示）
+   *
+   * 登录态不受影响：token 是独立的会话记录，不绑定用户名。
+   */
+  changeUsername(id, next) {
+    const name = String(next || "").trim();
+    if (!/^[A-Za-z0-9_-]{2,20}$/.test(name)) {
+      return { ok: false, reason: "用户名只能是 2-20 位字母、数字、下划线或短横线" };
+    }
+    const me = db.prepare("SELECT username FROM users WHERE id = ?").get(id);
+    if (!me) return { ok: false, reason: "用户不存在" };
+    if (me.username === name) return { ok: true };
+
+    const taken = db.prepare("SELECT id FROM users WHERE username = ? COLLATE NOCASE").get(name);
+    if (taken) return { ok: false, reason: "这个用户名已经被占用了" };
+
+    try {
+      db.prepare("UPDATE users SET username = ?, updatedAt = ? WHERE id = ?").run(name, Date.now(), id);
+    } catch {
+      /* UNIQUE 索引兜底：并发下两个请求可能同时通过上面的查重 */
+      return { ok: false, reason: "这个用户名已经被占用了" };
+    }
+    return { ok: true };
+  }
+
   changePassword(id, oldPassword, newPassword) {
     const user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
     if (!user) return { ok: false, reason: "用户不存在" };

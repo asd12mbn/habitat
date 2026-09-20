@@ -361,6 +361,13 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .message-stage::-webkit-scrollbar { width: 4px; }
 .message-stage::-webkit-scrollbar-track { background: transparent; }
 .message-stage::-webkit-scrollbar-thumb { background: #d0d8d3; border-radius: 4px; }
+/* 日期分层：每个「换天」的位置插一条，文案由 app.js 的 messageDayLabel 现算。
+   原来这里对应的是一条写死在 HTML 里的「写死的日期」——
+   永远不变、手机端还看不到，用户报的就是那个。 */
+.message-day { align-items: center; color: #9ba59f; display: flex; font-size: 10px; gap: 12px; justify-content: center; margin: 6px 0 3px; }
+.message-day::before, .message-day::after { background: var(--line); content: ""; height: 1px; max-width: 100px; width: 13%; }
+.message-day span { white-space: nowrap; }
+/* 老样式留着不影响（HTML 里已经不再用它了），避免别的引用突然失效 */
 .date-divider { align-items: center; color: #9ba59f; display: flex; font-size: 10px; gap: 12px; justify-content: center; margin-bottom: 25px; }
 .date-divider::before, .date-divider::after { background: var(--line); content: ""; height: 1px; max-width: 100px; width: 13%; }
 .message-list { display: flex; flex-direction: column; gap: 17px; }

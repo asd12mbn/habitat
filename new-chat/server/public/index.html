@@ -239,7 +239,9 @@
 
         <section class="message-stage" id="message-stage" aria-live="polite">
           <div class="search-toolbar" id="search-toolbar" hidden></div>
-          <div class="date-divider"><span>今天 · 2026年9月16日</span></div>
+          <!-- 日期分层不再写死在这里 —— 以前这里固定写着「写死的日期」，
+               永远不变、而且手机端看不到。现在由 renderMessages 按每条消息的
+               真实时间戳**逐日生成**，见 app.js 的 messageDayLabel()。 -->
           <div class="message-list" id="message-list"></div>
           <div class="typing-indicator" id="typing-indicator">
             <div class="avatar avatar-mint avatar-xs" id="typing-avatar">友</div>
@@ -436,7 +438,8 @@
           <div class="avatar avatar-self avatar-lg" id="profile-avatar">林</div>
           <div class="profile-head-copy">
             <h2 id="profile-display-name">林知夏</h2>
-            <span>@zhixia · 栖息地账号</span>
+            <!-- @ 后面原来是**写死的 @zhixia** —— 现在由 app.js 填当前账号的真实用户名 -->
+            <span id="profile-handle">@— · 栖息地账号</span>
             <!-- 好友码（#12）：每人唯一、可分享。点一下复制。
                  为什么用短码而不是用户名 —— 「把号码告诉别人」和「把用户名
                  告诉别人」在隐私感上完全不同，号码可以随手给。 -->
@@ -465,12 +468,15 @@
                 <div class="avatar-editor-actions">
                   <button class="text-button" data-action="upload-avatar">上传头像</button>
                   <button class="text-button danger-text" data-action="remove-avatar" id="remove-avatar-btn" hidden>移除自定义头像</button>
-                  <span class="setting-note">支持 JPG/PNG，本机裁剪保存</span>
                 </div>
                 <input id="avatar-input" type="file" accept="image/*" hidden />
               </div>
             </div>
             <label class="field"><span>昵称</span><input id="profile-name-input" maxlength="20" placeholder="给自己起个名字"></label>
+            <!-- 用户名可以改（用户要求）。注意它是**登录账号**，也是别人看你时的 @ 名，
+                 改了之后对方那边会自动跟着更新（靠 serverId 对上，见 app.js 的
+                 rekeyConversationsByServerId）。 -->
+            <label class="field"><span>用户名（登录账号 / 别人看到的 @ 名）</span><input id="profile-username-input" maxlength="20" autocomplete="off" spellcheck="false" placeholder="2-20 位字母、数字、下划线或短横线"></label>
             <label class="field"><span>个性签名</span><input id="profile-bio-input" maxlength="40" placeholder="写一句话介绍自己"></label>
             <div class="field"><span>头像颜色（未上传头像时显示）</span>
               <div class="avatar-swatches">

@@ -747,6 +747,62 @@ const fileKind = (file) => file.type.startsWith("image/") ? "image" : file.type.
 const fileIcon = (type) => type === "image" ? "image" : type === "video" ? "film" : type === "audio" ? "music" : "file";
 const nowTime = () => new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
 
+/**
+ * 消息的时间戳。
+ *
+ * ⚠️ 以前每条消息**只存 HH:MM、不存日期** —— 于是根本没法按天分组；
+ * 而界面上那个「写死的日期」是**写死在 HTML 里的**，
+ * 永远不变、手机端还看不到。用户报的就是这个。
+ *
+ * 现在每条消息额外带上 epoch 毫秒（ts），显示用的 HH:MM 保留（兼容旧数据）。
+ */
+function msgStamp() {
+  const d = new Date();
+  return {
+    time: new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(d),
+    ts: d.getTime(),
+  };
+}
+
+/**
+ * 取一条消息的时间戳（毫秒）。
+ *
+ * 老数据只有 "18:23" 这样的 HH:MM，没有日期 —— 这种情况**只能按今天算**，
+ * 原始日期已经无从得知了。这是有损的，但比「整段历史都没有日期分层」好；
+ * 新消息不会再遇到（msgStamp 一定带 ts）。
+ */
+function messageTs(message) {
+  if (Number.isFinite(message?.ts)) return new Date(message.ts);
+  const m = /(\d{1,2}):(\d{2})/.exec(String(message?.time || ""));
+  const d = new Date();
+  if (m) d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  return d;
+}
+
+/** 日期键（YYYY-M-D），用来判断「换天了没有」 */
+function dayKeyOf(message) {
+  const d = messageTs(message);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+/**
+ * 日期分层的文案。
+ *
+ * 刻意做成**每次渲染都现算** —— 用户明确要求「随时间变动而变动」：
+ * 今天看到的是「今天」，明天再翻同一段记录就应该变成「昨天」，
+ * 后天变成具体日期。写死任何一段文案都会立刻过时（这正是原来的 bug）。
+ */
+function messageDayLabel(message) {
+  const d = messageTs(message);
+  const startOf = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.round((startOf(new Date()) - startOf(d)) / 86400000);
+  const ymd = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  if (diffDays === 0) return `今天 · ${ymd}`;
+  if (diffDays === 1) return `昨天 · ${ymd}`;
+  if (diffDays === 2) return `前天 · ${ymd}`;
+  return ymd;
+}
+
 function getToken() { return localStorage.getItem("habitat_token"); }
 function setToken(t) { if (t) localStorage.setItem("habitat_token", t); else localStorage.removeItem("habitat_token"); }
 /**
@@ -830,7 +886,12 @@ function serializableConversations() {
       };
     }),
     media: conversation.media.map((media) => ({ fileId: media.fileId, src: media.fileId ? undefined : media.src, type: media.type })),
-    files: conversation.files
+    files: conversation.files,
+    /* ⚠️ serverId 必须一起序列化。
+       用户名可以改（#2），刷新后全靠它把会话记录重新挂到新名字上。
+       这里漏掉的话，「对方改了用户名」就变成「聊天记录刷新后消失」——
+       数据其实还在保险库里，只是恢复出来时丢了配对的线索。 */
+    ...(conversation.serverId ? { serverId: conversation.serverId } : {}),
   }]));
 }
 
@@ -882,6 +943,10 @@ async function restoreConversations() {
         messages: conversation.messages,
         media: Array.isArray(conversation.media) ? conversation.media : [],
         files: Array.isArray(conversation.files) ? conversation.files : [],
+        /* ⚠️ serverId 必须一起恢复 —— 见 serializableConversations 的说明。
+           这里重建对象时只挑三个字段，漏掉它的话，刷新后就没有线索
+           把「改名前的键」和「改名后的人」对上了。 */
+        ...(conversation.serverId ? { serverId: conversation.serverId } : {}),
       };
     });
 
@@ -1027,8 +1092,7 @@ function renderMessages() {
   const conversation = conversations[activeId] || { messages: [] };
   const list = $("#message-list");
   $("#search-toolbar").hidden = true;
-  const divider = document.querySelector(".date-divider");
-  if (divider) divider.style.display = conversation.messages.length ? "" : "none";
+  /* 日期分层现在由下面逐条生成（.message-day），不再有那个写死的 .date-divider */
   if (!conversation.messages.length) {
     const activeFriend = friends.find((item) => item.id === activeId);
     const chibiIndex = getChibiIndex();
@@ -1049,6 +1113,9 @@ function renderMessages() {
     return;
   }
   const activeFriend = friends.find((item) => item.id === activeId);
+  /* 打开会话时补记 serverId —— 老记录没有这个字段，靠这一步补上，
+     以后对方改了用户名也能把记录跟着挂过去（见 rememberConversationOwner）。 */
+  rememberConversationOwner(activeId, activeFriend);
   const needle = searchMode === "messages" ? searchQuery.trim().toLowerCase() : "";
   const matched = conversation.messages
     .map((message, index) => ({ message, index }))
@@ -1065,16 +1132,30 @@ function renderMessages() {
     hydrateIcons(list);
     return;
   }
+  /* 逐日插入日期分层。
+     用 matched 的顺序（而不是原始数组）来判断换天，这样搜索筛选跨天时也分层正确。
+     文案每次渲染现算 —— 今天显示「今天」，明天同一段就变「昨天」，
+     这正是用户要的「随时间变动而变动」（原来那个写死的日期永远不变）。 */
+  let lastDay = null;
+  const withDay = (message, html) => {
+    const key = dayKeyOf(message);
+    const sep = key === lastDay
+      ? ""
+      : `<div class="message-day"><span>${escapeHtml(messageDayLabel(message))}</span></div>`;
+    lastDay = key;
+    return sep + html;
+  };
+
   list.innerHTML = matched.map(({ message, index }) => {
     const isMe = message.from === "me";
     let body = "";
     /* 撤回后的消息：保留一个占位气泡，而不是直接消失 ——
        直接消失会让对话记录「凭空少一条」，双方看到的条数还对不上。 */
     if (message.recalled) {
-      return `<div class="message-row ${isMe ? "is-me" : ""} is-recalled">
+      return withDay(message, `<div class="message-row ${isMe ? "is-me" : ""} is-recalled">
         ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
         <div class="message-bubble"><div class="message-text is-recalled-text"><span class="icon icon-undo"></span>${isMe ? "你撤回了一条消息" : `${escapeHtml(activeFriend?.name || "对方")}撤回了一条消息`}</div><div class="message-meta"><span>${escapeHtml(message.time)}</span></div></div>
-      </div>`;
+      </div>`);
     }
     /* 引用块：显示被引用消息的摘要 + 发送者，点可跳到原消息 */
     const quoteMarkup = message.quote
@@ -1124,11 +1205,11 @@ function renderMessages() {
         ${isMe ? `<button class="msg-action is-danger" data-recall-message="${index}" title="撤回" aria-label="撤回这条消息"><span class="icon icon-undo"></span></button>` : ""}
         <button class="msg-action is-danger" data-delete-message="${index}" title="删除（仅本机）" aria-label="删除这条消息"><span class="icon icon-trash"></span></button>
       </div>`;
-    return `<div class="message-row ${isMe ? "is-me" : ""}" data-msg-id="${msgId}">
+    return withDay(message, `<div class="message-row ${isMe ? "is-me" : ""}" data-msg-id="${msgId}">
       ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
       <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status"><span class="message-status-text">${escapeHtml(message.status || "已发送")}</span><span class="icon icon-check-double"></span></span>` : ""}</div></div>
       ${actions}
-    </div>`;
+    </div>`);
   }).join("");
   hydrateIcons(list);
   scrollMessages();
@@ -1460,6 +1541,12 @@ function openProfileModal(tab = "profile") {
   profileDraftColor = profile.avatarColor || "avatar-self";
   $("#profile-name-input").value = name;
   $("#profile-bio-input").value = profile.bio || "";
+  /* 用户名与 @ 名（#2）：原来这里是**写死的 @zhixia**，跟账号毫无关系。
+     现在填当前账号的真实用户名。 */
+  const unameEl = $("#profile-username-input");
+  if (unameEl) unameEl.value = currentUser?.username || "";
+  const handleEl = $("#profile-handle");
+  if (handleEl) handleEl.textContent = `@${currentUser?.username || "—"} · 栖息地账号`;
   $("#profile-display-name").textContent = name;
   /* 好友码（#12）：每人唯一、可分享，别人靠它加你。
      取不到时留占位符而不是空白 —— 空白会让人以为这块坏了。 */
@@ -1615,7 +1702,7 @@ async function sendMessage() {
   if (!conversations[activeId]) conversations[activeId] = { messages: [], media: [], files: [] };
   /* 引用信息随消息一起入库；发远端时会随正文一起加密送达对端
      （旧版只存本地，对端永远看不到引用块 —— 已经修掉）。 */
-  const outgoing = { id: newMessageId(), from: "me", text, time: nowTime(), status: "已发送" };
+  const outgoing = { id: newMessageId(), from: "me", text, ...msgStamp(), status: "已发送" };
   if (pendingQuote) outgoing.quote = { ...pendingQuote };
   conversations[activeId].messages.push(outgoing);
   input.value = "";
@@ -1980,15 +2067,33 @@ async function flushPendingOutbound(serverId) {
  * 于是同一条消息在两端有两个不同的 id，回执回来时根本对不上号。
  * 现在把发送方的 id 一并存下来，回执时才指得回去。
  */
+/**
+ * 把对方的 serverId 记进会话记录。
+ *
+ * 为什么必须存：`conversations` 是按**用户名**索引的，而用户名现在可以改（#2）。
+ * 只有 serverId（UUID）永不改变 —— 改了名字之后，靠它才能把记录重新挂到
+ * 新名字上。不存的话，「对方改了用户名」就会变成「聊天记录凭空消失」：
+ * 数据其实还在本机，但谁也查不出为什么看不到了。
+ */
+function rememberConversationOwner(key, friend) {
+  const conv = conversations[key];
+  if (!conv || !friend?.serverId) return;
+  if (conv.serverId !== friend.serverId) {
+    conv.serverId = friend.serverId;
+    persistConversations();
+  }
+}
+
 async function appendIncoming(key, text, remoteId, quote) {
   if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };
   const conversation = conversations[key];
-  const entry = { id: newMessageId(), remoteId: remoteId || undefined, from: "them", text, time: nowTime(), status: "已送达" };
+  const entry = { id: newMessageId(), remoteId: remoteId || undefined, from: "them", text, ...msgStamp(), status: "已送达" };
   /* 引用摘要是发送那一刻随载荷一起加密过来的快照（不是本地重算），
      两端显示的引用块因此一致；对端撤回原消息不影响这份快照。 */
   if (quote) entry.quote = quote;
   conversation.messages.push(entry);
   const friend = friends.find((f) => f.id === key);
+  rememberConversationOwner(key, friend);
   if (friend) {
     /* 预览与时间无论是否正在看都刷新 —— 列表停在旧摘要是「消息没到」的假象 */
     friend.preview = text;
@@ -2483,8 +2588,8 @@ async function handleFiles(files) {
     const isVisual = kind === "image" || kind === "video";
     const src = isVisual ? URL.createObjectURL(file) : "";
     const localMsg = isVisual
-      ? { id: newMessageId(), from: "me", media: { fileId: item.id, src, type: kind }, time: nowTime(), status: "已发送" }
-      : { id: newMessageId(), from: "me", file: item, time: nowTime(), status: "已发送" };
+      ? { id: newMessageId(), from: "me", media: { fileId: item.id, src, type: kind }, ...msgStamp(), status: "已发送" }
+      : { id: newMessageId(), from: "me", file: item, ...msgStamp(), status: "已发送" };
     if (isVisual) conversation.media.unshift({ fileId: item.id, src, type: kind });
     conversation.messages.push(localMsg);
     renderMessages();
@@ -2686,7 +2791,7 @@ async function assembleIncomingFile(transfer) {
   /* remoteId = 发送方那条消息的 id，已读回执靠它对上号。
      这里原先漏了（文字消息走的 appendIncoming 是有 remoteId 的），
      于是图片 / 文件永远进不了回执 —— 对方看了，发送方也一直停在「已送达」。 */
-  const message = { id: newMessageId(), remoteId: meta.mid || undefined, from: "them", time: nowTime(), status: "已送达" };
+  const message = { id: newMessageId(), remoteId: meta.mid || undefined, from: "them", ...msgStamp(), status: "已送达" };
   if (meta.voice) {
     /* 语音消息：独立成语音气泡（播放键 + 时长 + 转写文字），不进「共享文件」列表 */
     message.voice = {
@@ -3024,7 +3129,7 @@ async function sendVoiceMessage(blob, duration, transcript) {
     console.warn("[voice] 本机保存失败", error);
   }
   const message = {
-    id: newMessageId(), from: "me", time: nowTime(), status: "已发送",
+    id: newMessageId(), from: "me", ...msgStamp(), status: "已发送",
     voice: { fileId, src: URL.createObjectURL(blob), duration, transcript: transcript || "" },
   };
   conversation.messages.push(message);
@@ -3201,11 +3306,73 @@ function mapFriendList(list) {
   }));
 }
 
+/**
+ * 把本机按用户名索引的会话记录重新挂到新名字上。
+ *
+ * 为什么必须做：`conversations` 是按**用户名**索引的（历史设计），而用户名
+ * 现在可以改了（#2）。改完不重挂键的话，和这个人的聊天记录会「凭空消失」
+ * —— 数据其实还在本机，只是查不到了，比真丢了还难排查。
+ *
+ * 靠 serverId（UUID，永不变）配对，所以不依赖「知不知道对方改成了什么」。
+ * 顺带把 serverId 回填进会话记录 —— 这样**跨页面刷新**也能重挂
+ * （刷新后 friends 是空的，没有旧名字可参照，只能靠记录里存的 serverId）。
+ */
+function rekeyConversationsByServerId(oldFriends, newFriends) {
+  const oldIdByServerId = new Map((oldFriends || []).filter((f) => f?.serverId).map((f) => [f.serverId, f.id]));
+  let moved = 0;
+  const move = (fromKey, toKey) => {
+    conversations[toKey] = conversations[fromKey];
+    delete conversations[fromKey];
+    if (activeId === fromKey) activeId = toKey;
+    moved += 1;
+  };
+
+  for (const nf of newFriends || []) {
+    if (!nf?.serverId) continue;
+    /* 回填 serverId：以后刷新页面也能靠它对上 */
+    if (conversations[nf.id] && !conversations[nf.id].serverId) conversations[nf.id].serverId = nf.serverId;
+
+    const oldId = oldIdByServerId.get(nf.serverId);
+    if (oldId && oldId !== nf.id && conversations[oldId] && !conversations[nf.id]) move(oldId, nf.id);
+  }
+  /* 刷新页面后 oldFriends 是空的，这时只能靠会话记录里回填过的 serverId 找 */
+  for (const nf of newFriends || []) {
+    if (!nf?.serverId || conversations[nf.id]) continue;
+    for (const [key, conv] of Object.entries(conversations)) {
+      if (conv?.serverId === nf.serverId) { move(key, nf.id); break; }
+    }
+  }
+
+  if (moved) { persistConversations(); if (activeId) renderMessages(); }
+  return moved;
+}
+
+/** 改用户名（#2）。服务端改完，本机也要跟着改会话键，否则聊天记录会「消失」。 */
+async function changeUsername(next) {
+  const r = await api("/api/me", { __method: "PATCH", username: next }, getToken());
+  if (r.error) { showToast(r.error); return; }
+  const oldUsername = currentUser?.username;
+  currentUser = r.user || { ...currentUser, username: next };
+  if (oldUsername && oldUsername !== currentUser.username && currentUser.id) {
+    rekeyConversationsByServerId(
+      [{ id: oldUsername, serverId: currentUser.id }],
+      [{ id: currentUser.username, serverId: currentUser.id }]
+    );
+  }
+  const handleEl = $("#profile-handle");
+  if (handleEl) handleEl.textContent = `@${currentUser.username} · 栖息地账号`;
+  showToast("用户名已更新");
+  await refreshFriendList();
+}
+
 /** 重新拉好友列表（加 / 删好友之后调用） */
 async function refreshFriendList() {
   const data = await api("/api/users", null, getToken());
   if (data.error) return;
+  const old = friends;
   friends = mapFriendList(data.users);
+  /* 有人改了用户名的话，把本机会话记录跟着重挂键 */
+  rekeyConversationsByServerId(old, friends);
   renderFriends(searchQuery);
 }
 
@@ -3314,7 +3481,7 @@ async function forwardTo(friendId) {
   if (!friend) { showToast("找不到该联系人"); return; }
 
   if (!conversations[friendId]) conversations[friendId] = { messages: [], media: [], files: [] };
-  const entry = { id: newMessageId(), from: "me", time: nowTime(), status: "已发送" };
+  const entry = { id: newMessageId(), from: "me", ...msgStamp(), status: "已发送" };
   if (source.text) entry.text = source.text;
   if (source.file) entry.file = { ...source.file };
   if (source.media) entry.media = { ...source.media };
@@ -3727,6 +3894,14 @@ document.addEventListener("click", (event) => {
     $("#profile-display-name").textContent = name;
     renderSelfAvatarPreview(name);
     saveProfileToServer(profile);
+
+    /* 用户名（#2）：它是登录账号，也是别人看到的 @ 名。
+       改了之后本机按用户名索引的会话记录必须**重新挂到新名字上** ——
+       否则和别人的聊天记录会「凭空消失」（数据还在，只是键对不上了）。 */
+    const nextUsername = $("#profile-username-input").value.trim();
+    if (nextUsername && nextUsername !== currentUser?.username) {
+      changeUsername(nextUsername);
+    }
   }
   if (action === "change-password") {
     const current = $("#pwd-current").value;
@@ -4051,6 +4226,13 @@ const initializeApp = async () => {
         /* 自动登录也走完整的进入流程（含过场动画）。
            这样「刷新页面」与「手动登录」两条路径行为一致。 */
         await vaultReady;   // 进界面之前必须等保险库就绪，否则首屏读不到历史消息
+        /* 会话记录是在 vaultReady 里异步读出来的，而好友列表是**另一路并发**的。
+           两边都就绪之后才能做「按 serverId 重挂键」——
+           否则会话还没读进内存，重挂就是空转，表现是
+           「对方改了用户名，我一刷新聊天记录就没了」。
+           这是个典型的竞态：单看每一步都对，顺序不对就静默失效。 */
+        await friendsReady.catch(() => {});
+        rekeyConversationsByServerId([], friends);
         await showApp({ name: me.user.displayName || me.user.username });
         return;
       }
@@ -4083,7 +4265,15 @@ const initAfterAuth = async () => {
   friendsReady = api("/api/users", null, getToken())
     /* 服务端已把自选状态一起下发；老版本服务端没有这个字段时退回按在线离线推断。
        映射逻辑抽到 mapFriendList，与「加 / 删好友后刷新」共用同一份实现。 */
-    .then((list) => { friends = mapFriendList(list.users); })
+    .then((list) => {
+      friends = mapFriendList(list.users);
+      /* 有人改过用户名的话，把本机会话记录重新挂到新名字上。
+         刷新页面时 friends 原本是空的，所以这里靠会话记录里存的 serverId
+         配对（见 rekeyConversationsByServerId 的第二轮）。
+         ⚠️ 这一步必须在**加载路径**上也做 —— 只写在 refreshFriendList 里的话，
+         用户一刷新页面，改过名的那个人的聊天记录就又看不到了。 */
+      rekeyConversationsByServerId([], friends);
+    })
     .catch(() => { friends = []; });
 
   connectRelay();

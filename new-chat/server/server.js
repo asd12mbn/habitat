@@ -516,9 +516,18 @@ app.get("/api/me", authMiddleware, (req, res) => {
 
 /* --- 更新资料（昵称 / 签名 / 头像色） --- */
 app.patch("/api/me", apiLimiter, authMiddleware, (req, res) => {
-  const { displayName, bio, avatarColor } = req.body || {};
+  const { displayName, bio, avatarColor, username } = req.body || {};
   if (displayName !== undefined && (typeof displayName !== "string" || !displayName.trim())) {
     return res.status(400).json({ error: "昵称不能为空" });
+  }
+  /* 改用户名（#2）。它是登录账号，也是别人看到的 @ 名。
+     限制字符集：用户名会被用在本机会话索引、@ 展示等地方，
+     放开任意字符只会制造麻烦（空格、@、emoji 等）。 */
+  if (username !== undefined) {
+    const next = String(username).trim();
+    if (next === "") return res.status(400).json({ error: "用户名不能为空" });
+    const r = store.changeUsername(req.user.id, next);
+    if (!r.ok) return res.status(400).json({ error: r.reason });
   }
   const result = store.updateProfile(req.user.id, { displayName, bio, avatarColor });
   if (!result.ok) return res.status(400).json({ error: result.reason });
