@@ -2353,14 +2353,61 @@ function alertIncomingCall(friend, payload) {
 
 /** 开启「新消息通知」时立刻申请权限 —— 必须借这次点击的手势，
     否则浏览器会把请求当成自动弹窗直接拒绝，之后就再也弹不出来了。 */
+/**
+ * 申请通知权限。
+ *
+ * ⚠️ **只能在用户点击的回调里调用** —— 浏览器要求 requestPermission 必须由
+ * 用户手势触发，自动调用会被直接拒绝，而且之后再也弹不出来（不可逆）。
+ *
+ * 返回 Promise，方便调用方按结果决定后续（比如隐藏引导条）。
+ */
 function requestNotifyPermission() {
-  if (typeof Notification === "undefined" || Notification.permission !== "default") return;
+  if (typeof Notification === "undefined") {
+    showToast("这个浏览器不支持桌面通知");
+    return Promise.resolve("unsupported");
+  }
+  if (Notification.permission === "granted") return Promise.resolve("granted");
+  if (Notification.permission === "denied") {
+    showToast("通知权限之前被拒绝过 —— 需要在浏览器地址栏里手动允许");
+    return Promise.resolve("denied");
+  }
   try {
     const result = Notification.requestPermission();
     if (result && typeof result.then === "function") {
-      result.then((p) => showToast(p === "granted" ? "已开启桌面通知" : "未授予通知权限，可在浏览器地址栏里重新允许"));
+      return result.then((p) => {
+        showToast(p === "granted" ? "已开启通知，来电不会错过了" : "未授予通知权限，可在浏览器地址栏里重新允许");
+        return p;
+      });
     }
-  } catch { /* 忽略 */ }
+  } catch { /* 部分浏览器会抛错，忽略 */ }
+  return Promise.resolve("unknown");
+}
+
+/* ── 通知权限引导条 ──────────────────────────────────────
+ * 为什么需要：权限入口藏在「个人主页 → 通知」里太深，实测用户根本不知道要开，
+ * 结果切出去之后来电完全没有提醒（这正是「后台收不到来电」的直接原因之一）。
+ *
+ * 为什么是「条」而不是自动弹权限框：见 requestNotifyPermission 的说明 ——
+ * 自动调用会被浏览器拒绝且不可逆。只能引导用户点一下。
+ *
+ * 只提示一次：点了「以后再说」就记进 localStorage，不再出现。
+ */
+const NOTIFY_HINT_KEY = "habitat_notify_hint_done";
+
+function maybeShowNotifyHint() {
+  const el = $("#notify-hint");
+  if (!el) return;
+  /* 已经决定过（授权 / 拒绝）就别再提 —— 反复提醒只会让人烦 */
+  if (typeof Notification === "undefined" || Notification.permission !== "default") { el.hidden = true; return; }
+  if (getPref("notify") === false) { el.hidden = true; return; }
+  if (localStorage.getItem(NOTIFY_HINT_KEY) === "1") { el.hidden = true; return; }
+  el.hidden = false;
+}
+
+function dismissNotifyHint() {
+  try { localStorage.setItem(NOTIFY_HINT_KEY, "1"); } catch {}
+  const el = $("#notify-hint");
+  if (el) el.hidden = true;
 }
 
 /* ── 已读回执 ──────────────────────────────────────────── */
@@ -4295,6 +4342,15 @@ document.addEventListener("click", (event) => {
   if (action === "close-addfriend") closeAddFriend();
   if (action === "self-status") showMenu("status-menu", actionTarget);
   if (action === "profile-menu") showMenu("profile-menu", actionTarget);
+  /* 通知权限引导条（只出现一次，见 maybeShowNotifyHint 的说明）。
+     「开启」借这次点击的手势申请权限 —— 这是唯一合法的时机。 */
+  if (action === "enable-notify") {
+    requestNotifyPermission().then(() => dismissNotifyHint());
+  }
+  if (action === "dismiss-notify") {
+    dismissNotifyHint();
+    showToast("已跳过 —— 之后可在「个人主页 → 通知」里开启");
+  }
   /* 会话详情的「…」：展开一个菜单（#8），而不是弹一句占位提示。
      菜单里放的是「针对这个好友 / 这个会话」的低频动作。 */
   if (action === "more-contact") showMenu("contact-menu", actionTarget);
@@ -4630,6 +4686,9 @@ const initAfterAuth = async () => {
      用**表单登录**进来的是 handleLogin → showApp → initAfterAuth 这条路，
      两边都要同步，否则登录后一个 tab 都不亮。 */
   syncListViewUI();
+  /* 通知权限引导：只在「还没决定过」时出现一次。
+     放在最后 —— 要等界面就绪，用户才知道这个提示是关于什么的。 */
+  maybeShowNotifyHint();
   /* 注意：这里不再自己调 showApp()。
      进入主界面的时机由调用方（showApp / initializeApp）统一掌握，
      否则会形成 showApp → initAfterAuth → showApp 的无限递归。 */

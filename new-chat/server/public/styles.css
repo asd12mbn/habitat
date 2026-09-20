@@ -379,6 +379,18 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .message-stage::-webkit-scrollbar { width: 4px; }
 .message-stage::-webkit-scrollbar-track { background: transparent; }
 .message-stage::-webkit-scrollbar-thumb { background: #d0d8d3; border-radius: 4px; }
+/* 通知权限引导条（说明见 index.html）。
+   紧凑、可忽略 —— 它只出现一次，但不能因此挡住好友列表。 */
+.notify-hint { align-items: center; background: var(--green-soft); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; padding: 10px 12px; }
+.notify-hint[hidden] { display: none; }
+.notify-hint-icon { color: var(--green-dark); flex: 0 0 auto; }
+.notify-hint-icon .icon { height: 17px; width: 17px; }
+.notify-hint-copy { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.notify-hint-copy strong { color: var(--green-dark); font-size: 12px; }
+.notify-hint-copy span { color: var(--muted); font-size: 10px; margin-top: 2px; }
+.notify-hint .primary-button { font-size: 11px; padding: 5px 12px; width: auto; }
+.notify-hint .text-button { font-size: 11px; }
+
 /* 日期分层：每个「换天」的位置插一条，文案由 app.js 的 messageDayLabel 现算。
    原来这里对应的是一条写死在 HTML 里的「写死的日期」——
    永远不变、手机端还看不到，用户报的就是那个。 */

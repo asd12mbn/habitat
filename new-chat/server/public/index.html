@@ -149,6 +149,23 @@
         </div>
 
         <div class="sidebar-section">
+          <!-- 通知权限引导条。
+               为什么需要：权限入口藏在「个人主页 → 通知」里太深，实测用户根本
+               不知道要开，结果切出去之后来电完全没有提醒。
+               为什么不能自动弹权限框：浏览器要求 requestPermission 必须由
+               **用户手势**触发，自动调用会被直接拒绝，而且之后再也弹不出来 ——
+               所以只能用这条横幅引导用户点一下。
+               只出现一次：点了「以后再说」就记下来，不再打扰。 -->
+          <div class="notify-hint" id="notify-hint" hidden>
+            <span class="notify-hint-icon"><span class="icon icon-bell"></span></span>
+            <div class="notify-hint-copy">
+              <strong>开启通知，来电不错过</strong>
+              <span>切到别的应用时也能收到提醒</span>
+            </div>
+            <button class="primary-button small" data-action="enable-notify">开启</button>
+            <button class="text-button" data-action="dismiss-notify">以后再说</button>
+          </div>
+
           <div class="section-heading">
             <span>消息</span>
             <button class="icon-button small" title="添加好友" aria-label="添加好友" data-action="add-friend">
