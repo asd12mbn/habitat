@@ -3880,6 +3880,14 @@ async function connectRelay() {
       const typingFriend = friends.find((f) => f.serverId === fromId);
       const typingKey = typingFriend ? typingFriend.id : fromId;
       if (typingKey === activeId) {
+        /* 头像和名字必须跟着**正在输入的那个人**走。
+           之前这两处写死在 index.html 里（「沈」/「沈砚正在输入」）——
+           不管谁在输入都显示同一个名字，等于一句无意义的提示。
+           取法与 onCallOffer 里的 #incoming-avatar 保持一致。 */
+        const typingAvatar = $("#typing-avatar");
+        const typingText = $("#typing-text");
+        if (typingAvatar) typingAvatar.textContent = typingFriend?.avatar || "友";
+        if (typingText) typingText.textContent = `${typingFriend?.name || "对方"}正在输入`;
         $("#typing-indicator").classList.add("is-visible");
         clearTimeout(_typingTimer);
         _typingTimer = setTimeout(() => $("#typing-indicator").classList.remove("is-visible"), 2000);

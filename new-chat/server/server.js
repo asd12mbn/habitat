@@ -375,8 +375,11 @@ app.post("/api/auth/register", authLimiter, (req, res) => {
     return res.status(400).json({ error: "用户名和密码不能为空" });
   }
   const name = username.trim();
+  /* 只说明「格式不对」，不把校验规则原样贴出来 —— 和头像那条同一个原则：
+     服务端的白名单没必要主动公开。本项目的注册入口默认是关闭的
+     （ALLOW_REGISTER=false），所以这条提示几乎不会被真人看到。 */
   if (!/^[A-Za-z0-9_.-]{2,32}$/.test(name)) {
-    return res.status(400).json({ error: "用户名需为 2-32 位字母、数字、下划线、点或短横线" });
+    return res.status(400).json({ error: "用户名格式不正确" });
   }
   if (password.length < 6) return res.status(400).json({ error: "密码至少 6 位" });
   if (password.length > 128) return res.status(400).json({ error: "密码过长" });
@@ -432,13 +435,18 @@ app.patch("/api/me", apiLimiter, authMiddleware, (req, res) => {
   res.json({ user: result.user });
 });
 
-/* --- 上传头像（data URL，限制体积，避免塞爆数据库） --- */
+/* --- 上传头像（data URL，限制体积，避免塞爆数据库） ---
+ *
+ * 错误信息只说「哪里不对」，不列举「支持什么」。
+ * 原先是「仅支持 PNG / JPG / WebP / GIF 图片」—— 这句话把服务端的
+ * 白名单原样交了出去，等于附赠一份可用于试探上传绕过的格式清单。
+ * 用户真正需要的只是「这个格式不行」，换一个再传就是。 */
 app.post("/api/me/avatar", apiLimiter, authMiddleware, (req, res) => {
   const { avatar } = req.body || {};
-  if (typeof avatar !== "string") return res.status(400).json({ error: "头像数据格式不正确" });
-  if (avatar.length > 400_000) return res.status(413).json({ error: "头像图片过大，请换一张更小的" });
+  if (typeof avatar !== "string") return res.status(400).json({ error: "图片格式不正确" });
+  if (avatar.length > 400_000) return res.status(413).json({ error: "图片过大" });
   if (avatar && !/^data:image\/(png|jpe?g|webp|gif);base64,/.test(avatar)) {
-    return res.status(400).json({ error: "仅支持 PNG / JPG / WebP / GIF 图片" });
+    return res.status(400).json({ error: "不支持该格式" });
   }
   res.json({ user: store.setAvatar(req.user.id, avatar) });
 });
