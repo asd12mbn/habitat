@@ -170,6 +170,24 @@ else
   warn "系统里没有 $APP_USER 用户，跳过 chown"
 fi
 
+# ───────── ⑤b 依赖 ─────────
+hr "⑤b 安装依赖"
+# package.json 里新增依赖时必须装一次（比如 Web Push 用的 web-push）。
+# ⚠️ 不装的话**不会启动报错** —— 是 require 在运行时失败，
+#    表现为「功能静默不可用」，比启动就崩更难排查。
+# 装失败不中断更新：核心功能不受影响，只是那一项用不了。
+if [ -f "$APP_DIR/package.json" ]; then
+  if command -v npm >/dev/null 2>&1; then
+    if (cd "$APP_DIR" && npm install --omit=dev --no-audit --no-fund >/dev/null 2>&1); then
+      ok "依赖已就绪"
+    else
+      warn "npm install 失败 —— 新功能可能不可用，其它功能不受影响"
+    fi
+  else
+    warn "找不到 npm，跳过依赖安装"
+  fi
+fi
+
 # ───────── ⑥ 校验 ─────────
 hr "⑥ 校验 hash（这一步才是关键）"
 
@@ -202,7 +220,7 @@ check() {
 }
 
 for f in "${FILES[@]}"; do check "$f"; done
-for f in src/config.js src/relay.js src/store.js public/app.js public/index.html public/styles.css public/relay-client.js; do check "$f"; done
+for f in src/config.js src/relay.js src/store.js src/push.js public/app.js public/index.html public/styles.css public/relay-client.js public/sw.js; do check "$f"; done
 
 # 校验完了，这时才能安全清理临时解压目录
 [ -n "$TMP" ] && rm -rf "$TMP"

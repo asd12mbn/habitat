@@ -41,6 +41,7 @@ const rateLimit = require("express-rate-limit");
 
 const CONFIG = require("./src/config");
 const store = require("./src/store");
+const push = require("./src/push");
 const { createRelayServer } = require("./src/relay");
 
 const app = express();
@@ -515,6 +516,33 @@ app.get("/api/me", authMiddleware, (req, res) => {
 });
 
 /* --- 更新资料（昵称 / 签名 / 头像色） --- */
+/* --- Web Push：让「应用不在前台」时也能收到来电提醒 ---
+ *
+ * 订阅流程：
+ *   1. 前端 GET /api/push/key 拿 VAPID 公钥
+ *   2. pushManager.subscribe({ applicationServerKey: 公钥 }) 拿到订阅
+ *   3. POST /api/push/subscribe 把订阅交给服务端存下来
+ * 之后对方离线（页面被冻结或关掉）时，服务端就能通过推送服务
+ * 把提醒送到系统通知栏 —— 那是页面内任何手段都够不到的场景。
+ */
+app.get("/api/push/key", apiLimiter, authMiddleware, (req, res) => {
+  res.json({ available: push.isAvailable(), key: push.getPublicKey() });
+});
+
+app.post("/api/push/subscribe", apiLimiter, authMiddleware, (req, res) => {
+  if (!push.isAvailable()) return res.status(503).json({ error: "服务端未启用 Web Push" });
+  if (!push.saveSubscription(req.user.id, req.body || {})) {
+    return res.status(400).json({ error: "订阅信息不完整" });
+  }
+  res.json({ ok: true });
+});
+
+app.post("/api/push/unsubscribe", apiLimiter, authMiddleware, (req, res) => {
+  const endpoint = String((req.body || {}).endpoint || "");
+  if (endpoint) push.removeSubscription(endpoint);
+  res.json({ ok: true });
+});
+
 app.patch("/api/me", apiLimiter, authMiddleware, (req, res) => {
   const { displayName, bio, avatarColor, username } = req.body || {};
   if (displayName !== undefined && (typeof displayName !== "string" || !displayName.trim())) {

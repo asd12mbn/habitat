@@ -2,6 +2,7 @@ const { WebSocketServer } = require("ws");
 const crypto = require("crypto");
 const CONFIG = require("./config");
 const store = require("./store");
+const push = require("./push");
 
 /* WebRTC 信令类型：属于连接建立的必需握手，不能参与普通消息限流，
    否则「发完消息立刻拨号」这类场景会因 200ms 间隔被丢弃，导致对方不响铃。
@@ -330,10 +331,22 @@ function createRelayServer(httpServer) {
           return;
         }
         case "call-offer":
-        case "call-answer":
+        case "call-answer": {
           if (!envelope.payload) return;
-          relayMessage(userId, envelope.to, { type: envelope.type, from: userId, payload: envelope.payload });
+          const delivered = relayMessage(userId, envelope.to, { type: envelope.type, from: userId, payload: envelope.payload });
+          /* 对方离线（页面被冻结 / 已关掉）时，推一条系统通知 ——
+             这是他唯一还能收到提醒的方式，页面内的铃声/震动/通知全都依赖页面活着。
+
+             只有**主叫的 offer** 值得推：answer / ice / end 都是通话建立之后的事，
+             对方不在线的话本来也没有意义。
+             fire-and-forget —— 推送慢或失败绝不能拖住信令转发。 */
+          if (envelope.type === "call-offer" && !delivered) {
+            notifyOfflineCall(envelope.to, envelope.payload).catch((error) => {
+              console.warn("[push] 离线来电提醒失败", error?.message || error);
+            });
+          }
           return;
+        }
       }
       return;
     }
@@ -453,6 +466,27 @@ function createRelayServer(httpServer) {
   /* ---------- 中继与广播 ---------- */
 
   /** 返回 true 表示已实时投递，false 表示已入离线队列 */
+  /**
+   * 对方离线时的来电提醒（走 Web Push）。
+   *
+   * ⚠️ 推送正文**刻意不带对方的名字**。
+   * Web Push 的载荷必须交给推送服务（FCM / APNs / Mozilla）投递，服务端能看到内容。
+   * 这个 App 的立身之本是端到端加密 —— 把昵称通过第三方明文发出去，
+   * 和「服务器读不到你的消息」这个承诺自相矛盾。
+   * 所以只说「有人邀请你语音/视频通话」，是谁等用户打开应用后自己看。
+   * （代价是通知栏信息少一点；这是刻意的取舍，不是遗漏。）
+   */
+  async function notifyOfflineCall(toUserId, payload) {
+    if (!push.isAvailable()) return;
+    await push.sendToUser(toUserId, {
+      kind: "call",
+      title: payload?.video ? "有人邀请你视频通话" : "有人邀请你语音通话",
+      body: "打开应用即可接听",
+      tag: "habitat-call",
+      url: "/",
+    });
+  }
+
   function relayMessage(fromUserId, toUserId, message) {
     const target = store.online.get(toUserId);
     if (target && target.ws && target.ws.readyState === 1) {

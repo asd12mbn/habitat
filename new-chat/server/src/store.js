@@ -136,6 +136,32 @@ ensureColumn("users", "code", "TEXT");
 ensureColumn("sessions", "lastSeenAt", "INTEGER");
 ensureColumn("sessions", "expiresAt", "INTEGER");
 
+/* ---------- Web Push 订阅 ----------
+ * 每条订阅 = 一个浏览器实例（endpoint 唯一）。同一个人可能手机、电脑都订阅，
+ * 所以是一对多。
+ *
+ * 为什么 keys 存成 JSON 文本：它是 { p256dh, auth } 两个 base64 字符串，
+ * 拆成两列没有额外好处，反而多一处要同步。
+ * endpoint 做主键 —— 推送服务端就是用它标识设备的，重复订阅必然同值。
+ */
+db.exec(`
+  CREATE TABLE IF NOT EXISTS push_subs (
+    endpoint TEXT PRIMARY KEY,
+    userId TEXT NOT NULL,
+    keys TEXT NOT NULL,
+    createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_push_user ON push_subs(userId);
+
+  /* 通用键值设置表。目前只用来放 VAPID 密钥 ——
+     它必须**跨重启稳定**：换一次密钥，所有已订阅的浏览器都会失效，
+     而且推送服务端只会静默拒收，用户完全看不出原因。 */
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+`);
+
 /* ---------- 好友码（#12） ----------
  * 每人一个**唯一、短、可分享**的号码，用来加好友。
  *
@@ -328,8 +354,46 @@ class Store {
     return { ok: true };
   }
 
-  changePassword(id, oldPassword, newPassword) {
-    const user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
+  /* ---------- Web Push：订阅与设置 ---------- */
+
+  /** 保存/更新一条推送订阅（同一 endpoint 重复提交就覆盖，换账号也覆盖） */
+  savePushSub(userId, sub) {
+    if (!userId || !sub?.endpoint) return false;
+    db.prepare(`
+      INSERT INTO push_subs (endpoint, userId, keys, createdAt) VALUES (?, ?, ?, ?)
+      ON CONFLICT(endpoint) DO UPDATE SET userId = excluded.userId, keys = excluded.keys
+    `).run(sub.endpoint, userId, JSON.stringify(sub.keys || {}), Date.now());
+    return true;
+  }
+
+  deletePushSub(endpoint) {
+    if (!endpoint) return 0;
+    return db.prepare("DELETE FROM push_subs WHERE endpoint = ?").run(endpoint).changes;
+  }
+
+  /** 某个用户的全部订阅（他可能同时有手机和电脑） */
+  getPushSubs(userId) {
+    return db
+      .prepare("SELECT endpoint, keys FROM push_subs WHERE userId = ?")
+      .all(userId)
+      .map((row) => ({ endpoint: row.endpoint, keys: JSON.parse(row.keys || "{}") }))
+      /* 缺 p256dh / auth 的订阅根本推不出去，早点滤掉省得每次都白跑一次加密 */
+      .filter((s) => s.keys && s.keys.p256dh && s.keys.auth);
+  }
+
+  getSetting(key) {
+    const row = db.prepare("SELECT value FROM app_settings WHERE key = ?").get(key);
+    return row ? row.value : null;
+  }
+
+  setSetting(key, value) {
+    db.prepare(`
+      INSERT INTO app_settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key, String(value));
+  }
+
+  changePassword(id, oldPassword, newPassword) {    const user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
     if (!user) return { ok: false, reason: "用户不存在" };
 
     const ok = isBcryptHash(user.password)

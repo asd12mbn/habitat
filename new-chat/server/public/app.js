@@ -2355,6 +2355,81 @@ function alertIncomingCall(friend, payload) {
 
 /** 开启「新消息通知」时立刻申请权限 —— 必须借这次点击的手势，
     否则浏览器会把请求当成自动弹窗直接拒绝，之后就再也弹不出来了。 */
+/* ── Web Push：让应用不在前台时也能收到来电提醒 ────────────
+ *
+ * 为什么需要：页面内的铃声/震动/通知都要求**页面还活着**。手机系统切走一会儿
+ * 就冻结后台页面，再久一点直接杀掉 —— 那一刻页面内所有手段全部失效。
+ * Web Push 由推送服务投递到系统，页面死活与它无关。
+ *
+ * 三个前置条件，缺一个都会静默失败（所以下面每一步都要明确返回原因）：
+ *   · 浏览器支持 Service Worker + PushManager（iOS 必须装成 PWA）
+ *   · 通知权限已授予（没授权时 subscribe 会被直接拒绝）
+ *   · 服务端启用了 Web Push（没装 web-push 库时 available=false）
+ */
+
+/** VAPID 公钥是 base64url 字符串，subscribe 要的是 Uint8Array */
+function urlBase64ToUint8Array(base64) {
+  const padding = "=".repeat((4 - (base64.length % 4)) % 4);
+  const raw = atob((base64 + padding).replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function pushSupported() {
+  return "serviceWorker" in navigator && "PushManager" in window;
+}
+
+/**
+ * 让推送订阅收敛到「与当前权限状态一致」。
+ *
+ * 订阅是**幂等**的：已经订阅过再调一次不会重复注册。所以可以放心地在
+ * 每次登录、每次改通知设置之后都调一遍，让它自己收敛 —— 不用去记
+ * 「上次有没有订阅成功」，那种状态最容易和现实脱节。
+ */
+async function syncPushSubscription() {
+  if (!pushSupported()) return { ok: false, reason: "unsupported" };
+  if (getPref("notify") === false) return unsubscribePush();
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+    return { ok: false, reason: "no-permission" };
+  }
+  try {
+    const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    const info = await api("/api/push/key", null, getToken());
+    if (!info || info.error || !info.available || !info.key) return { ok: false, reason: "server-disabled" };
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        /* 浏览器强制要求：每条推送都必须展示一条通知，
+           不声明这个会直接抛错（防止站点拿推送偷偷干别的事）。 */
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(info.key),
+      });
+    }
+    const saved = await api("/api/push/subscribe", sub.toJSON(), getToken());
+    return saved && !saved.error ? { ok: true } : { ok: false, reason: "save-failed" };
+  } catch (error) {
+    console.warn("[push] 订阅失败", error);
+    return { ok: false, reason: error?.name || "error" };
+  }
+}
+
+async function unsubscribePush() {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = await reg?.pushManager?.getSubscription();
+    if (!sub) return { ok: true };
+    const endpoint = sub.endpoint;
+    await sub.unsubscribe();
+    await api("/api/push/unsubscribe", { endpoint }, getToken());
+    return { ok: true };
+  } catch (error) {
+    console.warn("[push] 退订失败", error);
+    return { ok: false };
+  }
+}
+
 /**
  * 申请通知权限。
  *
@@ -4179,7 +4254,9 @@ document.addEventListener("click", (event) => {
     settingRow.querySelector(".toggle")?.classList.toggle("is-on", on);
     if (key === "dark") applyTheme();
     /* 开通知必须借这次点击的手势申请权限，晚了浏览器就不给弹了 */
-    if (key === "notify" && on) requestNotifyPermission();
+    if (key === "notify" && on) requestNotifyPermission().then(() => { refreshNotifyPermissionRow(); syncPushSubscription(); });
+    /* 关掉「新消息通知」时也要退订 —— 否则用户以为关掉了，系统通知栏照旧响 */
+    if (key === "notify" && !on) unsubscribePush().then(() => refreshNotifyPermissionRow());
     /* 关掉「已读回执」只是不再向外发，不影响本机显示 */
     if (key === "readReceipt") showToast(on ? "对方可以看到你是否已读" : "对方不会再看到已读状态");
     /* 「在线状态可见」原来是个死开关：能切、能存，但没有任何效果。
@@ -4519,7 +4596,7 @@ document.addEventListener("click", (event) => {
   /* 通知权限引导条（只出现一次，见 maybeShowNotifyHint 的说明）。
      「开启」借这次点击的手势申请权限 —— 这是唯一合法的时机。 */
   if (action === "enable-notify") {
-    requestNotifyPermission().then(() => dismissNotifyHint());
+    requestNotifyPermission().then(() => { dismissNotifyHint(); refreshNotifyPermissionRow(); syncPushSubscription(); });
   }
   if (action === "dismiss-notify") {
     dismissNotifyHint();
@@ -4531,7 +4608,12 @@ document.addEventListener("click", (event) => {
   if (action === "notify-permission") {
     const info = notifyPermissionState();
     if (info.actionable) {
-      requestNotifyPermission().then(() => { refreshNotifyPermissionRow(); maybeShowNotifyHint(); });
+      requestNotifyPermission().then(() => {
+        refreshNotifyPermissionRow();
+        maybeShowNotifyHint();
+        /* 拿到权限后立刻把推送订阅补上 —— 这是「应用关掉也能收到来电」的前提 */
+        syncPushSubscription();
+      });
     } else {
       showToast(info.title + " —— " + info.sub);
     }
@@ -4558,6 +4640,7 @@ document.addEventListener("click", (event) => {
       canNotify ? "系统通知 ✓" : "系统通知 ✗（此浏览器不支持）",
       "铃声 ✓",
       canVibrate ? "震动 ✓" : "震动 ✗（此浏览器不支持）",
+      pushSupported() ? "后台推送 ✓" : "后台推送 ✗（此浏览器不支持）",
     ];
     showToast("测试提醒：" + parts.join(" · "));
   }
@@ -4896,6 +4979,10 @@ const initAfterAuth = async () => {
   /* 通知权限引导：只在「还没决定过」时出现一次。
      放在最后 —— 要等界面就绪，用户才知道这个提示是关于什么的。 */
   maybeShowNotifyHint();
+  /* 让推送订阅收敛到当前权限状态。
+     权限已经授予的老用户换设备/清数据后，靠这一步自动补上订阅，
+     不用他再去设置里手动点一遍。 */
+  syncPushSubscription().catch(() => {});
   /* 注意：这里不再自己调 showApp()。
      进入主界面的时机由调用方（showApp / initializeApp）统一掌握，
      否则会形成 showApp → initAfterAuth → showApp 的无限递归。 */

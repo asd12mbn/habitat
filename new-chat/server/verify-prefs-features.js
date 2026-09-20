@@ -70,8 +70,13 @@ check("提示音：在收到消息时被调用",
 check("桌面通知：读 notify 开关", /getPref\("notify"\) === false/.test(app), "");
 check("桌面通知：在收到消息时被调用",
   /async function appendIncoming\([\s\S]{0,1400}?notifyIncoming\(/.test(app), "");
+/* 开通知必须借这次点击的手势申请权限，晚了浏览器就不给弹了。
+   现在申请完还会顺带同步 Web Push 订阅（.then 里），所以断言放宽成
+   「在 notify 开关打开的分支里调用了 requestNotifyPermission」。 */
 check("开启通知时借点击手势申请权限（否则会被浏览器永久拒绝）",
-  /key === "notify" && on\) requestNotifyPermission\(\);/.test(app), "");
+  /key === "notify" && on\)\s*requestNotifyPermission\(\)/.test(app), "");
+check("关掉通知时会退订 Web Push（否则关掉了通知栏照旧响）",
+  /key === "notify" && !on\)\s*unsubscribePush\(\)/.test(app), "");
 
 check("已读回执：读 readReceipt 开关", /getPref\("readReceipt"\) === false/.test(app), "");
 check("已读回执：切到会话时补发", /sendReadReceipts\(id\);/.test(app), "");
