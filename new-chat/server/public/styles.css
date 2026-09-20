@@ -413,6 +413,23 @@ html.dark { --chat-bg-scrim: rgba(26, 31, 28, .84); }
 /* 自定义空状态形象：和内置卡通保持同样的显示尺寸 */
 .chibi-custom { height: 100%; object-fit: contain; width: 100%; }
 
+/* ── 好友分组（#7）──
+   分组标题做得很轻（小字、灰、无背景）：它是**分隔**，不是内容 ——
+   做重了会把真正要看的好友压下去。 */
+.group-heading { align-items: center; color: var(--muted); display: flex; font-size: 11px; gap: 6px; padding: 12px 10px 4px; }
+.group-heading .icon { flex: 0 0 auto; height: 12px; width: 12px; }
+.group-heading .group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-heading .group-count { flex: 0 0 auto; font-size: 10px; }
+.group-heading.is-loose { color: #9ba59f; }
+.group-heading .group-del { background: transparent; border: 0; color: var(--muted); cursor: pointer; flex: 0 0 auto; opacity: 0; padding: 2px; transition: opacity .15s ease; }
+.group-heading:hover .group-del { opacity: 1; }
+.group-heading .group-del:hover { color: #c0574a; }
+/* 触屏没有 hover —— 不给它常显的话，手机上永远删不掉分组 */
+@media (hover: none) { .group-heading .group-del { opacity: .55; } }
+.group-empty { color: var(--muted); font-size: 11px; padding: 2px 10px 6px 26px; }
+/* 分组选择菜单里的小标题 */
+.context-menu-title { color: var(--muted); font-size: 11px; padding: 8px 12px 4px; }
+
 /* ── 通话记录（#3）──
    居中的一条窄卡片。刻意**不做成左右气泡**：通话没有「谁说给谁听」的
    方向性，做成气泡反而让人去猜哪边是发起方。

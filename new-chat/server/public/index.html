@@ -169,6 +169,9 @@
 
           <div class="section-heading">
             <span>消息</span>
+            <button class="icon-button small" title="新建分组" aria-label="新建分组" data-action="new-group">
+              <span class="icon icon-users"></span>
+            </button>
             <button class="icon-button small" title="添加好友" aria-label="添加好友" data-action="add-friend">
               <span class="icon icon-plus"></span>
               <i class="addfriend-badge" hidden></i>
@@ -408,10 +411,16 @@
       <button class="context-menu-item" data-cm-action="clear">
         <span class="icon icon-trash"></span><span>清空聊天记录</span>
       </button>
+      <button class="context-menu-item" data-cm-action="group">
+        <span class="icon icon-users"></span><span>设置分组</span>
+      </button>
       <button class="context-menu-item danger" data-cm-action="delete">
         <span class="icon icon-x"></span><span>删除会话</span>
       </button>
     </div>
+    <!-- 选分组的小菜单（#7）。从右键菜单里点出来后居中显示 ——
+         那个锚点菜单已经关掉了，没有可靠的定位目标。 -->
+    <div class="context-menu" id="group-picker" role="menu" hidden></div>
     <div class="context-menu" id="status-menu" role="menu" hidden>
       <button class="context-menu-item" role="menuitem" data-status="online"><span class="status-dot is-online"></span><span>在线</span></button>
       <button class="context-menu-item" role="menuitem" data-status="away"><span class="status-dot is-away"></span><span>离开</span></button>

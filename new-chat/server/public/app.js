@@ -757,6 +757,119 @@ function truncateText(text, max) {
 /** 生成消息唯一 id，供引用 / 撤回定位使用 */
 const newMessageId = () => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
+/* ── 好友分组（#7）──────────────────────────────────────────
+ *
+ * 分组是「我怎么看我的好友」，属于本机私有数据 ——
+ * 和备注一样存 localStorage，不上传服务器。
+ *
+ * ★ 为什么拆成两份存
+ *   habitat_groups        分组的名称与顺序（数组，顺序即展示顺序）
+ *   habitat_friend_groups 好友 → 分组 id 的映射
+ *   合成一份的话，「删掉一个分组」就要遍历所有好友去清理残留，
+ *   而这种清理最容易漏 —— 漏了就会出现「好友挂在一个不存在的分组上，
+ *   从此在列表里彻底看不见」。
+ */
+const GROUPS_KEY = "habitat_groups";
+const FRIEND_GROUP_KEY = "habitat_friend_groups";
+
+function readGroups() {
+  try {
+    const v = JSON.parse(localStorage.getItem(GROUPS_KEY) || "[]");
+    return Array.isArray(v) ? v.filter((g) => g && g.id && g.name) : [];
+  } catch { return []; }
+}
+function writeGroups(list) {
+  try { localStorage.setItem(GROUPS_KEY, JSON.stringify(list)); } catch { showToast("本机存储不可用，分组没能保存"); }
+}
+function readFriendGroups() {
+  try {
+    const v = JSON.parse(localStorage.getItem(FRIEND_GROUP_KEY) || "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch { return {}; }
+}
+function writeFriendGroups(map) {
+  try { localStorage.setItem(FRIEND_GROUP_KEY, JSON.stringify(map)); } catch { showToast("本机存储不可用，分组没能保存"); }
+}
+function groupOf(friendId) { return readFriendGroups()[friendId] || ""; }
+function setFriendGroup(friendId, groupId) {
+  const map = readFriendGroups();
+  if (groupId) map[friendId] = groupId; else delete map[friendId];
+  writeFriendGroups(map);
+}
+
+function createGroup() {
+  const input = window.prompt("新分组的名称");
+  if (input === null) return;
+  const name = input.trim();
+  if (!name) return;
+  const list = readGroups();
+  if (list.some((g) => g.name === name)) { showToast("已经有同名分组了"); return; }
+  list.push({ id: newMessageId(), name });
+  writeGroups(list);
+  renderFriends();
+  showToast(`已创建分组「${name}」`);
+}
+
+function renameGroup(groupId) {
+  const list = readGroups();
+  const g = list.find((x) => x.id === groupId);
+  if (!g) return;
+  const input = window.prompt("分组的新名称", g.name);
+  if (input === null) return;
+  const name = input.trim();
+  if (!name || name === g.name) return;
+  g.name = name;
+  writeGroups(list);
+  renderFriends();
+  showToast("分组已重命名");
+}
+
+function deleteGroup(groupId) {
+  const list = readGroups();
+  const g = list.find((x) => x.id === groupId);
+  if (!g) return;
+  if (!window.confirm(`删除分组「${g.name}」？组里的好友会回到「未分组」，不会被删除。`)) return;
+  writeGroups(list.filter((x) => x.id !== groupId));
+  /* 把组里的好友清回未分组 —— 不清的话他们挂在一个已不存在的分组上 */
+  const map = readFriendGroups();
+  let moved = 0;
+  for (const [fid, gid] of Object.entries(map)) {
+    if (gid === groupId) { delete map[fid]; moved += 1; }
+  }
+  if (moved) writeFriendGroups(map);
+  renderFriends();
+  showToast(`已删除分组「${g.name}」${moved ? `，${moved} 位好友回到未分组` : ""}`);
+}
+
+/** 给某个好友选分组（弹出一个小菜单，居中显示） */
+function openGroupPicker(friendId) {
+  const friend = friends.find((f) => f.id === friendId);
+  if (!friend) return;
+  const groups = readGroups();
+  const current = groupOf(friendId);
+  const menu = $("#group-picker");
+  if (!menu) return;
+  menu.innerHTML = `
+    <div class="context-menu-title">把「${escapeHtml(friend.name)}」放到</div>
+    <button class="context-menu-item" data-group-set=""><span class="icon icon-${current ? "users" : "check"}"></span><span>不分组</span></button>
+    ${groups.map((g) => `<button class="context-menu-item" data-group-set="${escapeHtml(g.id)}"><span class="icon icon-${g.id === current ? "check" : "users"}"></span><span>${escapeHtml(g.name)}</span></button>`).join("")}
+    <button class="context-menu-item" data-group-new="1"><span class="icon icon-plus"></span><span>新建分组…</span></button>`;
+  hydrateIcons(menu);
+  /* 居中显示：这个菜单是从另一个菜单里点出来的，那个锚点已经关掉了，
+     没有可靠的定位目标 —— 居中反而更稳。 */
+  menu.style.left = "50%";
+  menu.style.top = "50%";
+  menu.style.transform = "translate(-50%, -50%)";
+  menu.hidden = false;
+  menu.dataset.friendId = friendId;
+}
+
+function closeGroupPicker() {
+  const menu = $("#group-picker");
+  if (menu) { menu.hidden = true; menu.style.transform = ""; }
+}
+
+
 const MEDIA_LABEL = { image: "图片", video: "视频", audio: "音频" };
 
 /* 待发送的引用。点「引用」时写入，发送后清空。
@@ -1212,8 +1325,8 @@ function renderFriends(query = $("#friend-search")?.value || "") {
       <span class="unread-count">${pendingRequests.length}</span>
     </button>` : "";
 
-  $("#friend-list").innerHTML = (newFriendRow || visible.length) ? newFriendRow + visible.map((friend) => {
-    return `
+  /* 一行好友。抽出来是因为分组渲染要按组分批调用它（#7）。 */
+  const rowFor = (friend) => `
     <button class="friend-item ${friend.id === activeId ? "is-active" : ""}" data-friend="${friend.id}">
       <div class="avatar ${friend.color} ${avatarStatusClass(friend)}">${escapeHtml(friend.avatar)}</div>
       <div class="friend-info">
@@ -1221,8 +1334,47 @@ function renderFriends(query = $("#friend-search")?.value || "") {
         <span class="friend-preview">${escapeHtml(contacts ? statusView(friend).label : (friend.preview || statusView(friend).label))}</span>
       </div>
       ${contacts ? "" : (friend.unread ? `<span class="unread-count">${friend.unread}</span>` : "")}
-    </button>
-  `; }).join("") : `<div class="empty-media">${contacts ? "还没有好友，点上面的「+」添加" : "没有匹配的好友"}</div>`;
+    </button>`;
+
+  /* 分组视图（#7）：只在「好友」语境下分段 ——
+     手机端「消息」板块是按时序的会话列表，塞分组标题会把时序打乱。
+     桌面端侧栏本身就是好友列表，所以恒用分组视图。
+     搜索时也不分段：那时候用户要的是「找到那个人」，不是「他属于哪组」。 */
+  const groups = readGroups();
+  const showGroups = (contactsView || !isMobile) && !needle && groups.length;
+
+  if (showGroups) {
+    const map = readFriendGroups();
+    const byGroup = new Map(groups.map((g) => [g.id, []]));
+    const loose = [];
+    for (const f of visible) {
+      const gid = map[f.id];
+      /* 挂在不存在的分组上的好友要落到「未分组」——
+         否则他们会从列表里彻底消失（分组标题渲染不出来，人也不在任何一组）。 */
+      if (gid && byGroup.has(gid)) byGroup.get(gid).push(f);
+      else loose.push(f);
+    }
+    const rows = [newFriendRow];
+    for (const g of groups) {
+      const members = byGroup.get(g.id);
+      rows.push(`<div class="group-heading" data-group-id="${escapeHtml(g.id)}" title="点击重命名">
+        <span class="icon icon-users"></span>
+        <span class="group-name">${escapeHtml(g.name)}</span>
+        <span class="group-count">${members.length}</span>
+        <button class="group-del" data-group-del="${escapeHtml(g.id)}" title="删除分组" aria-label="删除分组"><span class="icon icon-x"></span></button>
+      </div>`);
+      rows.push(members.length ? members.map(rowFor).join("") : `<div class="group-empty">这个分组还没有好友</div>`);
+    }
+    if (loose.length) {
+      rows.push(`<div class="group-heading is-loose"><span class="icon icon-users"></span><span class="group-name">未分组</span><span class="group-count">${loose.length}</span></div>`);
+      rows.push(loose.map(rowFor).join(""));
+    }
+    $("#friend-list").innerHTML = rows.join("");
+  } else {
+    $("#friend-list").innerHTML = (newFriendRow || visible.length)
+      ? newFriendRow + visible.map(rowFor).join("")
+      : `<div class="empty-media">${contacts ? "还没有好友，点上面的「+」添加" : "没有匹配的好友"}</div>`;
+  }
   /* ⚠️ 计数必须在这里同步 —— 原来 updateFilterCounts 只在初始化时调过一次，
      收到新消息重渲染列表时**不会更新**，于是「未读」那个数字一直是旧的，
      表现就是「有气泡但未读分组里没有」。 */
@@ -4546,6 +4698,9 @@ document.addEventListener("click", (event) => {
     if (cmAction.dataset.cmAction === "clear" && contextFriendId) {
       clearConversation(contextFriendId);
     }
+    if (cmAction.dataset.cmAction === "group" && contextFriendId) {
+      openGroupPicker(contextFriendId);
+    }
     hideContextMenu();
     return;
   }
@@ -4850,6 +5005,33 @@ document.addEventListener("click", (event) => {
   }
   /* add-friend 的唯一分支：收起抽屉 + 提示。
      按钮同时出现在导航 FAB 与空状态里，收起抽屉对两者都成立。 */
+  /* ── 好友分组（#7）── */
+  if (action === "new-group") { createGroup(); return; }
+  const groupDel = event.target.closest("[data-group-del]");
+  if (groupDel) { deleteGroup(groupDel.dataset.groupDel); return; }
+  const groupHead = event.target.closest(".group-heading[data-group-id]");
+  if (groupHead) { renameGroup(groupHead.dataset.groupId); return; }
+  const groupSet = event.target.closest("#group-picker [data-group-set]");
+  if (groupSet) {
+    const fid = $("#group-picker").dataset.friendId;
+    setFriendGroup(fid, groupSet.dataset.groupSet);
+    closeGroupPicker();
+    renderFriends();
+    showToast(groupSet.dataset.groupSet ? "已移动到分组" : "已移出分组");
+    return;
+  }
+  if (event.target.closest("#group-picker [data-group-new]")) {
+    const fid = $("#group-picker").dataset.friendId;
+    closeGroupPicker();
+    createGroup();
+    /* 建完组顺手把人放进去 —— 不然用户还要再右键一次 */
+    const list = readGroups();
+    if (list.length) { setFriendGroup(fid, list[list.length - 1].id); renderFriends(); }
+    return;
+  }
+  /* 点别处就关掉分组选择菜单 */
+  if (!$("#group-picker")?.hidden && !event.target.closest("#group-picker")) closeGroupPicker();
+
   /* 欢迎屏 logo 的互动。
      ⚠️ 动画重放必须「移除类 → 强制回流 → 再加类」：
      只 add 的话第二次点击不会有任何变化（动画类还在，不会重新开始）。
