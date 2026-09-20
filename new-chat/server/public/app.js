@@ -6044,6 +6044,12 @@ async function connectRelay() {
           incomingOffer = null;
           $("#incoming-backdrop").hidden = true;
           stopRingtone();
+          /* ⚠️ 同一类漏点：这通电话没打成，预取的设备必须当场放掉。
+             这条路径和 onCallEnd 里的「对方已取消通话」是**同一个场景的两种
+             收场信号** —— 对方直接掉线（切后台/丢信号/被杀进程）时发不出
+             call-end，我们只能从 presence(offline) 知道。删掉这一句的后果是
+             「响铃响到一半对方掉线，来电界面关了，麦克风却一直亮着」。 */
+          dropPrefetchedStream();
           showToast("对方已离线，来电已取消");
         }
       }

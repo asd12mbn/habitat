@@ -1117,6 +1117,27 @@ const readSrc = (name) =>
     await new Promise((r) => setTimeout(r, 80));
     window.__probe.closeGate();
 
+    /* ⚠️ 又一条漏点，和「对方取消来电」属于同一类，只是**收场信号不同**：
+       对方在我们接听前**掉线**（iOS 切后台、地铁里丢了信号、直接杀掉应用）——
+       这种收场下主叫**发不出 call-end**，我们收到的是 presence(offline)。
+       实测这条路径清了 incomingOffer、关了来电界面、停了铃声，
+       唯独漏了放掉预取的设备。
+       判据同上：不允许有任何一路流活下来。 */
+    window.__probe.setPerm("granted");
+    relay._emit("presence", "srv-bob", true, "online");
+    await new Promise((r) => setTimeout(r, 40));
+    const liveBeforeOffline = window.__probe.liveStreams();
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const prefetchedBeforeOffline = !!window.__probe.prefetch().stream;
+    relay._emit("presence", "srv-bob", false);
+    await new Promise((r) => setTimeout(r, 80));
+    const liveAfterOffline = window.__probe.liveStreams();
+    check("对方在接听前掉线时，预取的设备也要放掉（麦克风不会一直亮）",
+      prefetchedBeforeOffline && liveAfterOffline <= liveBeforeOffline,
+      `预取到了=${prefetchedBeforeOffline}，掉线后仍有 ${liveAfterOffline} 路流活着`
+      + `（期望回到 ${liveBeforeOffline} 路以内）`);
+
     /* 收文件这条线 verify-file-transfer.js 只静态断言了「relay 会把 file 派发出去」，
        从来没人真的 emit 过一次 —— 和 playMessageSound 是同一类缺口：
        函数本身验得再细，接线断了照样全绿。 */
