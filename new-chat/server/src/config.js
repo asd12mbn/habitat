@@ -1,4 +1,6 @@
 const path = require("path");
+/* TURN 连通性自检要发 STUN 请求，需要随机事务 id */
+const crypto = require("crypto");
 
 const ROOT = path.join(__dirname, "..");
 
@@ -135,6 +137,78 @@ if (turnProblems.length) {
   );
 }
 
+/* ---------- TURN 连通性自检 ----------
+ *
+ * 为什么值得做：「配了 TURN 但端口没开 / 地址写错」是一个**完全静默**的故障 ——
+ * 浏览器会尝试连接、失败、回退到直连，界面上一点提示都没有。
+ * 等到用户报「通话连不上」时，已经分不清是配置问题还是网络问题了。
+ * 这里在启动后就把答案写进日志。
+ *
+ * 判据用 STUN Binding 请求（UDP）：能收到带 magic cookie 的响应，
+ * 就说明「这个地址上确实有活着的 STUN/TURN 服务」。
+ * 它证明不了凭据是对的（那要发 Allocate 并处理 401 挑战），
+ * 但足以排掉「地址写错 / 端口没开 / 防火墙挡了」这三类最常见的问题。
+ *
+ * 刻意**不阻塞监听**：网络探测有超时，绝不能让它拖慢服务启动。
+ */
+function parseTurnHostPort(url) {
+  /* turn:host:3478?transport=udp / turns:host:5349 */
+  const m = /^(turns?):([^:?]+):(\d+)/i.exec(String(url).trim());
+  if (!m) return null;
+  return { scheme: m[1].toLowerCase(), host: m[2], port: Number.parseInt(m[3], 10) };
+}
+
+function probeTurn(url, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    const target = parseTurnHostPort(url);
+    if (!target) return resolve({ url, ok: false, reason: "地址格式无法解析" });
+
+    const socket = require("dgram").createSocket("udp4");
+    const txId = crypto.randomBytes(12);
+    const req = Buffer.alloc(20);
+    req.writeUInt16BE(0x0001, 0);          // Binding Request
+    req.writeUInt16BE(0, 2);
+    req.writeUInt32BE(0x2112a442, 4);
+    txId.copy(req, 8);
+
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch {}
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ url, ok: false, reason: `${timeoutMs}ms 内无响应（端口未开放或被防火墙挡住）` }), timeoutMs);
+
+    socket.on("message", (msg) => {
+      /* 响应必须是 STUN 且 magic cookie 对得上，避免把别的 UDP 服务当成功 */
+      const ok = msg.length >= 20 && msg.readUInt32BE(4) === 0x2112a442;
+      finish({ url, ok, reason: ok ? "" : "收到响应但不是 STUN（这个端口上跑的是别的服务）" });
+    });
+    socket.on("error", (err) => finish({ url, ok: false, reason: err.code || err.message }));
+    socket.send(req, target.port, target.host, (err) => {
+      if (err) finish({ url, ok: false, reason: err.code || err.message });
+    });
+  });
+}
+
+/** 启动后调用（不 await 也不会阻塞监听） */
+async function checkTurnReachability() {
+  if (!TURN_URLS.length) return;
+  const results = await Promise.all(TURN_URLS.map((u) => probeTurn(u)));
+  const bad = results.filter((r) => !r.ok);
+  for (const r of results) {
+    console.log(`[config] TURN 自检 ${r.ok ? "✓ 可达" : "✗ 不可达"}  ${r.url}${r.ok ? "" : "  —— " + r.reason}`);
+  }
+  if (bad.length) {
+    console.warn(
+      "[config] ⚠️ 有 TURN 地址不可达。浏览器拿到不可达的 TURN 会**静默回退**，\n" +
+      "         界面上看不出任何异常，只是通话连不上。请核对地址与端口放行情况。"
+    );
+  }
+}
+
 /* 生产环境必须显式配置的密钥 */
 const TOKEN_SECRET = unquote(process.env.TOKEN_SECRET) || "";
 if (IS_PROD && (!TOKEN_SECRET || TOKEN_SECRET.length < 32 || TOKEN_SECRET.includes("change-this"))) {
@@ -192,6 +266,8 @@ const CONFIG = {
   HEARTBEAT_TIMEOUT_MS: num(process.env.HEARTBEAT_TIMEOUT_MS, 90_000),
 
   ICE_SERVERS: buildIceServers(),
+  /* 启动后跑一次 TURN 连通性自检（不阻塞监听） */
+  checkTurnReachability,
   ALLOW_REGISTER: bool(process.env.ALLOW_REGISTER, true),
 
   /* ---------- HTTPS ----------

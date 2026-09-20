@@ -867,6 +867,11 @@ server.listen(CONFIG.HTTP_PORT, CONFIG.HOST, () => {
     console.log("         局域网访问必须配证书，否则加密不可用（npm run gen:cert）");
   }
   console.log("═══════════════════════════════════════");
+
+  /* TURN 连通性自检。刻意不 await：网络探测有超时，绝不能拖慢服务启动。
+     结果会紧接着打进日志 —— 「配了 TURN 但端口没开」是个完全静默的故障，
+     不在这里说清楚，就只能等用户报「通话连不上」时再猜。 */
+  CONFIG.checkTurnReachability().catch((err) => console.warn("[config] TURN 自检失败：", err.message));
 });
 
 /* ========== 优雅退出 ========== */
