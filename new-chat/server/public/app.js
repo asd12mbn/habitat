@@ -3075,7 +3075,9 @@ async function downloadStoredFile(fileId) {
 const COMPOSER_ACTIONS = [
   { id: "file", label: "文件", icon: "paperclip", run: () => $("#file-input").click() },
   { id: "media", label: "图片 / 视频", icon: "image", run: () => $("#media-input").click() },
-  { id: "voice", label: "语音消息", icon: "mic", run: () => startVoiceRecording() },
+  /* 语音消息原本在这里，已提到输入区（发送键左边）成为一级入口 ——
+     它是这个应用最常用的动作之一，藏在二级面板里多一次点击不值当。
+     新入口见 index.html 的 #voice-toggle，事件绑定在输入区那段。 */
   /* ── 以下为预留位： coming-soon ── */
   { id: "location", label: "位置", icon: "info", enabled: false },
   { id: "contact", label: "名片", icon: "users", enabled: false },
@@ -3565,6 +3567,12 @@ $("#call-camera-btn").addEventListener("click", async () => {
 });
 $("#incoming-accept").addEventListener("click", () => acceptIncomingCall().catch(() => { showToast("接听失败"); declineIncomingCall(); }));
 $("#incoming-decline").addEventListener("click", () => declineIncomingCall());
+/* 语音入口（已从「+」面板提到发送键左边）。
+   点之前先把「+」面板收起来 —— 否则录音条会和展开的面板叠在一起。 */
+$("#voice-toggle")?.addEventListener("click", () => {
+  hideAttachPanel();
+  startVoiceRecording();
+});
 $("#message-input").addEventListener("keydown", (event) => {
   const enterSend = getPref("enterSend");
   if (event.key === "Enter" && !event.shiftKey && (enterSend || event.ctrlKey)) { event.preventDefault(); sendMessage(); }

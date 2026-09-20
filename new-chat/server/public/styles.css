@@ -20,6 +20,9 @@
   --card-bg: #fafcfb;
   --chat-bg: #fbfcfb;
   --header-bg: rgba(255, 255, 255, .9);
+  /* 底部导航背景。原本直接用 --panel(#ffffff)，在浅色页面上读起来
+     就是一块突兀的「白色背景块」—— 改成与页面同色但半透明，配合模糊。 */
+  --nav-bg: rgba(245, 247, 246, .92);
   --banner-bg: #f6fbf8;
   --banner-line: #e0eee6;
   --toast-bg: #1d2622;
@@ -305,10 +308,12 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .composer:focus-within { border-color: #9fcdb5; box-shadow: 0 0 0 3px rgba(19, 121, 91, .08); }
 .composer textarea { background: transparent; border: 0; color: var(--ink); display: block; flex: 1; line-height: 1.5; max-height: 110px; min-height: 26px; outline: none; overflow: auto; resize: none; width: 100%; }
 .composer textarea::placeholder { color: #a0aaa4; }
-.plus-toggle { align-items: center; align-self: flex-end; background: var(--soft); border: 0; border-radius: 50%; color: var(--green-dark); cursor: pointer; display: inline-flex; flex: 0 0 auto; height: 34px; justify-content: center; transition: background-color .18s ease, transform .12s ease; width: 34px; }
-.plus-toggle:hover { background: var(--green-soft); }
-.plus-toggle:active { transform: scale(.92); }
-.plus-toggle .icon { height: 18px; width: 18px; }
+/* 「+」与「语音」共用同一套规格：输入区里只有「发送」是绿色主按钮，
+   其余次级操作一律浅底圆形，避免两个绿按钮抢焦点。 */
+.plus-toggle, .voice-toggle { align-items: center; align-self: flex-end; background: var(--soft); border: 0; border-radius: 50%; color: var(--green-dark); cursor: pointer; display: inline-flex; flex: 0 0 auto; height: 34px; justify-content: center; transition: background-color .18s ease, transform .12s ease; width: 34px; }
+.plus-toggle:hover, .voice-toggle:hover { background: var(--green-soft); }
+.plus-toggle:active, .voice-toggle:active { transform: scale(.92); }
+.plus-toggle .icon, .voice-toggle .icon { height: 18px; width: 18px; }
 .plus-toggle.is-open { background: var(--green); color: white; }
 .send-button { align-items: center; align-self: flex-end; background: var(--green); border: 0; border-radius: 50%; color: white; cursor: pointer; display: inline-flex; flex: 0 0 auto; height: 34px; justify-content: center; width: 34px; }
 .send-button:hover { background: var(--green-dark); }
@@ -744,6 +749,7 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
   --card-bg: #131614;
   --chat-bg: #0e100f;
   --header-bg: rgba(17, 20, 18, .92);
+  --nav-bg: rgba(10, 12, 11, .92);
   --banner-bg: #111412;
   --banner-line: #212622;
   --shadow: 0 16px 44px rgba(0, 0, 0, .5);
@@ -928,18 +934,27 @@ body[data-font="large"] .friend-preview { font-size: 12px; }
 .auth-switch a { color: var(--green); font-weight: 600; text-decoration: none; }
 .auth-footer { border-top: 1px solid var(--line); color: var(--muted); display: flex; font-size: 10px; justify-content: space-between; padding: 16px 0; }
 
-/* 移动端底部导航 */
-.mobile-nav { background: var(--panel); border-top: 1px solid var(--line); bottom: 0; display: flex; inset-inline: 0; padding: 8px 8px env(safe-area-inset-bottom); position: fixed; z-index: 25; }
+/* 移动端底部导航
+   三条改动的来由（改动前实测：导航条 390×64，普通项 74.8×55，「+」74.8×77）：
+   1. 背景原本是 --panel(#ffffff)，在浅色页面上就是一块突兀的「白色背景块」
+      —— 改成与页面同色的半透明 + 模糊。
+   2. 整条偏高（64px），整体收一档到 ~54px。
+   3. 「+」原本是 .fab：绿色实心 + margin-top:-22px 凸出导航条 + 26px 大图标，
+      比别的项高 22px、宽高都大一圈、还没有文字标签 ——
+      夹在一排等高的导航项中间像个异物。改成与其它项同规格。 */
+.mobile-nav { background: var(--nav-bg); backdrop-filter: blur(14px) saturate(1.3); -webkit-backdrop-filter: blur(14px) saturate(1.3); border-top: 1px solid var(--line); bottom: 0; display: flex; inset-inline: 0; padding: 5px 8px env(safe-area-inset-bottom); position: fixed; z-index: 25; }
 .mobile-nav[hidden] { display: none; }
-.nav-item { align-items: center; background: transparent; border: 0; border-radius: 10px; color: var(--muted); display: flex; flex: 1; flex-direction: column; font-size: 10px; gap: 3px; padding: 8px 6px; transition: color .18s ease, background-color .18s ease; }
+.nav-item { align-items: center; background: transparent; border: 0; border-radius: 10px; color: var(--muted); display: flex; flex: 1; flex-direction: column; font-size: 10px; gap: 2px; padding: 5px 6px; transition: color .18s ease, background-color .18s ease; }
 .nav-item:hover { color: var(--ink); background: var(--soft); }
 .nav-item:active { background: var(--soft); }
 .nav-item.is-active { color: var(--green); }
-.nav-item .icon { height: 22px; width: 22px; }
-.nav-item.fab { background: var(--green); color: white; margin-top: -22px; }
-.nav-item.fab .icon { height: 26px; width: 26px; }
-.nav-item.fab:hover { background: var(--green-dark); }
-.nav-item.fab:active { transform: scale(.95); }
+.nav-item .icon { height: 19px; width: 19px; }
+/* 「加好友」：尺寸/内边距/图标大小与其它导航项完全一致，
+   只靠品牌绿图标 + 文字标签表明它是个动作而不是页签。不再是一大块绿。 */
+.nav-item.fab { background: transparent; color: var(--green); margin-top: 0; }
+.nav-item.fab .icon { height: 19px; width: 19px; }
+.nav-item.fab:hover { background: var(--soft); color: var(--green-dark); }
+.nav-item.fab:active { background: var(--soft); }
 
 /* 抽屉动画 */
 .drawer-backdrop { background: rgba(29, 38, 34, .3); inset: 0; opacity: 0; pointer-events: none; position: fixed; transition: opacity .25s ease; z-index: 15; }
