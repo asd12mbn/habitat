@@ -3212,6 +3212,23 @@ function resumeCallAfterForeground() {
  */
 let pendingLocalStream = null;
 
+/**
+ * 「正在建立通话」的在途锁。
+ *
+ * ⚠️ 光靠 `if (callSession)` 拦不住连点 —— 那道守卫是**同步**的，而
+ * callSession 要等 getUserMedia 返回（几百 ms ~ 两秒）之后才建起来。
+ * 在这段窗口里再点一次（手指连点两下、双击呼叫按钮都很常见），
+ * 两道守卫都还没生效，于是：
+ *   · 第二路 getUserMedia 又开了一次设备；
+ *   · `pendingLocalStream` 是**单个变量**，第二份把第一份覆盖掉 ——
+ *     第一份从此没人 stop，**用户只打了一通电话，麦克风却一直亮**。
+ * 而且两个 call 还会各发一次 call-offer，把对方打进一个混乱状态。
+ *
+ * 锁在**同步段**就要立起来（在第一个 await 之前），这样第二次点击
+ * 一定看得见它；收尾（成功或失败）时释放。
+ */
+let callSetupInFlight = false;
+
 /* ── 来电预取的媒体（2026-09-21：接通慢 2-3 秒的优化） ──
  *
  * 「点接听 → 听到声音」实测要 2-3 秒，其中**一半以上**花在
@@ -3714,16 +3731,21 @@ function createPC(serverId, wantVideo) {
 }
 async function startCall(friend, video) {
   if (callSession) { showToast("当前正在通话中"); return; }
+  /* ⚠️ 这一句必须在第一个 await **之前** —— 见 callSetupInFlight 的说明。
+     少它的话「双击呼叫按钮」会开出两路设备，且第一路永远不被释放。 */
+  if (callSetupInFlight) return;
   if (!relay || !relay.isConnected()) { showToast("通话需要先连接中继服务"); return; }
   if (!friend) return;
   if (!navigator.mediaDevices?.getUserMedia) {
     showToast("当前浏览器不支持通话，或页面不在安全上下文（需 HTTPS）");
     return;
   }
+  callSetupInFlight = true;
   let localStream;
   try {
     localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
   } catch (error) {
+    callSetupInFlight = false;
     /* ⚠️ 分开报「摄像头」和「麦克风」。
        原来只有一句笼统的「无法访问摄像头/麦克风，请检查权限」——
        视频通话失败时用户根本不知道是哪个没授权，也无从下手。
@@ -3755,10 +3777,14 @@ async function startCall(friend, video) {
   } catch (error) {
     stopStream(pendingLocalStream);
     pendingLocalStream = null;
+    callSetupInFlight = false;
     console.error("[call] 建立通话失败", error);
     showToast("通话建立失败：" + describeCallError(error));
     return;
   }
+  /* 会话已建好 —— 锁到此为止。⚠️ 后面 createOffer/setLocalDescription 失败
+     也由 teardownCall 兜底（那时 callSession 已在），不需要再管锁。 */
+  callSetupInFlight = false;
   showCallOverlay(friend, video);
   setCallStatus("正在呼叫…");
   callSession.ringTimer = setTimeout(() => {
@@ -3782,6 +3808,13 @@ async function acceptIncomingCall() {
      放在后面漏一条就会一直响。 */
   stopRingtone();
   if (!incomingOffer) return;
+  /* ⚠️ 同一个洞（见 callSetupInFlight）：`if (!incomingOffer)` 是同步守卫，
+     而 incomingOffer 要等接听**成功收尾**时才清空 ——
+     中间的 getUserMedia 要几百 ms 到两秒。这期间连点两下「接听」，
+     会被当成两次独立接听，各开一次设备，前一路被 pendingLocalStream
+     覆盖后**永不释放**。锁必须在第一个 await 之前立起来。 */
+  if (callSetupInFlight) return;
+  callSetupInFlight = true;
   const { from, payload } = incomingOffer;
   const friend = friends.find((f) => f.serverId === from);
   let localStream;
@@ -3791,6 +3824,7 @@ async function acceptIncomingCall() {
        没预取到（浏览器要求手势 / 预取被拒 / 刚好还没完成）就现取。 */
     localStream = await acquireLocalStream({ audio: true, video: !!payload.video });
   } catch (error) {
+    callSetupInFlight = false;
     dropPrefetchedStream();
     relay.sendSignal("call-end", from, { reason: "unavailable" });
     incomingOffer = null;
@@ -3823,6 +3857,7 @@ async function acceptIncomingCall() {
   } catch (error) {
     stopStream(pendingLocalStream);
     pendingLocalStream = null;
+    callSetupInFlight = false;
     /* 告诉对方「我这边起不来」，别让主叫一直等 */
     if (relay) relay.sendSignal("call-end", from, { reason: "unavailable" });
     incomingOffer = null;
@@ -3847,11 +3882,15 @@ async function acceptIncomingCall() {
     relay.sendSignal("call-answer", from, { sdp: answer.sdp });
   } catch (error) {
     console.error("[call] 接听失败", error);
+    /* 锁必须释放 —— 这里漏掉的话，一次协商失败会让**之后所有通话**
+       都卡在「正在接通…」之前（锁永远不还），比泄漏更难查。 */
+    callSetupInFlight = false;
     endCall(true);
     showToast("接听失败，请重试");
     return;
   }
   incomingOffer = null;
+  callSetupInFlight = false;   // 接听流程彻底走完，锁到此为止
   $("#incoming-backdrop").hidden = true;
 }
 function declineIncomingCall() {

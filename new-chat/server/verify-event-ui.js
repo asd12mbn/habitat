@@ -320,6 +320,9 @@ const readSrc = (name) =>
     render: () => renderMessages(),
     startCall: (video) => startCall(friends.find((f) => f.id === activeId), video),
     session: () => callSession,
+    /* 主叫侧的「拿到流但还没托管给 callSession」那一份。
+       双击呼叫按钮时它会被第二路覆盖 —— 这是主叫侧唯一的泄漏点。 */
+    pendingStream: () => pendingLocalStream,
     /* 来电记录也要能看 —— 被叫侧「响铃期间攒下的候选」就挂在它上面，
        而那正是最容易漏的一环（候选全攒着、接听后却没人搬走）。 */
     offer: () => incomingOffer,
@@ -962,6 +965,74 @@ const readSrc = (name) =>
       candCarried ? "" : `实际加进去 ${window.__iceAdded.length} 条：${JSON.stringify(window.__iceAdded)}`);
     window.__probe.endCall();
     await new Promise((r) => setTimeout(r, 60));
+
+    /* ── 主叫侧：**双击呼叫按钮**不能泄漏设备 ──
+       `startCall` 的守卫是同步的 `if (callSession)`，而 callSession 要等
+       getUserMedia（几百 ms 到两秒）**之后**才建起来。
+       在这段窗口里再点一次，两道守卫都还没生效 ——
+       于是一个在途流被 `pendingLocalStream` 覆盖，**再没人 stop**，
+       用户只打了一通电话，麦克风却一直亮。
+
+       判据：开始时不许有活着的流，结束后也不许有（两通都收场了）。 */
+    const gmSave2 = window.navigator.mediaDevices.getUserMedia;
+    window.navigator.mediaDevices.getUserMedia = async () => {
+      const st = { stopped: false };
+      (window.__streams ||= []).push(st);
+      const mk = (kind) => ({ kind, enabled: true, stop() { st.stopped = true; } });
+      const tracks = [mk("audio")];
+      return {
+        getTracks: () => tracks,
+        getAudioTracks: () => tracks.filter((t) => t.kind === "audio"),
+        getVideoTracks: () => [],
+        addTrack: (t) => tracks.push(t),
+      };
+    };
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 60));
+    const liveBeforeDouble = window.__probe.liveStreams();
+    const totalBeforeDouble = window.__probe.totalStreams();
+    /* 不 await：模拟「手指连点两下」，两次调用在途重叠 */
+    const p1 = window.__probe.startCall(false);
+    const p2 = window.__probe.startCall(false);
+    await Promise.allSettled([p1, p2]);
+    await new Promise((r) => setTimeout(r, 150));
+    const openedByDouble = window.__probe.totalStreams() - totalBeforeDouble;
+    const liveDouble = window.__probe.liveStreams() - liveBeforeDouble;
+    check("双击呼叫按钮不会开出两路设备（同时只允许一路）", openedByDouble <= 1,
+      `开了 ${openedByDouble} 路流（期望 ≤ 1），当前活着 ${liveDouble} 路`);
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    const leakedDouble = window.__probe.liveStreams() - liveBeforeDouble;
+    check("双击呼叫后设备全部释放（不会残留一路亮着的麦克风）", leakedDouble === 0,
+      `结束后仍有 ${leakedDouble} 路流活着（期望 0）`);
+
+    /* 被叫侧同一个洞：连点两下「接听」。
+       守卫 `if (!incomingOffer)` 要等接听**走完**才失效（几百 ms 到两秒），
+       这期间的第二次点击会被当成一次独立接听。
+       这里刻意让权限停在 prompt（不触发预取），
+       这样两次接听都必须走「现取」—— 才会走到会被覆盖的那条路。 */
+    window.__probe.setPerm("prompt");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 60));
+    const liveBeforeDoubleAccept = window.__probe.liveStreams();
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 80));
+    const totalBeforeDoubleAccept = window.__probe.totalStreams();
+    /* 不 await：模拟手指连点两下 */
+    const a1 = window.__probe.accept();
+    const a2 = window.__probe.accept();
+    await Promise.allSettled([a1, a2]);
+    await new Promise((r) => setTimeout(r, 200));
+    const openedByDoubleAccept = window.__probe.totalStreams() - totalBeforeDoubleAccept;
+    check("连点「接听」也只开一路设备", openedByDoubleAccept >= 1 && openedByDoubleAccept <= 1,
+      `开了 ${openedByDoubleAccept} 路流（期望恰好 1 —— 0 说明接听压根没走通，接不通的断言等于没测）`);
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    const leakedDoubleAccept = window.__probe.liveStreams() - liveBeforeDoubleAccept;
+    check("连点「接听」后设备全部释放", leakedDoubleAccept === 0,
+      `结束后仍有 ${leakedDoubleAccept} 路流活着（期望 0）`);
+    window.__probe.setPerm("granted");
+    window.navigator.mediaDevices.getUserMedia = gmSave2;
 
     /* ── 接听提速：来电时就预取媒体（2026-09-21 的 2-3 秒优化） ──
        改动的价值全在「把 getUserMedia 的等待藏进响铃窗口」，

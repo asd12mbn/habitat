@@ -546,6 +546,22 @@ const DEFECTS = [
     `          showToast("对方已离线，来电已取消");`,
     "对方在接听前掉线时，预取的设备也要放掉（麦克风不会一直亮）",
   ],
+  /* ⚠️ 主叫侧：守卫是同步的（`if (callSession)`），而 callSession 要等
+     getUserMedia 返回才建起来 —— 这中间的第二次点击两道守卫都没生效。
+     `pendingLocalStream` 又被第二路覆盖，第一路从此没人 stop。
+     双击呼叫按钮在手机上非常常见（手指连点）。 */
+  [
+    "D67 主叫：startCall 没有在途锁（双击呼叫泄漏一路设备）",
+    `  if (callSetupInFlight) return;\n  if (!relay || !relay.isConnected())`,
+    `  if (!relay || !relay.isConnected())`,
+    "双击呼叫按钮不会开出两路设备（同时只允许一路）",
+  ],
+  [
+    "D68 被叫：acceptIncomingCall 没有在途锁（连点接听泄漏一路设备）",
+    `  if (callSetupInFlight) return;\n  callSetupInFlight = true;\n  const { from, payload } = incomingOffer;`,
+    `  const { from, payload } = incomingOffer;`,
+    "连点「接听」也只开一路设备",
+  ],
 ];
 
 /* 只验证改动到的那几条，不必每次把全部缺陷跑一遍（每条都要起一次
