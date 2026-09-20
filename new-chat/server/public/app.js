@@ -3108,11 +3108,45 @@ function setIcon(host, name) {
  *   · 关摄像头之后文案仍是「摄像头」，同一个道理
  *   · 「正在呼叫」和「通话中」两排按钮长得一模一样，没有任何区分
  *  这里改成按状态推导，任何状态变化后调一次即可。 */
+/** 对齐通话浮层上「盖在远端画面之上的那层」（头像 + 名字 + 状态）。
+ *
+ *  这层是绝对定位叠在 `#call-remote-video` **之上**的（DOM 里排在它后面，
+ *  auto z-index 时后出现的在上层），默认 `top: 16vh`、
+ *  手机横屏被挪到 `top: 16px` —— **都正好盖在对方人脸的位置**。
+ *
+ *  之前的状况：这层从来没有被控制过（`call-center` 在代码里出现 0 次）。
+ *  于是只要对方有画面，**头像和名字就一直压在人脸上** ——
+ *  连普通的视频通话都是这样（`#call-audio-avatar` 藏了，但同一层里的
+ *  名字和状态仍照常显示）。更要命的是**语音通话中途对方自己开了摄像头**：
+ *  没有任何代码去收掉这层，用户看到的就是「画面出来了，可正中间
+ *  还压着头像和名字，把脸挡住」。
+ *
+ *  显示规则：
+ *   · 有远端画面 → 这层让开（画面就是内容，别挡）
+ *   · 没有画面（纯语音）→ 这层就是通话内容，必须显示
+ *
+ *  判据用「远端元素里真的有 video 轨」而不是「对方 camOn」——
+ *  后者是本端对**自己**摄像头的认知，跟对方有没有在发画面无关。 */
+function syncCallFaceLayer() {
+  const overlay = $("#call-overlay");
+  if (!overlay || overlay.hidden) return;   // 没在通话界面，不用管
+  const center = overlay.querySelector(".call-center");
+  if (!center) return;
+  const remote = $("#call-remote-video");
+  const hasRemoteVideo = !!remote?.srcObject?.getVideoTracks?.().length;
+  center.classList.toggle("hidden", hasRemoteVideo);
+}
+
 function syncCallButtons() {
   const connected = callSession?.pc?.connectionState === "connected";
   const muted = !!callSession?.muted;
   const camOn = !!callSession?.camOn;
   const hasVideo = (callSession?.localStream?.getVideoTracks().length || 0) > 0;
+
+  /* 远端有没有画面，决定了「头像 + 名字」那层要不要让开 —— 见下面 syncCallFaceLayer。
+     放在这里是因为 syncCallButtons 是**唯一**在每个状态变化点都会被调用的函数
+     （接通、开关摄像头、收到轨道、挂断），挂在这儿就不会漏。 */
+  syncCallFaceLayer();
 
   /* 未接通时整排压暗（挂断除外）。仍然可点 ——
      「接通前先静音」是合理需求，只是视觉上要和通话中分得开。 */
@@ -3160,7 +3194,13 @@ function showCallOverlay(friend, video) {
 
   /* 浮层一出来就把按钮对齐到「未接通」状态（整排压暗） */
   syncCallButtons();
+  /* 浮层刚显示时也把「盖在画面上的那层」对齐一次 ——
+     syncCallButtons 里虽然会调 syncCallFaceLayer，但它第一步判的是
+     `overlay.hidden`，而此刻 overlay 还是 hidden（下一行才设为 false），
+     所以那次调用会被提前 return 掉，必须在这里显式再对齐一次。
+     视频通话（一开始就有画面）靠的就是这一次。 */
   $("#call-overlay").hidden = false;
+  syncCallFaceLayer();
 }
 /**
  * 从后台切回时，重新判断通话是否还活着。
@@ -3718,6 +3758,10 @@ function createPC(serverId, wantVideo, preallocVideo = false) {
       if (!track) continue;
       if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);
     }
+    /* 画面刚到的那一刻就要把这层收掉 —— 尤其「语音通话中途对方开摄像头」
+       这条路径上，除了这里没有别的同步点会跑到。
+       别等 syncCallButtons（它在开关摄像头/接通时才调）。 */
+    syncCallFaceLayer();
     /* 必须显式 play()：手机浏览器对**带声音**的视频默认拒绝自动播放，
        哪怕标签上写了 autoplay —— 症状就是「接通了但对方画面全黑」。
        桌面端不需要，调一次也无副作用。 */

@@ -612,6 +612,23 @@ const DEFECTS = [
     `    for (const track of arriving) {\n      if (!track) continue;\n      stream.addTrack(track);\n    }`,
     "同一条轨重复上报不会重复挂载（幂等）",
   ],
+  [
+    /* 语音通话中途对方开摄像头 → 画面全屏了，但头像 + 名字还压在
+       **对方人脸的位置**（绝对定位叠在视频之上，默认 top:16vh，
+       手机横屏 top:16px，都正好挡脸）。
+       这条路径上除了 ontrack 没有别的同步点会跑到 —— 去掉那次调用就复现。 */
+    "D74 ontrack 里不同步挡脸层（语音通话中途来画面时头像压在人脸上）",
+    `    /* 画面刚到的那一刻就要把这层收掉 —— 尤其「语音通话中途对方开摄像头」\n       这条路径上，除了这里没有别的同步点会跑到。\n       别等 syncCallButtons（它在开关摄像头/接通时才调）。 */\n    syncCallFaceLayer();\n    /* 必须显式 play()`,
+    `    /* 必须显式 play()`,
+    "对端中途开摄像头后，头像与名字让开（别挡住对方的脸）",
+  ],
+  [
+    /* 整个「让开」的规则不存在 —— 回到改动前：这层从来没有被控制过。 */
+    "D75 挡脸层规则完全缺失（头像和名字一直压在远端画面上）",
+    `function syncCallFaceLayer() {\n  const overlay = $("#call-overlay");`,
+    `function syncCallFaceLayer() {\n  if (true) return;\n  const overlay = $("#call-overlay");`,
+    "视频通话收到远端画面后，头像与名字让开",
+  ],
 ];
 
 /* 只验证改动到的那几条，不必每次把全部缺陷跑一遍（每条都要起一次

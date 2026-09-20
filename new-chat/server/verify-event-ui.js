@@ -505,6 +505,34 @@ const readSrc = (name) =>
       const el = document.getElementById("call-remote-video");
       return (el?.srcObject?.getTracks?.() || []).map((t) => t.kind);
     },
+    /* ── 通话浮层上「盖在远端画面之上的那层」是否可见 ──
+       .call-center（头像 + 名字）是绝对定位叠在视频之上的，DOM 里排在
+       #call-remote-video 后面 → 后出现的在上层。
+       纯语音通话时它该显示（没画面可看，头像就是内容）；
+       但**一旦远端有画面，它就会挡住对方的脸**（默认 top:16vh，
+       手机横屏还被挪到 top:16px 也一样挡）。
+       这个「有没有真的隐藏」只能看类名，没有别的可靠判据。
+       ⚠️ 注释里也不能出现反引号 —— 整段探针是被模板字符串包裹注入的。 */
+    overlayPieces: () => {
+      const center = document.querySelector("#call-overlay .call-center");
+      const avatar = document.getElementById("call-audio-avatar");
+      if (!center) return { centerExists: false, faceLayerGone: false };
+      const visuallyHidden = (el) => !el || el.classList.contains("hidden")
+        || el.hidden === true || el.getAttribute("aria-hidden") === "true";
+      /* 「有没有东西压在画面上」的判据 = **整层容器**不可见。
+         容器是 .call-center（含头像 / 名字 / 状态），它一 hidden 就整层不显示。
+         ⚠️ 不要逐个查子节点 —— 父级藏了、子节点类名还在是正常且无害的，
+         逐个查会把已经正确的实现误判成失败（第一版就是这么错的）。
+         也**不能**把「元素不存在」当成已隐藏（节点被误删也会通过），
+         所以 centerExists 单独报出来给断言判。 */
+      return {
+        centerExists: true,
+        centerHidden: visuallyHidden(center),
+        faceLayerGone: visuallyHidden(center),
+        /* 留一个诊断面：容器可见但头像单独藏着，说明是「只藏了头像」那种半吊子状态 */
+        avatarHidden: visuallyHidden(avatar),
+      };
+    },
     decline: () => declineIncomingCall(),
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
@@ -1380,6 +1408,102 @@ const readSrc = (name) =>
     check("同一条轨重复上报不会重复挂载（幂等）",
       afterDup.filter((k) => k === "video").length === 1,
       `首次后=[${afterFirstDup}]，重复后=[${afterDup}]；期望 video 只 1 条（会话初始 ${tracksBeforeDup} 条）`);
+
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+
+    /* ── 语音通话中对方开了摄像头：压在人脸上的那层必须让开 ──
+       `.call-center`（头像 + 名字）是绝对定位叠在远端视频**之上**的
+       （DOM 里排在 `#call-remote-video` 后面 → 后出现的在上层），
+       默认 top:16vh，手机横屏被挪到 top:16px —— 都正好盖在对方人脸位置。
+
+       漏掉的场景是**语音通话中途来画面**：
+       发起视频通话时会藏头像，但「语音通话里对方自己开了摄像头」时
+       没有任何代码去收掉这层 → 用户看到的是「画面出来了，可正中间
+       还是压着一个头像和名字，把脸挡住了」。
+       （代码里 `call-center` 出现 0 次，这层从来没有被控制过。） */
+    console.log("\n20f. 语音通话中途来画面时，压在人脸上的层要让开");
+    window.__probe.setPerm("granted");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    await window.__probe.startCall(false);           /* 语音通话：video=false */
+    await new Promise((r) => setTimeout(r, 150));
+
+    /* 纯语音阶段：这层该在（没画面可看，头像和名字就是内容） */
+    const voicePhase = window.__probe.overlayPieces();
+    check("纯语音通话时头像与名字可见（此时它就是通话内容）",
+      voicePhase.centerExists === true && voicePhase.faceLayerGone === false,
+      `容器在=${voicePhase.centerExists}，让开=${voicePhase.faceLayerGone}（期望 在=true / 让开=false）`);
+
+    /* 对端中途开摄像头 → 来了 video 轨 */
+    window.__probe.trackEvent("video", { withStream: false });
+    await new Promise((r) => setTimeout(r, 60));
+    const afterRemoteVideo = window.__probe.overlayPieces();
+    check("对端中途开摄像头后，头像与名字让开（别挡住对方的脸）",
+      afterRemoteVideo.centerExists === true && afterRemoteVideo.faceLayerGone === true,
+      `画面来了但让开=${afterRemoteVideo.faceLayerGone}（期望 true）；` +
+      `容器在=${afterRemoteVideo.centerExists}`);
+
+    /* 重复收到轨道上报（浏览器可能多次触发）—— 这层不能又被放回来 */
+    window.__probe.trackEvent("video", { withStream: false, id: "same-video" });
+    const afterRepeat = window.__probe.overlayPieces();
+    check("重复收到视频轨不会把挡脸层又放回来",
+      afterRepeat.faceLayerGone === true,
+      `让开=${afterRepeat.faceLayerGone}（期望 true）`);
+
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+
+    /* 视频通话（一开始就带画面）：这层从头就该是藏着的 */
+    /* 视频通话：**发起阶段**还没有远端画面（对方没接），这层该在 ——
+       它显示「正在呼叫 + 对方名字」，正是这一刻用户唯一需要看的信息。
+       远端画面到达之后才该让开（下面模拟一个 video 轨）。 */
+    console.log("\n20g. 视频通话：呼叫中显示名字，画面到了才让开");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    await window.__probe.startCall(true);            /* 视频通话：video=true */
+    await new Promise((r) => setTimeout(r, 150));
+    const callingPhase = window.__probe.overlayPieces();
+    check("视频通话呼叫中仍显示对方名字与状态（这时还没有画面）",
+      callingPhase.centerExists === true && callingPhase.faceLayerGone === false,
+      `让开=${callingPhase.faceLayerGone}（期望 false —— 还没画面，名字要看得见）`);
+
+    /* 远端画面到达 → 让开 */
+    window.__probe.trackEvent("video", { withStream: false });
+    await new Promise((r) => setTimeout(r, 60));
+    const videoConnected = window.__probe.overlayPieces();
+    check("视频通话收到远端画面后，头像与名字让开",
+      videoConnected.faceLayerGone === true,
+      `让开=${videoConnected.faceLayerGone}（期望 true）`);
+
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+
+    /* ── 复位：来过得画面之后再打语音通话，头像必须回来 ──
+       「让开」是给有画面的通话用的状态，但它不能**粘住** ——
+       上一通对方开过摄像头 → 挂断 → 再打一通纯语音，
+       这层若还留着 hidden，用户看到的是**空的通话界面**：
+       没有画面（语音通话本来就没有），也没有头像和名字（被藏住了），
+       只剩一个「正在呼叫…」和几个按钮 —— 完全不知道在跟谁通话。
+       这正是本项目最爱踩的「修一个坏一个」。 */
+    console.log("\n20h. 挡脸层不能粘住（来过得画面之后再打语音，头像要回来）");
+    window.__probe.setPerm("granted");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    await window.__probe.startCall(true);            /* 先来一通视频通话 */
+    await new Promise((r) => setTimeout(r, 150));
+    window.__probe.trackEvent("video", { withStream: false });   /* 有画面 → 让开 */
+    await new Promise((r) => setTimeout(r, 60));
+    const stickyBefore = window.__probe.overlayPieces();
+    window.__probe.endCall();                        /* 挂断 */
+    await new Promise((r) => setTimeout(r, 120));
+    await window.__probe.startCall(false);           /* 再打一通**纯语音** */
+    await new Promise((r) => setTimeout(r, 150));
+    const voiceAgain = window.__probe.overlayPieces();
+    check("上一通有过画面、这通是语音：头像与名字必须回来（否则界面全空）",
+      stickyBefore.faceLayerGone === true && voiceAgain.faceLayerGone === false,
+      `上一通让开=${stickyBefore.faceLayerGone}（期望 true）；` +
+      `新语音通话让开=${voiceAgain.faceLayerGone}（期望 false —— 该显示头像和名字）`);
 
     window.__probe.endCall();
     await new Promise((r) => setTimeout(r, 120));
