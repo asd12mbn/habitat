@@ -1170,6 +1170,44 @@ function renderFriends(query = "") {
   updateFilterCounts();
 }
 
+/**
+ * 主界面欢迎屏（桌面端「还没选好友」时看到的那一屏）。
+ *
+ * 为什么要有它：这是用户**每次打开都会先看到**的地方，原来只有一句
+ * 「当前没有聊天记录，快去寻找好友吧」—— 既没说出这个应用好在哪，
+ * 也没给出明确的下一步。
+ *
+ * 现在换成：品牌 logo + 一句承诺 + 明确入口，而且 logo 可以互动：
+ *   悬停 → 摆正、放大，三根柱子依次长高（错开延迟做出「生长」观感）
+ *   点击 → 一次波浪动画 + 换一句说明，把「隐私到底体现在哪」讲清楚
+ *
+ * ⚠️ 手机端看不到它，也**不需要**看到：聊天面板只在 .is-chat-open 时显示，
+ * 而那只在选中好友之后才发生 —— 所以这一屏天然只属于桌面端。
+ * （CSS 里还是加了一层媒体查询兜底，免得以后布局变了它突然冒出来。）
+ */
+const WELCOME_LINES = [
+  "只有你和对方，能读到这里的每一句话",
+  "消息在本机加密后才离开设备，服务器看不到内容",
+  "密钥只存在你的设备上，我们不保存、也无法还原",
+  "不记录、不追踪、不出售 —— 这不是承诺，是架构决定的",
+];
+let welcomeLineIndex = 0;
+
+function welcomeMarkup() {
+  return `
+    <div class="welcome-stage">
+      <button class="welcome-logo" data-action="welcome-logo" title="点一下看看" aria-label="栖息地">
+        <span></span><span></span><span></span>
+      </button>
+      <h1 class="welcome-name">栖息地</h1>
+      <p class="welcome-line" id="welcome-line">${WELCOME_LINES[0]}</p>
+      <div class="welcome-actions">
+        <button class="primary-button" data-action="add-friend">寻找好友</button>
+        <span class="welcome-hint">或从左侧选一位好友</span>
+      </div>
+    </div>`;
+}
+
 function renderMessages() {
   const conversation = conversations[activeId] || { messages: [] };
   const list = $("#message-list");
@@ -1184,13 +1222,7 @@ function renderMessages() {
     if (searchMode === "messages") updateSearchToolbar(searchQuery.trim().toLowerCase(), 0, 0, "");
     const activeFriend = friends.find((item) => item.id === activeId);
     const chibiIndex = getChibiIndex();
-    list.innerHTML = !activeFriend ? `
-      <div class="empty-chat">
-        <div class="empty-chat-figure" data-action="chibi-picker" title="点击更换形象">${chibiSVG(chibiIndex, "search")}</div>
-        <strong>当前没有聊天记录，快去寻找好友吧</strong>
-        <p>点击左侧好友的加号添加好友，发送的第一条消息会在本机加密后送达。</p>
-        <button class="primary-button" data-action="add-friend">寻找好友</button>
-      </div>` : `
+    list.innerHTML = !activeFriend ? welcomeMarkup() : `
       <div class="empty-chat is-cleared">
         <div class="empty-chat-figure" data-action="chibi-picker" title="点击更换形象">${chibiSVG(chibiIndex, "cheer")}</div>
         <strong>暂无聊天记录</strong>
@@ -4613,6 +4645,27 @@ document.addEventListener("click", (event) => {
   }
   /* add-friend 的唯一分支：收起抽屉 + 提示。
      按钮同时出现在导航 FAB 与空状态里，收起抽屉对两者都成立。 */
+  /* 欢迎屏 logo 的互动。
+     ⚠️ 动画重放必须「移除类 → 强制回流 → 再加类」：
+     只 add 的话第二次点击不会有任何变化（动画类还在，不会重新开始）。
+     这是重放 CSS 动画的标准写法，`void offsetWidth` 就是那次强制回流。 */
+  if (action === "welcome-logo") {
+    const logo = document.querySelector(".welcome-logo");
+    if (logo) {
+      logo.classList.remove("is-waving");
+      void logo.offsetWidth;
+      logo.classList.add("is-waving");
+      setTimeout(() => logo.classList.remove("is-waving"), 900);
+    }
+    const line = $("#welcome-line");
+    if (line) {
+      welcomeLineIndex = (welcomeLineIndex + 1) % WELCOME_LINES.length;
+      line.textContent = WELCOME_LINES[welcomeLineIndex];
+      line.classList.remove("is-swapping");
+      void line.offsetWidth;
+      line.classList.add("is-swapping");
+    }
+  }
   if (action === "add-friend") {
     /* 这里原来是一句「添加好友功能将在远程身份验证模块接入后开放」的占位提示 */
     openAddFriend();

@@ -401,6 +401,50 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .date-divider { align-items: center; color: #9ba59f; display: flex; font-size: 10px; gap: 12px; justify-content: center; margin-bottom: 25px; }
 .date-divider::before, .date-divider::after { background: var(--line); content: ""; height: 1px; max-width: 100px; width: 13%; }
 .message-list { display: flex; flex-direction: column; gap: 17px; }
+
+/* ── 主界面欢迎屏（桌面端「还没选好友」时看到的那一屏）──────────
+   这是用户每次打开都会先看到的地方，所以它要同时做三件事：
+   亮明品牌、说清这个应用好在哪、给出明确的下一步。
+   ⚠️ 手机端看不到它（聊天面板只在选中好友后才出现），
+   下面那层媒体查询只是兜底 —— 免得以后布局变了它突然冒出来。 */
+.welcome-stage { align-items: center; display: flex; flex-direction: column; justify-content: center; min-height: 64vh; padding: 24px; text-align: center; }
+@media (max-width: 720px) { .welcome-stage { display: none; } }
+
+/* logo：默认微微倾斜（沿用品牌栏的 -8°），悬停摆正并放大 */
+.welcome-logo { align-items: center; background: var(--brand-chip); border: 0; border-radius: 22px; cursor: pointer; display: flex; gap: 6px; height: 68px; justify-content: center; transform: rotate(-8deg); transition: transform .35s cubic-bezier(.34, 1.56, .64, 1), box-shadow .35s ease; width: 68px; }
+.welcome-logo span { background: #a6d9be; border-radius: 6px 6px 3px 3px; display: block; height: 30px; transition: height .3s ease; width: 7px; }
+.welcome-logo span:nth-child(2) { background: #e2b861; height: 40px; }
+.welcome-logo span:nth-child(3) { background: #83aecf; height: 21px; }
+/* 悬停：三根柱子依次长高 —— 错开 transition-delay 才有「生长」的观感，
+   同时长高的话只是整体变大，看不出层次 */
+.welcome-logo:hover { box-shadow: 0 10px 26px rgba(33, 53, 43, .14); transform: rotate(0deg) scale(1.08); }
+.welcome-logo:hover span:nth-child(1) { height: 40px; transition-delay: 0s; }
+.welcome-logo:hover span:nth-child(2) { height: 52px; transition-delay: .06s; }
+.welcome-logo:hover span:nth-child(3) { height: 28px; transition-delay: .12s; }
+.welcome-logo:active { transform: rotate(0deg) scale(.97); }
+.welcome-logo:focus-visible { outline: 2px solid var(--green-dark); outline-offset: 6px; }
+
+/* 点击：一次波浪。类由 JS 加上并在 900ms 后摘掉 */
+@keyframes logoWave {
+  0%, 100% { transform: rotate(0deg) scale(1.08); }
+  30% { transform: rotate(7deg) scale(1.14); }
+  60% { transform: rotate(-5deg) scale(1.1); }
+}
+.welcome-logo.is-waving { animation: logoWave .85s ease; }
+
+.welcome-name { color: var(--ink); font-size: 26px; font-weight: 700; letter-spacing: .08em; margin: 24px 0 0; }
+/* min-height 撑住两行高度：换文案时长短不一，不撑的话下面按钮会跟着上下跳 */
+.welcome-line { color: var(--muted); font-size: 13px; line-height: 1.9; margin: 10px 0 0; max-width: 380px; min-height: 2.6em; }
+@keyframes lineFade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.welcome-line.is-swapping { animation: lineFade .45s ease; }
+
+.welcome-actions { align-items: center; display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-top: 26px; }
+/* .primary-button 默认 width:100%（空状态里那样是合理的：独占一行更好点），
+   但这里要的是「按钮 + 一行提示」并排，所以必须收回宽度 ——
+   不收的话按钮铺满整行，提示被挤到下一行，看起来像两个不相干的元素。 */
+.welcome-actions .primary-button { width: auto; }
+/* nowrap：不然它会被挤成两行，和左边的按钮高低错开，看着很别扭 */
+.welcome-hint { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .message-row { align-items: flex-end; display: flex; gap: 9px; max-width: 75%; }
 .message-row.is-me { align-self: flex-end; flex-direction: row-reverse; }
 .message-bubble { background: var(--panel); border: 1px solid var(--line); border-radius: 4px 13px 13px 13px; box-shadow: 0 3px 10px rgba(33, 53, 43, .03); padding: 11px 13px; }
