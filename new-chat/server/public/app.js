@@ -112,6 +112,10 @@ const iconPaths = {
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h13M21 18h-1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="19" cy="18" r="2"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
   camera: '<path d="M14.5 4h-5L7.5 6.5H5a2 2 0 0 0-2 2V17a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5a2 2 0 0 0-2-2h-2.5L14.5 4Z"/><circle cx="12" cy="12.5" r="3.5"/>',
+  /* 通话按钮的「关闭态」。原本只有 mic / video 两个常态图标，
+     静音和关摄像头之后图标不变，用户只能靠颜色猜 —— 这两个补齐。 */
+  'mic-off': '<path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-4.2 2.7"/><path d="M19 10v2a7 7 0 0 1-11 5.7"/><path d="M5 10v2a7 7 0 0 0 1.2 3.9"/><path d="M12 19v3M8 22h8"/><path d="m3 3 18 18"/>',
+  'video-off': '<path d="m3 3 18 18"/><path d="M10 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h9a2 2 0 0 0 1.6-.8"/><path d="m16 10 5-3v10l-5-3"/>',
   music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   reply: '<path d="m9 17-5-5 5-5"/><path d="M4 12h11a5 5 0 0 1 5 5v2"/>',
   share: '<path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M12 15V3"/><path d="m8 7 4-4 4 4"/>',
@@ -2115,6 +2119,54 @@ function setCallStatus(text) {
   const el = $("#call-status");
   if (el) el.textContent = text;
 }
+
+/** 换掉某个元素里 .icon 的图标。
+ *  hydrateIcons 开头是 `if (el.querySelector("svg")) return`，
+ *  所以换图标必须**先清空已有的 svg**，再改 class 名，最后重新注入。 */
+function setIcon(host, name) {
+  const el = host?.querySelector?.(".icon");
+  if (!el || !iconPaths[name]) return;
+  [...el.classList].filter((c) => c.startsWith("icon-")).forEach((c) => el.classList.remove(c));
+  el.classList.add(`icon-${name}`);
+  el.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name]}</svg>`;
+}
+
+/** 把通话按钮的图标 / 文案 / 状态类与实际通话状态对齐。
+ *
+ *  原先只在「点按钮的那一刻」改了一下背景色，问题有三个：
+ *   · 静音之后图标还是麦克风、文案还是「静音」—— 用户看不出自己已经静音了
+ *   · 关摄像头之后文案仍是「摄像头」，同一个道理
+ *   · 「正在呼叫」和「通话中」两排按钮长得一模一样，没有任何区分
+ *  这里改成按状态推导，任何状态变化后调一次即可。 */
+function syncCallButtons() {
+  const connected = callSession?.pc?.connectionState === "connected";
+  const muted = !!callSession?.muted;
+  const camOn = !!callSession?.camOn;
+  const hasVideo = (callSession?.localStream?.getVideoTracks().length || 0) > 0;
+
+  /* 未接通时整排压暗（挂断除外）。仍然可点 ——
+     「接通前先静音」是合理需求，只是视觉上要和通话中分得开。 */
+  document.querySelector(".call-actions")?.classList.toggle("is-pending", !connected);
+
+  const muteBtn = $("#call-mute-btn");
+  if (muteBtn) {
+    setIcon(muteBtn, muted ? "mic-off" : "mic");
+    const label = muteBtn.lastElementChild;
+    if (label) label.textContent = muted ? "取消静音" : "静音";
+    muteBtn.classList.toggle("is-active", muted);
+    muteBtn.setAttribute("aria-pressed", String(muted));
+  }
+
+  const camBtn = $("#call-camera-btn");
+  if (camBtn) {
+    const camOff = hasVideo && !camOn;
+    setIcon(camBtn, camOff ? "video-off" : "video");
+    const label = camBtn.lastElementChild;
+    if (label) label.textContent = camOff ? "关闭摄像头" : "摄像头";
+    camBtn.classList.toggle("is-off-cam", camOff);
+    camBtn.setAttribute("aria-pressed", String(camOn));
+  }
+}
 function showCallOverlay(friend, video) {
   $("#call-peer-name").textContent = friend?.name || "好友";
   $("#call-audio-avatar").textContent = friend?.avatar || "友";
@@ -2136,6 +2188,8 @@ function showCallOverlay(friend, video) {
     local.play?.().catch(() => {});
   }
 
+  /* 浮层一出来就把按钮对齐到「未接通」状态（整排压暗） */
+  syncCallButtons();
   $("#call-overlay").hidden = false;
 }
 function teardownCall() {
@@ -2211,6 +2265,8 @@ function createPC(serverId, wantVideo) {
       if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }
       if (callSession.dropTimer) { clearTimeout(callSession.dropTimer); callSession.dropTimer = null; }
       setCallStatus("通话中"); lastCallError = "";
+      /* 接通后按钮要「亮起来」—— 这是「正在呼叫」和「通话中」唯一的状态分界点 */
+      syncCallButtons();
     }
     if (pc.connectionState === "failed") {
       endCall(false);
@@ -3463,7 +3519,9 @@ $("#call-mute-btn").addEventListener("click", () => {
   if (!callSession) return;
   callSession.muted = !callSession.muted;
   callSession.localStream.getAudioTracks().forEach((track) => { track.enabled = !callSession.muted; });
-  $("#call-mute-btn").classList.toggle("is-active", callSession.muted);
+  /* 图标（mic ↔ mic-off）、文案（静音 ↔ 取消静音）、高亮一起跟着变，
+     不再只改一个背景色 */
+  syncCallButtons();
 });
 $("#call-camera-btn").addEventListener("click", async () => {
   if (!callSession) return;
@@ -3501,7 +3559,8 @@ $("#call-camera-btn").addEventListener("click", async () => {
   const hasVideo = callSession.localStream.getVideoTracks().length > 0;
   $("#call-local-video").classList.toggle("hidden", !hasVideo);
   $("#call-audio-avatar").classList.toggle("hidden", hasVideo && wantOn);
-  $("#call-camera-btn").classList.toggle("is-off-cam", !wantOn);
+  /* 图标（video ↔ video-off）、文案（摄像头 ↔ 关闭摄像头）、红色高亮一起跟着变 */
+  syncCallButtons();
   setCallStatus(wantOn ? "通话中（摄像头已开）" : "通话中");
 });
 $("#incoming-accept").addEventListener("click", () => acceptIncomingCall().catch(() => { showToast("接听失败"); declineIncomingCall(); }));

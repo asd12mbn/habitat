@@ -178,13 +178,18 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
 .call-local-video { border: 2px solid rgba(255, 255, 255, .28); border-radius: 12px; bottom: 116px; height: 150px; object-fit: cover; position: absolute; right: 18px; width: 110px; }
 .call-local-video.hidden { display: none; }
 .call-actions { bottom: 32px; display: flex; gap: 18px; position: absolute; }
-.call-actions button { align-items: center; background: rgba(255, 255, 255, .14); border-radius: 50%; color: #fff; cursor: pointer; display: flex; flex-direction: column; font-size: 11px; gap: 4px; height: 64px; justify-content: center; transition: background-color .2s ease, transform .15s ease; width: 64px; }
+.call-actions button { align-items: center; background: rgba(255, 255, 255, .14); border-radius: 50%; color: #fff; cursor: pointer; display: flex; flex-direction: column; font-size: 11px; gap: 4px; height: 64px; justify-content: center; transition: background-color .2s ease, transform .15s ease, opacity .25s ease; width: 64px; white-space: nowrap; }
 .call-actions button:hover { background: rgba(255, 255, 255, .24); transform: scale(1.06); }
 .call-actions button .icon { height: 20px; width: 20px; }
 .call-actions button.is-active { background: rgba(255, 255, 255, .42); }
 .call-actions button.is-off-cam { background: rgba(181, 83, 83, .55); }
 .call-actions .danger { background: #b55353; }
 .call-actions .danger:hover { background: #a03f3f; }
+/* 未接通（正在呼叫 / 正在接通）：静音与摄像头压暗，挂断保持醒目。
+   让「呼叫中」和「通话中」一眼分得开 —— 接通那一刻会整体亮起来。
+   仍然可点：「接通前先静音」是合理需求。 */
+.call-actions.is-pending button:not(.danger) { opacity: .42; }
+.call-actions.is-pending button:not(.danger):hover { opacity: .68; }
 .icon-phone.hangup { transform: rotate(135deg); }
 .incoming-call { align-items: center; background: var(--panel); border-radius: 16px; box-shadow: 0 25px 80px rgba(0, 0, 0, .35); display: flex; flex-direction: column; gap: 10px; padding: 32px 38px; text-align: center; }
 .incoming-avatar { align-items: center; background: var(--green-soft); border-radius: 50%; color: var(--green-dark); display: flex; font-size: 34px; font-weight: 700; height: 88px; justify-content: center; width: 88px; }
