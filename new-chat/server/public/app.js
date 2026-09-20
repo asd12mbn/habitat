@@ -1077,7 +1077,11 @@ function syncListViewUI() {
   }
 }
 
-function renderFriends(query = "") {
+/* 搜索词默认取自**侧栏那个输入框**。
+   ⚠️ 以前调用方传的是 searchQuery（会话内搜索的词）—— 两个搜索是独立的（#6），
+   把会话内的词传进好友列表会让「搜索框空着却筛掉了好友」。
+   默认自己读输入框，调用方就再也不用操心该传什么了。 */
+function renderFriends(query = $("#friend-search")?.value || "") {
   const needle = query.trim().toLowerCase();
   const prefs = readFriendPrefs();
   /* ⚠️ 这里**不再**跟随 searchMode（#6）。
@@ -1085,14 +1089,19 @@ function renderFriends(query = "") {
      两边不互通 —— 原来会话内搜索一开，侧栏也跟着只搜消息，
      表现就是「在侧栏搜好友却搜不到」，而搜索框还写着「搜索好友」。
      现在：侧栏永远按昵称/备注/预览匹配。 */
-  /* 「消息」和「好友」是**两个板块**（#5 追加）。
-     桌面端没有底部导航，侧栏就是好友列表，contacts 恒为 true。 */
+  /* ⚠️ 这里要区分**两件不同的事**，混在一起会互相干扰：
+       · 板块（listView）—— 手机端「消息 / 好友」两个 tab
+       · 表现形态     —— 通讯录样式（无预览/未读/时间）还是会话样式
+     桌面端没有板块切换，它**就是**好友列表（所以标题叫「好友」），
+     但表现形态一直是**会话样式** —— 未读数、时间、预览都要有。
+     之前把两者合成一个 contacts，结果桌面端连未读气泡和「未读」筛选都没了。 */
   const isMobile = window.matchMedia("(max-width: 720px)").matches;
-  const contacts = isMobile ? listView === "contacts" : true;
+  const contactsView = isMobile && listView === "contacts";
+  const contacts = contactsView;   // 保留旧名，下面的模板与筛选都用它
 
   const visible = friends.filter((friend) => {
     const matches = !needle || `${friend.name} ${friend.handle} ${friend.preview}`.toLowerCase().includes(needle);
-    /* 「未读」是对**会话**的概念，好友板块不做这个筛选 */
+    /* 「未读」是对**会话**的概念，通讯录样式下不做这个筛选 */
     const matchesFilter = contacts || activeFilter === "all" || friend.unread > 0;
     return matches && matchesFilter;
   });
@@ -1100,12 +1109,19 @@ function renderFriends(query = "") {
   visible.sort((a, b) => {
     const pin = (prefs[b.id]?.pin ? 1 : 0) - (prefs[a.id]?.pin ? 1 : 0);
     if (pin) return pin;
+    /* 有未读的排在前面。
+       用户报「未读消息有气泡但不会移到未读分组」—— 分组本身靠「未读」筛选条，
+       但在「全部」里也应该让新消息一眼可见，而不是沉在列表中间。 */
+    const unread = (b.unread > 0 ? 1 : 0) - (a.unread > 0 ? 1 : 0);
+    if (unread) return unread;
     /* 会话列表靠插入顺序（最近往来在前）；好友列表按名字排 —— 各自合理 */
     return contacts ? String(a.name).localeCompare(String(b.name), "zh-Hans-CN") : 0;
   });
 
-  /* 「新的朋友」：待处理的好友请求，放在好友板块最上面（和常见 IM 一个位置） */
-  const newFriendRow = contacts && !needle && pendingRequests.length ? `
+  /* 「新的朋友」：待处理的好友请求，放在好友板块最上面（和常见 IM 一个位置）。
+     桌面端侧栏本来就是好友列表，所以也要显示 —— 不能因为「不是手机板块」就藏掉。 */
+  const showNewFriendRow = (contactsView || !isMobile) && !needle && pendingRequests.length;
+  const newFriendRow = showNewFriendRow ? `
     <button class="friend-item" data-action="add-friend">
       <div class="avatar avatar-mint"><span class="icon icon-users"></span></div>
       <div class="friend-info">
@@ -1126,6 +1142,10 @@ function renderFriends(query = "") {
       ${contacts ? "" : (friend.unread ? `<span class="unread-count">${friend.unread}</span>` : "")}
     </button>
   `; }).join("") : `<div class="empty-media">${contacts ? "还没有好友，点上面的「+」添加" : "没有匹配的好友"}</div>`;
+  /* ⚠️ 计数必须在这里同步 —— 原来 updateFilterCounts 只在初始化时调过一次，
+     收到新消息重渲染列表时**不会更新**，于是「未读」那个数字一直是旧的，
+     表现就是「有气泡但未读分组里没有」。 */
+  updateFilterCounts();
   document.querySelectorAll("[data-friend]").forEach((item) => {
     /* 长按（触屏）也要能打开这个菜单。
        它原来**只绑了 contextmenu（右键）**，而手机浏览器长按 <button>
@@ -2266,7 +2286,7 @@ async function appendIncoming(key, text, remoteId, quote) {
   if (key === activeId) {
     renderMessages();
   }
-  renderFriends(searchQuery);
+  renderFriends();
   persistConversations();
 
   playMessageSound();
@@ -3448,7 +3468,7 @@ async function assembleIncomingFile(transfer) {
     friend.preview = meta.voice ? "[语音]" : isVisual ? `[${record.type === "video" ? "视频" : "图片"}]` : record.name;
     friend.time = nowTime();
   }
-  renderFriends(searchQuery);
+  renderFriends();
   persistConversations();
   showToast(meta.voice ? "收到一条语音消息" : `收到文件：${record.name}`);
 }
@@ -4052,7 +4072,7 @@ async function refreshFriendList() {
   friends = mapFriendList(data.users);
   /* 有人改了用户名的话，把本机会话记录跟着重挂键 */
   rekeyConversationsByServerId(old, friends);
-  renderFriends(searchQuery);
+  renderFriends();
 }
 
 async function openPreview({ fileId, src, name, kind }) {
@@ -4169,7 +4189,7 @@ async function forwardTo(friendId) {
 
   closeForwardPicker();
   if (friendId === activeId) renderMessages();
-  renderFriends(searchQuery);
+  renderFriends();
 
   /* 文本才走加密通道；文件与图片目前没有对应的远程传输实现，
      如实告诉用户「只存到了本机」比让他以为对方收到了要好。 */
@@ -4900,7 +4920,7 @@ $("#message-input").addEventListener("input", (event) => {
 });
 $("#friend-search").addEventListener("input", (event) => {
   searchQuery = event.target.value;
-  renderFriends(searchQuery);
+  renderFriends();
   renderMessages();
 });
 /* 「好友 / 记录」搜索模式切换的监听器已移除（#7）：
@@ -5152,7 +5172,7 @@ async function connectRelay() {
            否则对方明明选了「离开」，我这边刷新后却显示「在线」。 */
         f.status = f.online ? (statusMap[f.serverId] || "online") : "offline";
       });
-      renderFriends(searchQuery);
+      renderFriends();
       renderInfo();
       updateMyPresence();
       /* 重连后服务端的记录已重置为默认，这里把自己选的状态补发回去，
@@ -5173,7 +5193,7 @@ async function connectRelay() {
        重连后 onHello 会用服务端名单重新校准。 */
     relay.onClose(() => {
       friends.forEach((f) => { f.online = false; f.status = "offline"; });
-      renderFriends(searchQuery);
+      renderFriends();
       renderInfo();
       updateMyPresence();
     });
@@ -5270,7 +5290,7 @@ async function connectRelay() {
       /* 被撤回的若正好是「最近一条」，预览要跟着换掉，
          否则好友列表里还挂着已经撤回的内容摘要。 */
       if (friend && isLastMessage) friend.preview = "对方撤回了一条消息";
-      renderFriends(searchQuery);
+      renderFriends();
       persistConversations();
     });
     relay.onPresence(async (userId, online, status) => {
@@ -5299,7 +5319,7 @@ async function connectRelay() {
       if (!friends.length) await friendsReady;
       const f = friends.find((x) => x.serverId === userId);
       if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }
-      renderFriends(searchQuery);
+      renderFriends();
       renderInfo();
 
       /* 对方上线时补发一次公钥。
@@ -5335,7 +5355,7 @@ async function connectRelay() {
       /* 隐身对别人呈现为离线，但连接其实还在。
          这里不能顺手把 f.online 置 false —— online 是「消息能不能实时送到」的
          事实依据，改了它前端会误判要去走离线队列。展示层交给 statusView 换算。 */
-      renderFriends(searchQuery);
+      renderFriends();
       renderInfo();
     });
     /* 已读回执：对方看了我发的哪几条，把对应消息标成已读。
