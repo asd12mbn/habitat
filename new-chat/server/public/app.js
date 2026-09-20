@@ -2116,12 +2116,26 @@ function setCallStatus(text) {
   if (el) el.textContent = text;
 }
 function showCallOverlay(friend, video) {
-  $("#call-peer-name").textContent = friend.name;
-  $("#call-audio-avatar").textContent = friend.avatar || "友";
+  $("#call-peer-name").textContent = friend?.name || "好友";
+  $("#call-audio-avatar").textContent = friend?.avatar || "友";
   $("#call-audio-avatar").classList.toggle("hidden", video);
   $("#call-local-video").classList.toggle("hidden", !video);
-  $("#call-camera-btn").classList.toggle("hidden", !video);
+  /* 摄像头按钮在语音通话里也要保留入口 —— 用户可以中途开摄像头。
+     之前这里是 toggle("hidden", !video)，语音通话时按钮直接消失，
+     于是「语音时无法打开摄像头」连入口都没有。 */
+  $("#call-camera-btn").classList.remove("hidden");
   $("#call-mute-btn").classList.remove("is-active");
+
+  /* 把自己的画面挂到小窗上。
+     在此之前**全文件没有任何地方给 #call-local-video 赋过 srcObject** ——
+     只有这里切显隐、以及 teardownCall 里的清空，
+     所以视频通话时自己的小窗永远是黑的。 */
+  const local = $("#call-local-video");
+  if (local) {
+    local.srcObject = callSession?.localStream || null;
+    local.play?.().catch(() => {});
+  }
+
   $("#call-overlay").hidden = false;
 }
 function teardownCall() {
@@ -2145,14 +2159,47 @@ function endCall(notify = true) {
   if (notify && serverId && relay) relay.sendSignal("call-end", serverId, { reason: "hangup" });
   if (peerName) showToast(`与 ${peerName} 的通话已结束`);
 }
-function createPC(serverId) {
+function createPC(serverId, wantVideo) {
   const pc = new RTCPeerConnection(currentIceServers());
+  /* **只在语音通话里**预占一路 video transceiver。
+     目的：让「语音通话中途开摄像头」能用 sender.replaceTrack() 完成 ——
+     往**已协商好**的连接上 addTrack 必须重发 offer，而本项目没有实现
+     renegotiation，少了这一步，语音通话里点摄像头按钮就是纯空转
+     （getVideoTracks() 是空数组，forEach 什么都不做）。
+
+     视频通话**不能**走这条路：那时 addTrack 会自己建 transceiver，
+     再预占一条会让主叫方的 m-line 顺序变成 [video, audio]，
+     实测会导致「主叫收不到对方的视频」。所以按通话类型分流。 */
+  if (!wantVideo) {
+    try { pc.addTransceiver("video", { direction: "sendrecv" }); } catch { /* 老浏览器忽略 */ }
+  }
   pc.onicecandidate = (event) => {
     if (event.candidate && relay) relay.sendSignal("call-ice", serverId, { candidate: event.candidate.toJSON() });
   };
   pc.ontrack = (event) => {
     const remote = $("#call-remote-video");
-    if (remote) remote.srcObject = event.streams[0];
+    if (!remote) return;
+    const incoming = event.streams[0];
+    if (incoming) {
+      /* 常规路径：对端把轨道挂在 MediaStream 上，直接用它（音视频同一个流，
+         多次赋值是幂等的）。 */
+      remote.srcObject = incoming;
+    } else {
+      /* 对端用 replaceTrack 换轨道时 event.streams 是空的（典型场景：
+         语音通话中途开摄像头）。这里**必须往现有流里追加**，
+         绝不能 new MediaStream([track]) 覆盖 srcObject ——
+         那会把先到的音频轨一起挤掉，症状是「对方开了摄像头之后就听不见了」。 */
+      let stream = remote.srcObject;
+      if (!(stream instanceof MediaStream)) {
+        stream = new MediaStream();
+        remote.srcObject = stream;
+      }
+      if (!stream.getTracks().some((t) => t.id === event.track.id)) stream.addTrack(event.track);
+    }
+    /* 必须显式 play()：手机浏览器对**带声音**的视频默认拒绝自动播放，
+       哪怕标签上写了 autoplay —— 症状就是「接通了但对方画面全黑」。
+       桌面端不需要，调一次也无副作用。 */
+    remote.play?.().catch(() => {});
   };
   pc.onconnectionstatechange = () => {
     if (!callSession) return;
@@ -2201,7 +2248,7 @@ async function startCall(friend, video) {
     showToast(video ? "无法访问摄像头/麦克风，请检查权限" : "无法访问麦克风，请检查权限");
     return;
   }
-  const pc = createPC(friend.serverId);
+  const pc = createPC(friend.serverId, video);
   localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
   callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null };
   showCallOverlay(friend, video);
@@ -2227,10 +2274,13 @@ async function acceptIncomingCall() {
     showToast("无法访问麦克风/摄像头，已取消接听");
     return;
   }
-  const pc = createPC(from);
+  const pc = createPC(from, !!payload.video);
   localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
   callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null };
-  showCallOverlay(callSession, callSession.video);
+  /* 这里必须传 friend（有 name / avatar 的对象），不能传 callSession ——
+     showCallOverlay 读的是 friend.name / friend.avatar，而 callSession 上
+     只有 peerName，结果接听方看到的对方名字是 undefined。 */
+  showCallOverlay(friend || { name: "好友", avatar: "友" }, callSession.video);
   setCallStatus("正在接通…");
   try {
     await pc.setRemoteDescription({ type: "offer", sdp: payload.sdp });
@@ -3415,11 +3465,44 @@ $("#call-mute-btn").addEventListener("click", () => {
   callSession.localStream.getAudioTracks().forEach((track) => { track.enabled = !callSession.muted; });
   $("#call-mute-btn").classList.toggle("is-active", callSession.muted);
 });
-$("#call-camera-btn").addEventListener("click", () => {
+$("#call-camera-btn").addEventListener("click", async () => {
   if (!callSession) return;
-  callSession.camOn = !callSession.camOn;
-  callSession.localStream.getVideoTracks().forEach((track) => { track.enabled = callSession.camOn; });
-  $("#call-camera-btn").classList.toggle("is-off-cam", !callSession.camOn);
+  const pc = callSession.pc;
+  const wantOn = !callSession.camOn;
+
+  let tracks = callSession.localStream.getVideoTracks();
+
+  /* 语音通话里第一次开摄像头：此时 localStream 里**根本没有 video track**，
+     旧写法直接 getVideoTracks().forEach() 是空转 —— 点了毫无反应。
+     这里现取一路摄像头，用 replaceTrack 换进 createPC 预占的那条 transceiver。
+     不能用 addTrack：往已协商好的连接加轨道必须重发 offer，
+     而本项目没有实现 renegotiation。 */
+  if (wantOn && !tracks.length) {
+    let camStream;
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+    } catch {
+      showToast("无法访问摄像头，请检查权限");
+      return;
+    }
+    const track = camStream.getVideoTracks()[0];
+    callSession.localStream.addTrack(track);
+    const sender = pc.getTransceivers().find((t) => t.receiver?.track?.kind === "video")?.sender;
+    if (sender) { try { await sender.replaceTrack(track); } catch { /* 失败也保留本地预览 */ } }
+    tracks = [track];
+  }
+
+  callSession.camOn = wantOn;
+  tracks.forEach((track) => { track.enabled = wantOn; });
+
+  /* 按钮状态与画面同步：
+     · 有 video track 就显示自己的小窗（关掉时是黑帧，但窗口留着，用户知道它还在）
+     · 摄像头开着时把「语音头像」收起来，否则两个画面会重叠 */
+  const hasVideo = callSession.localStream.getVideoTracks().length > 0;
+  $("#call-local-video").classList.toggle("hidden", !hasVideo);
+  $("#call-audio-avatar").classList.toggle("hidden", hasVideo && wantOn);
+  $("#call-camera-btn").classList.toggle("is-off-cam", !wantOn);
+  setCallStatus(wantOn ? "通话中（摄像头已开）" : "通话中");
 });
 $("#incoming-accept").addEventListener("click", () => acceptIncomingCall().catch(() => { showToast("接听失败"); declineIncomingCall(); }));
 $("#incoming-decline").addEventListener("click", () => declineIncomingCall());
