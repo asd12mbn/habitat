@@ -2673,6 +2673,44 @@ function resumeCallAfterForeground() {
   /* connecting / new：还在协商，交给连接超时管，这里不动 */
 }
 
+/**
+ * 已获取、但**还没挂到 callSession 上**的媒体流。
+ *
+ * ⚠️ 为什么需要它：`teardownCall` 是靠 `callSession.localStream` 停摄像头/麦克风的。
+ * 而在「已经拿到媒体流、但 callSession 还没建起来」这个窗口里失败
+ * （最典型的是 `createPC` 抛异常 —— 比如 .env 里 TURN 缺凭据时，
+ * 浏览器构造 RTCPeerConnection 会直接抛 InvalidAccessError），
+ * callSession 仍是 null，teardownCall 什么也停不掉 ——
+ * 表现就是**通话已经结束了，摄像头灯还一直亮着、麦克风也还在占用**。
+ *
+ * 所以单独记一份「临时流」，任何一条失败路径都能把它回收掉。
+ */
+let pendingLocalStream = null;
+
+/** 停掉一路媒体流（幂等，重复调用无害） */
+function stopStream(stream) {
+  try { stream?.getTracks?.().forEach((track) => track.stop()); } catch { /* 忽略 */ }
+}
+
+/**
+ * 把通话失败的原因翻译成用户看得懂的一句话。
+ *
+ * 浏览器给的原始错误（InvalidAccessError / NotReadableError…）对普通用户毫无意义，
+ * 而这几类失败的原因和解决办法差别很大 —— 一句「通话失败」等于没说。
+ */
+function describeCallError(error) {
+  const name = error?.name || "";
+  const msg = String(error?.message || "");
+  if (name === "InvalidAccessError" && /turn|credential|username/i.test(msg)) {
+    return "服务端的 TURN 配置不完整（缺用户名或凭据），请让管理员检查 .env";
+  }
+  if (name === "NotAllowedError") return "没有摄像头 / 麦克风权限，请在浏览器里允许";
+  if (name === "NotReadableError" || name === "TrackStartError") return "摄像头或麦克风被其他应用占用";
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "找不到摄像头或麦克风设备";
+  if (name === "NotSupportedError") return "当前浏览器不支持所需的通话能力";
+  return msg.slice(0, 60) || "未知错误";
+}
+
 function teardownCall() {
   if (callSession?.ringTimer) clearTimeout(callSession.ringTimer);
   if (callSession?.dropTimer) clearTimeout(callSession.dropTimer);
@@ -2680,6 +2718,11 @@ function teardownCall() {
   /* 铃声/震动必须在这里统一停 —— 任何一条结束通话的路径都会走到 teardownCall，
      漏掉的话铃会一直响到用户手动关掉。 */
   stopRingtone();
+  /* 兜底回收「拿到流但还没挂到 callSession 上」的那一份 ——
+     漏掉的话会出现「通话结束了，摄像头灯还亮着」。 */
+  stopStream(pendingLocalStream);
+  pendingLocalStream = null;
+  stopStream(callSession?.localStream);
   callSession?.localStream?.getTracks().forEach((t) => t.stop());
   try { callSession?.pc?.close(); } catch {}
   const remote = $("#call-remote-video");
@@ -2817,9 +2860,26 @@ async function startCall(friend, video) {
     console.warn("[call] getUserMedia 失败", error);
     return;
   }
-  const pc = createPC(friend.serverId, video);
-  localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
-  callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null, connectTimer: null };
+  /* ⚠️ 从这里到 callSession 建好之间**必须包 try**。
+     createPC 是可能抛异常的（TURN 配置不完整时浏览器会直接拒绝构造
+     RTCPeerConnection），而那一刻 callSession 还没建起来 ——
+     teardownCall 拿不到 localStream，摄像头会一直亮着、
+     麦克风也一直被占用（用户看到的就是「通话断了但资源没释放」）。
+     所以先登记到 pendingLocalStream，任何失败都能兜底回收。 */
+  pendingLocalStream = localStream;
+  let pc;
+  try {
+    pc = createPC(friend.serverId, video);
+    localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+    callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null, connectTimer: null };
+    pendingLocalStream = null;   // 已托管给 callSession，之后由 teardownCall 负责
+  } catch (error) {
+    stopStream(pendingLocalStream);
+    pendingLocalStream = null;
+    console.error("[call] 建立通话失败", error);
+    showToast("通话建立失败：" + describeCallError(error));
+    return;
+  }
   showCallOverlay(friend, video);
   setCallStatus("正在呼叫…");
   callSession.ringTimer = setTimeout(() => {
@@ -2855,9 +2915,26 @@ async function acceptIncomingCall() {
     console.warn("[call] 接听时 getUserMedia 失败", error);
     return;
   }
-  const pc = createPC(from, !!payload.video);
-  localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
-  callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null, connectTimer: null };
+  /* 同 startCall：createPC 可能抛，那一刻 callSession 还没建起来，
+     不兜底回收的话摄像头/麦克风会一直占着。 */
+  pendingLocalStream = localStream;
+  let pc;
+  try {
+    pc = createPC(from, !!payload.video);
+    localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+    callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null, connectTimer: null };
+    pendingLocalStream = null;
+  } catch (error) {
+    stopStream(pendingLocalStream);
+    pendingLocalStream = null;
+    /* 告诉对方「我这边起不来」，别让主叫一直等 */
+    if (relay) relay.sendSignal("call-end", from, { reason: "unavailable" });
+    incomingOffer = null;
+    $("#incoming-backdrop").hidden = true;
+    console.error("[call] 接听建立失败", error);
+    showToast("接听失败：" + describeCallError(error));
+    return;
+  }
   /* 这里必须传 friend（有 name / avatar 的对象），不能传 callSession ——
      showCallOverlay 读的是 friend.name / friend.avatar，而 callSession 上
      只有 peerName，结果接听方看到的对方名字是 undefined。 */
