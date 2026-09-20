@@ -3006,7 +3006,7 @@ const CALL_DROP_GRACE_HIDDEN_MS = 5 * 60 * 1000;
 /* 呼叫无人接听的超时。注意它只在**呼叫阶段**有效，接通即撤（见 createPC）。 */
 /* 呼叫无人接听的超时。
    ⚠️ 只在**呼叫阶段**有效，收到 call-answer 立刻撤（见 onCallAnswer）——
-   否则对方明明接了，45 秒后还会弹一句「无人接听」。
+   否则对方明明接了，超时后还会弹一句「无人接听」。
    60 秒：给接电话留足时间，又不至于让主叫干等太久。 */
 const CALL_RING_TIMEOUT_MS = 60000;
 /* 被叫侧的兜底超时：主叫那边如果因为断网/关页面没能发出 call-end，
@@ -3068,9 +3068,13 @@ function setCallStatus(text) {
   const el = $("#call-status");
   if (!el) return;
   /* 通话中一律附上 ICE 诊断 —— 手机上没法开 devtools，
-     这一行就是排查「跨网络打不通」的唯一线索。 */
-  const d = callSession?.pc?.__diag;
-  el.textContent = d ? `${text} · ICE:${d.state} 候选:${d.types} TURN:${d.turnCount ?? "?"}${d.pair ? " 通道:" + d.pair : ""}` : text;
+     这一行就是排查「跨网络打不通」的唯一线索。
+     ⚠️ 变量别叫 `d`：全局还有一个 `const d = previewEl.dataset`
+     （预览属性读取的别名），verify-silent 的死 data-* 扫描器按
+     「别名.属性」匹配时会把 d.state / d.types / d.turnCount / d.pair
+     当成 dataset 读取，报出四个不存在的死分支。起个别的名字即可。 */
+  const diag = callSession?.pc?.__diag;
+  el.textContent = diag ? `${text} · ICE:${diag.state} 候选:${diag.types} TURN:${diag.turnCount ?? "?"}${diag.pair ? " 通道:" + diag.pair : ""}` : text;
 }
 
 /** 换掉某个元素里 .icon 的图标。
@@ -3471,7 +3475,7 @@ function createPC(serverId, wantVideo) {
     if (!callSession) return;
     if (pc.connectionState === "connected") {
       /* 接通后必须撤掉「无人接听」计时器。
-         它是**呼叫阶段**的超时，不撤的话通话满 45 秒就会被自己掐断 ——
+         它是**呼叫阶段**的超时，不撤的话通话满 60 秒就会被自己掐断 ——
          症状极具迷惑性：明明一直在通话，却突然弹出「对方无响应」。
          同时撤掉抖动宽限计时器，避免它迟到一步把已经恢复的通话挂掉。 */
       if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }
@@ -4962,8 +4966,8 @@ document.addEventListener("click", (event) => {
       showToast("这份文件不在本机，无法预览");
       return;
     }
-    const d = previewEl.dataset;
-    openPreview({ fileId: d.previewFileId || "", src: d.previewSrc || "", name: d.previewName || "文件", kind: d.previewKind || "file" });
+    const previewData = previewEl.dataset;
+    openPreview({ fileId: previewData.previewFileId || "", src: previewData.previewSrc || "", name: previewData.previewName || "文件", kind: previewData.previewKind || "file" });
     return;
   }
   const fileTarget = event.target.closest("[data-file-id]");
@@ -6020,7 +6024,7 @@ async function connectRelay() {
       /* 对方接了 —— **这时**才开始算「连接超时」。
          呼叫阶段不能跑它（见 startCall 里的说明：会让「没人接」误报成 TURN 问题）。 */
       armConnectTimer(callSession.pc);
-      /* 呼叫阶段的 45 秒计时器到此为止：对方已经接了，再响就是误报「无人接听」 */
+      /* 呼叫阶段的「无人接听」计时器到此为止：对方已经接了，再响就是误报 */
       if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }
       /* 这里不能空 catch：setRemoteDescription 失败后 pc 常常停在 connecting，
          **不会**走到 failed —— 于是下面那个「连接失败」提示没有机会触发，

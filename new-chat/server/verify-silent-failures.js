@@ -169,10 +169,28 @@ console.log("\n7. data-* 属性（声明了没人读 / 读了没人声明 / 写�
   for (const m of js.matchAll(/\[data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
   for (const m of js.matchAll(/getAttribute\(\s*["']data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
   for (const m of js.matchAll(/hasAttribute\(\s*["']data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
-  const aliases = new Set();
-  for (const m of js.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*\.dataset\s*;/g)) aliases.add(m[1]);
-  for (const a of aliases) {
-    for (const m of js.matchAll(new RegExp(`\\b${a}\\.([a-zA-Z][a-zA-Z0-9]*)\\b\\s*(?!\\s*=)`, "g"))) addRead(m[1]);
+  /* ⚠️ 别名只在该声明**之后**才成立（声明前用它就是 TDZ）。
+     不限定范围的话，一个单字母别名（曾经有个 `const d = el.dataset`）
+     会和全文件里所有 `d.xxx` 撞名 —— 诊断代码里的 `d.state / d.types /
+     d.turnCount / d.pair` 被当成 dataset 读取，报出四个根本不存在的
+     死分支。这类假阳性比漏报还费时间：得逐个去源码里确认「明明没有啊」。
+     所以记下声明位置，只扫它之后的部分。
+
+     ⚠️ 同一个别名可以声明**多次**（不同函数作用域里各写一遍 `const d =
+     el.dataset`，这在长文件里很常见）。这时位置要取**最早**那一处：
+     取最新的会把它前面那一段的所有读取全判成「读不到」——
+     于是被读的 data-* 属性被算成死属性，**漏报变成假红**（或反过来，
+     死属性因为别处的同名别名被误判成活属性，那就成了漏报）。
+     两种错都会让这条审计失去意义，而最早位置恰好是所有同类错误的超集：
+     它只会放宽扫描范围，不会漏掉任何一处真实读取。 */
+  const aliasAt = new Map();
+  for (const m of js.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*\.dataset\s*;/g)) {
+    if (!aliasAt.has(m[1])) aliasAt.set(m[1], m.index);
+  }
+  for (const [a, at] of aliasAt) {
+    for (const m of js.matchAll(new RegExp(`\\b${a}\\.([a-zA-Z][a-zA-Z0-9]*)\\b\\s*(?!\\s*=)`, "g"))) {
+      if (m.index > at) addRead(m[1]);
+    }
   }
   for (const m of js.matchAll(/const\s*\{([^}]+)\}\s*=\s*[^;\n]*\.dataset/g)) {
     for (const part of m[1].split(",")) addRead(part.trim().replace(/[[\]"']/g, "").split(":").pop());
@@ -191,6 +209,29 @@ console.log("\n7. data-* 属性（声明了没人读 / 读了没人声明 / 写�
   const deadBranches = [...reads].filter((a) => !declared.has(a)).sort();
   check("没有「读了但从没声明」的 data-*（分支永远进不去）", deadBranches.length === 0,
     deadBranches.map((a) => `data-${a}`).join(", "));
+
+  /* 别名位置策略的自检 —— 上面那段「取最早一处声明」的逻辑必须真的成立。
+     这不是空想的边界：长文件里 `const d = xxx.dataset` 写在多个函数里
+     很正常，取最新位置会把前面那一段的读取全部漏掉，于是**被读的属性
+     被算成死属性**（假红）或反过来漏掉真死属性。
+     这里用一段构造代码验证「同名别名声明两次时两处读取都能扫到」。 */
+  const probeJs = "const d = a.dataset; use(d.alphaRead);\n"
+    + "function f() { const d = b.dataset; use(d.betaRead); }";
+  const probeReads = new Set();
+  {
+    const at = new Map();
+    for (const m of probeJs.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*\.dataset\s*;/g)) {
+      if (!at.has(m[1])) at.set(m[1], m.index);
+    }
+    for (const [a, pos] of at) {
+      for (const m of probeJs.matchAll(new RegExp(`\\b${a}\\.([a-zA-Z][a-zA-Z0-9]*)\\b\\s*(?!\\s*=)`, "g"))) {
+        if (m.index > pos) probeReads.add(m[1]);
+      }
+    }
+  }
+  check("别名扫描：同名别名声明两次时，两处读取都算数（取最早位置）",
+    probeReads.has("alphaRead") && probeReads.has("betaRead"),
+    `只扫到 ${[...probeReads].join(", ") || "（空）"} —— 取最新位置会漏掉前一处`);
 
   const orphanWrites = [...writes].filter((a) => !reads.has(a)
     && !new RegExp(`\\[data-${a}[=\\]]`).test(css)).sort();

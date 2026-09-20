@@ -101,7 +101,7 @@ const readSrc = (name) =>
       }
 
       /* ── 计时器台账 ──
-         「接通后那个 45 秒计时器还在不在」不必真等 45 秒：
+         「接通后那个「无人接听」计时器还在不在」不必真等满时长：
          记下每个 setTimeout 的 delay，clearTimeout 时注销，事后查台账即可。 */
       const nativeSet = window.setTimeout.bind(window);
       const nativeClear = window.clearTimeout.bind(window);
@@ -129,7 +129,11 @@ const readSrc = (name) =>
         /* 必须把 desc 记下来：app 里「候选攒到 setRemoteDescription 落地后补加」
            这条链路判的就是 pc.remoteDescription，桩件不记的话那条链路永远跑不到。 */
         async setRemoteDescription(desc) { this.remoteDescription = desc || { type: "answer" }; }
-        async addIceCandidate() {}
+        /* 记下每一条真正被加进去的候选 —— 「候选有没有补上」这件事
+           唯一可靠的判据就是 addIceCandidate 被调用过。
+           不能改看 pendingCandidates 还剩什么：补加成功后会立刻清空，
+           「数组空了」既可能是补加成功，也可能是压根没搬过来。 */
+        async addIceCandidate(candidate) { (window.__iceAdded ||= []).push(candidate); }
         close() { this.connectionState = "closed"; }
         addEventListener() {} removeEventListener() {}
       };
@@ -279,6 +283,11 @@ const readSrc = (name) =>
     render: () => renderMessages(),
     startCall: (video) => startCall(friends.find((f) => f.id === activeId), video),
     session: () => callSession,
+    /* 来电记录也要能看 —— 被叫侧「响铃期间攒下的候选」就挂在它上面，
+       而那正是最容易漏的一环（候选全攒着、接听后却没人搬走）。 */
+    offer: () => incomingOffer,
+    /* 接听 —— 被叫侧「候选搬移」那一步就在这个函数里，不真调它验不到。 */
+    accept: () => acceptIncomingCall(),
     endCall: () => endCall(false),
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
@@ -466,7 +475,7 @@ const readSrc = (name) =>
     /* 「打着打着突然断了」的正面防线。
        verify-file-transfer.js 里那 6 条是正则扫源码 —— 只能证明 connected
        分支的**文本里**出现过 `clearTimeout(ringTimer)`，证明不了运行时那个
-       45 秒计时器真的没了（比如分支没走到、或 ringTimer 被提前改过）。
+       「无人接听」计时器真的没了（比如分支没走到、或 ringTimer 被提前改过）。
        这里在 jsdom 里真建一次通话、真触发一次 connected，然后查计时器台账。 */
     console.log("\n10. 通话接通后不会自己挂断");
     await window.__probe.startCall(false);
@@ -474,7 +483,7 @@ const readSrc = (name) =>
     check("拨号后建起通话会话", !!sess,
       sess ? "" : "callSession 仍为 null（WebRTC 桩件没撑住？）");
     /* 呼叫超时的值从源码里取，不写死 —— 写死 45000 会在超时改成 60 秒后
-       变成假红（实测就是这么红的：断言写在 45 秒时代，改值后没人记得同步）。 */
+       变成假红（实测就是这么红的：断言写在 45 秒时代，值改成 60 秒后没人记得同步）。 */
     const ringMs = Number((appRaw.match(/const CALL_RING_TIMEOUT_MS = (\d+)/) || [])[1] || 0);
     const ringPending = () => [...window.__timers.values()].filter((d) => d === ringMs).length;
     const ringBefore = ringPending();
@@ -857,6 +866,32 @@ const readSrc = (name) =>
     await new Promise((r) => setTimeout(r, 150));
     const stillCalling = !!window.__probe.session();
     check("加候选失败不会把通话挂掉", stillCalling, stillCalling ? "" : "通话已被挂断");
+    window.__probe.endCall();
+
+    /* ── 被叫侧：响铃期间到的候选必须攒在来电记录上，接听后搬到会话 ──
+       这一环最容易漏：候选攒住了、接听也没报错，但没人把它们搬到
+       callSession 上，于是全烂在来电记录里，接听后一个都补不上。
+       主叫的候选大多在人还在响铃时就发完了（收集一两秒、人接电话好几秒），
+       所以这不是边角场景，是**常态**。 */
+    setToast("S");
+    relay._emit("callOffer", { from: "srv-bob", payload: { video: false } });
+    await new Promise((r) => setTimeout(r, 100));
+    relay._emit("callIce", { from: "srv-bob", payload: { candidate: { candidate: "stub-ring" } } });
+    await new Promise((r) => setTimeout(r, 100));
+    const offerNow = window.__probe.offer();
+    const ringBuffered = (offerNow?.pendingCandidates || []).length === 1;
+    check("响铃期间（还没接听）的候选攒在来电记录上", ringBuffered,
+      ringBuffered ? "" : `pendingCandidates=${(offerNow?.pendingCandidates || []).length}`);
+    /* 接听：jsdom 里 getUserMedia / RTCPeerConnection 都是桩件，能走通。 */
+    window.__iceAdded = [];
+    await window.__probe.accept();
+    await new Promise((r) => setTimeout(r, 250));
+    /* 判据是**真的加进去了**，不是「数组里还剩着」——
+       补加成功后 pendingCandidates 会被清空，看剩余量分不清
+       「补上了」和「压根没搬过来」。 */
+    const candCarried = (window.__iceAdded || []).some((c) => c?.candidate === "stub-ring");
+    check("接听时把响铃期间攒的候选搬到会话上（否则永远补不上）", candCarried,
+      candCarried ? "" : `实际加进去 ${window.__iceAdded.length} 条：${JSON.stringify(window.__iceAdded)}`);
     window.__probe.endCall();
 
     /* 收文件这条线 verify-file-transfer.js 只静态断言了「relay 会把 file 派发出去」，

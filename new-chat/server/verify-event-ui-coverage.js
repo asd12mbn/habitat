@@ -65,10 +65,17 @@ const domTargets = (body) => {
     [/\bshowToast\s*\(/, "toast"],
     [/\bsetCallStatus\s*\(/, "call-status"],
     [/\bupdateMyPresence\s*\(/, "link-indicator"],
-    /* onCallIce **本就该静默**（候选比应答先到是常见且无害的），
+    /* onRead 改的是单条消息的状态文字，走 updateMessageStatusUI
+       （只更新那一条，**不整页重绘** —— 整页重绘会把 DOM 换掉、
+       过渡动画没机会播）。不登记它就会被永久报成「只 emit」，
+       追一个根本不存在的缺口。 */
+    [/\bupdateMessageStatusUI\s*\(/, "message-list"],
+    /* onCallIce **本就该静默**（候选比应答先到是常态），
        它可观测的落点不是「改了什么」，而是「提示条没被写脏」。
-       不登记的话它会被永久报成「只 emit」，追一个不存在的缺口。 */
-    [/\baddIceCandidate\s*\(/, "toast"],
+       ⚠️ 判据必须跟着实现走：候选逻辑重构成 addOrBufferIce / flushPendingIce
+       之后，处理器里**不再出现** addIceCandidate 字面量 ——
+       老映射当场失效，onCallIce 被误报成「只 emit」。 */
+    [/addOrBufferIce\s*\(|flushPendingIce\s*\(|addIceCandidate\s*\(/, "toast"],
   ];
   for (const [re, id] of INDIRECT) if (re.test(body)) ids.push(id);
   return { ids: [...new Set(ids)], cls: [...new Set(cls)] };

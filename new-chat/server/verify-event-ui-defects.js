@@ -46,8 +46,12 @@ const DEFECTS = [
   ],
   [
     "D2 重连指示灯：收到事件但不切 is-connecting",
-    `    dot.className = "link-indicator is-connecting";`,
-    `    /* DEFECT: 不切类 */`,
+    `      if (!dot || !text) return;
+      dot.className = "link-indicator is-connecting";
+      dot.title = "连接已断开，正在自动重试";`,
+    `      if (!dot || !text) return;
+      /* DEFECT: 不切类 */
+      dot.title = "连接已断开，正在自动重试";`,
     "收到重连事件后指示灯切到 is-connecting",
   ],
   [
@@ -67,8 +71,8 @@ const DEFECTS = [
        `if (key === activeId) renderMessages();`，只写这一行会误伤到 onRecall，
        于是「已读」那条安然通过、反倒是撤回挂了 —— 报错指错地方。 */
     "D5 已读回执：改了数据但不重绘",
-    `      if (!changed) return;\n      if (key === activeId) renderMessages();`,
-    `      if (!changed) return;\n      if (false) renderMessages();`,
+    `      if (key === activeId) changedIds.forEach(updateMessageStatusUI);`,
+    `      if (false) changedIds.forEach(updateMessageStatusUI); /* DEFECT: 不重绘 */`,
     "对方回执后状态变成「已读」",
   ],
   [
@@ -87,21 +91,30 @@ const DEFECTS = [
   ],
   [
     "D8 来电：挂断不校验是谁挂的",
-    `      if (incomingOffer && incomingOffer.from === envelope.from) {`,
-    `      if (incomingOffer) {`,
+    `    relay.onCallEnd((envelope) => {
+      if (incomingOffer && incomingOffer.from === envelope.from) {`,
+    `    relay.onCallEnd((envelope) => {
+      if (incomingOffer) { /* DEFECT: 不校验是谁挂的 */`,
     "无关人员的挂断不会收起来电界面",
   ],
   [
-    "D9 送达回执：收到 ack 但不推进状态",
-    `        hit.status = "已送达";`,
-    `        /* DEFECT: 不推进 */`,
-    "送达回执让状态变成「已送达」",
+    /* ⚠️ 设计已变：「已送达」的依据现在是**对端的端到端回执**（onDelivered），
+       不再是服务端 ack。缺陷目标也必须跟着搬，否则注入失败 ——
+       而注入失败只是打印一行「没匹配到」然后 continue，**不报红**，
+       等于这几条断言悄悄退出了反向验证。 */
+    "D9 送达回执：收到对端回执但不推进状态",
+    `            m.status = "已送达";`,
+    `            /* DEFECT: 不推进 */`,
+    "对端端到端回执让状态变成「已送达」",
   ],
   [
-    "D10 送达回执：不校验 status === delivered",
-    `      if (envelope.status !== "delivered" || !envelope.id) return;`,
-    `      if (!envelope.id) return;`,
-    "非 delivered 的回执不会推进状态",
+    /* 服务端 ack **不能**推进「已送达」—— 它只证明消息离开了本机
+       （服务端只看目标 socket 的 readyState，手机切网时 TCP 静默死亡，
+       消息写进死 socket 也照样回 delivered）。 */
+    "D10 送达回执：把服务端 ack 也当成「已送达」",
+    `      if (envelope.status === "delivered" && envelope.id) window.__serverAcked = envelope.id;`,
+    `      if (envelope.status === "delivered" && envelope.id) { window.__serverAcked = envelope.id; const conv = Object.values(conversations).find((c) => (c.messages || []).some((m) => m.id === envelope.id)); const msg = conv?.messages?.find((m) => m.id === envelope.id); if (msg && msg.status === "已发送") { msg.status = "已送达"; renderMessages(); } } /* DEFECT */`,
+    "服务端 ack 不会把状态推进成「已送达」",
   ],
   [
     "D11 上下线：收到 presence 但不改好友状态",
@@ -111,25 +124,33 @@ const DEFECTS = [
   ],
   [
     "D12 上下线：改了数据但不重绘",
-    `      if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }\n      renderFriends(searchQuery);\n      renderInfo();`,
+    `      if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }\n      renderFriends();\n      renderInfo();`,
     `      if (f) { f.online = online; f.status = online ? (status || "online") : "offline"; }\n      /* DEFECT: 不重绘 */`,
     "对方上线后会话头显示「在线」",
   ],
   [
-    "D13 通话：接通了但不撤 45 秒计时器（满 45 秒自挂断）",
-    `      if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }`,
-    `      if (false) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }`,
-    "接通后 45 秒计时器被撤掉",
+    /* ⚠️ 名称里的秒数不再写死：超时值改过（45→60 秒），而断言现在
+       是从源码 `CALL_RING_TIMEOUT_MS` 里读的，期望文案也不含秒数。
+       写死秒数会让这里一旦再改值就失配 —— 而失配是静默的。 */
+    "D13 通话：接通了但不撤「无人接听」计时器（到点自挂断）",
+    `      if (callSession.ringTimer) { clearTimeout(callSession.ringTimer); callSession.ringTimer = null; }
+      if (callSession.dropTimer) { clearTimeout(callSession.dropTimer); callSession.dropTimer = null; }`,
+    `      if (false) { /* DEFECT: 不撤「无人接听」计时器 */ }
+      if (callSession.dropTimer) { clearTimeout(callSession.dropTimer); callSession.dropTimer = null; }`,
+    "接通后「无人接听」计时器被撤掉",
   ],
   [
     /* 这条验的是「空转守卫」本身：如果压根没设计时器，
        后面「接通后被撤掉」那条会因为本来就没有而通过 —— 假绿。 */
-    "D14 通话：呼叫阶段压根不设 45 秒计时器",
+    "D14 通话：呼叫阶段压根不设「无人接听」计时器",
     `  callSession.ringTimer = setTimeout(() => {
-    if (callSession) { endCall(true); showToast("对方无响应，通话已取消"); }
+    /* 一直没人接：结束呼叫并**明确告诉对方**（endCall(true) 会发 call-end）。
+       不带这句的话，主叫这边界面关了，被叫那边还在一直响 —— 双方都挂着。
+       message 直接传进去，避免 endCall 再补一句「通话已结束」把这条盖掉。 */
+    if (callSession) { callSession.outcome = "missed"; endCall(true, "暂时无人接听"); }
   }, CALL_RING_TIMEOUT_MS);`,
     `  callSession.ringTimer = null; /* DEFECT */`,
-    "呼叫阶段挂着一个 45 秒的「无人接听」计时器",
+    "呼叫阶段挂着「无人接听」计时器",
   ],
   [
     "D15 通话：接通了但状态文案不更新",
@@ -153,7 +174,8 @@ const DEFECTS = [
   ],
   [
     "D18 通知：不看 document.hidden（正看着页面也弹）",
-    `  if (!document.hidden) return;`,
+    `  /* 正在看页面还弹通知是纯打扰 —— 只在后台时提醒 */
+  if (!document.hidden) return;`,
     `  /* DEFECT: 不看 hidden */`,
     "正看着页面时不弹通知（纯打扰）",
   ],
@@ -165,7 +187,7 @@ const DEFECTS = [
   ],
   [
     "D20 状态切换：改了数据但不重绘",
-    `         事实依据，改了它前端会误判要去走离线队列。展示层交给 statusView 换算。 */\n      renderFriends(searchQuery);\n      renderInfo();`,
+    `         事实依据，改了它前端会误判要去走离线队列。展示层交给 statusView 换算。 */\n      renderFriends();\n      renderInfo();`,
     `         事实依据，改了它前端会误判要去走离线队列。展示层交给 statusView 换算。 */\n      /* DEFECT: 不重绘 */`,
     "对方切成「离开」后会话头跟着变",
   ],
@@ -179,7 +201,7 @@ const DEFECTS = [
   ],
   [
     "D22 断线：改了数据但不重绘",
-    `      friends.forEach((f) => { f.online = false; f.status = "offline"; });\n      renderFriends(searchQuery);\n      renderInfo();`,
+    `      friends.forEach((f) => { f.online = false; f.status = "offline"; });\n      renderFriends();\n      renderInfo();`,
     `      friends.forEach((f) => { f.online = false; f.status = "offline"; });\n      /* DEFECT: 不重绘 */`,
     "断线后当前会话头显示「离线」",
   ],
@@ -201,8 +223,10 @@ const DEFECTS = [
     /* 源码注释特意警告过：不能因为「会话还不存在」就把消息丢了 ——
        新设备 / 清过缓存后收到的第一条消息必然没有对应会话。 */
     "D25 收到消息：会话不存在时直接丢弃",
-    `  if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };`,
-    `  if (!conversations[key]) return;`,
+    `async function appendIncoming(key, text, remoteId, quote) {
+  if (!conversations[key]) conversations[key] = { messages: [], media: [], files: [] };`,
+    `async function appendIncoming(key, text, remoteId, quote) {
+  if (!conversations[key]) return; /* DEFECT: 直接丢弃 */`,
     "会话不存在时照样建档",
   ],
   [
@@ -311,8 +335,13 @@ const DEFECTS = [
   ],
   [
     "D42 重连校准：改了数据但不重绘",
-    `      renderFriends(searchQuery);\n      renderInfo();\n      updateMyPresence();\n      /* 重连后服务端的记录已重置为默认`,
-    `      /* DEFECT: 不重绘 */\n      updateMyPresence();\n      /* 重连后服务端的记录已重置为默认`,
+    `      renderFriends();
+      renderInfo();
+      updateMyPresence();
+      /* 重连后服务端的记录已重置为默认，这里把自己选的状态补发回去，`,
+    `      /* DEFECT: 不重绘 */
+      updateMyPresence();
+      /* 重连后服务端的记录已重置为默认，这里把自己选的状态补发回去，`,
     "重连后会话头跟着改",
   ],
   [
@@ -367,16 +396,46 @@ const DEFECTS = [
   ],
   [
     /* 候选比应答先到是常见且无害的，把无害的情况也报出来就是噪音。 */
-    "D50 通话候选：无害的候选失败也弹提示（噪音）",
-    `        if (callSession.pc.remoteDescription) console.warn("[call] addIceCandidate 失败", error);`,
-    `        showToast("通话候选处理失败");`,
+    /* ⚠️ 目标串跟着候选逻辑一起搬：现在走的是 addOrBufferIce / flushPendingIce，
+       不再是内联在 onCallIce 里的一小段。老目标串在重构后必然失配，
+       而失配是静默的（只打一行「没匹配到」就 continue）。 */
+    "D50 通话候选：早到的候选也弹提示（把常态当异常）",
+    `  if (!target.pendingCandidates) target.pendingCandidates = [];
+  target.pendingCandidates.push(candidate);`,
+    `  showToast("通话候选处理失败"); /* DEFECT: 早到是常态，不该惊动用户 */
+  if (!target.pendingCandidates) target.pendingCandidates = [];
+  target.pendingCandidates.push(candidate);`,
     "候选先到时不报错",
   ],
   [
     "D51 通话候选：加候选失败把通话挂掉",
-    `        if (callSession.pc.remoteDescription) console.warn("[call] addIceCandidate 失败", error);`,
-    `        teardownCall();`,
+    `    pc.addIceCandidate(candidate).catch((error) => {
+      if (pc.remoteDescription) console.warn("[call] addIceCandidate 失败", error?.name || error);
+    });`,
+    `    pc.addIceCandidate(candidate).catch((error) => { teardownCall(); });`,
     "加候选失败不会把通话挂掉",
+  ],
+  [
+    /* 新增：早到的候选只攒不补加 = 修了个寂寞。这条守的是「攒了真的会加」。
+       不测的话，一个只 push 不 flush 的实现照样能让「先攒起来」那条绿。 */
+    "D55 通话候选：攒下来但应答落地后不补加（等于没修）",
+    `  for (const candidate of pending.splice(0)) {
+    pc.addIceCandidate(candidate).catch((error) => {
+      console.warn("[call] 补加候选失败", error?.name || error);
+    });
+  }`,
+    `  pending.splice(0); /* DEFECT: 只清空、不补加 */`,
+    "应答落地后把攒下的候选补加进去",
+  ],
+  [
+    /* 新增：接听时没把响铃期间攒的候选搬到会话上 —— 候选会烂在来电记录里。
+       这是「被叫侧」最关键的一步，此前完全没有断言覆盖。 */
+    "D56 通话候选：接听时不把响铃期间攒的候选搬到会话上",
+    `    if (incomingOffer?.pendingCandidates?.length) {
+      callSession.pendingCandidates = incomingOffer.pendingCandidates;
+    }`,
+    `    /* DEFECT: 候选留在来电记录里烂掉 */`,
+    "接听时把响铃期间攒的候选搬到会话上",
   ],
   [
     /* 后果不是「先显示个残缺文件」，而是解密直接失败、文件永久丢失。
@@ -410,6 +469,22 @@ for (const [name, target, replacement, expect] of DEFECTS) {
   if (!original.includes(target)) {
     missed += 1;
     console.log(`\n● ${name}\n   ! 没匹配到目标代码，注入失败（断言措辞或源码变了？）`);
+    continue;
+  }
+  /* ⚠️ 目标串必须**唯一**：`String.replace` 只替换第一处。
+     目标串在多处出现时，缺陷会注到一个完全不相关的地方 ——
+     注入"成功"、跑完不报错，但断言当然不红，看起来像「断言形同虚设」，
+     实际是**缺陷压根没注到该注的地方**。
+     实测：D2 的 `dot.className = "link-indicator is-connecting"` 在
+     app.js 里出现两次（一次在 isConnecting 分支、一次在 onReconnecting
+     里），缺陷注进了前者；D8 的来电守卫出现三次，注进了计时器收尾处。
+     两条都因此长期报「没抓到」，被误判成断言无效。
+     这里直接挡住：多次出现就报出来，逼着把目标串写长一点（带上前后文）。 */
+  const occurrences = original.split(target).length - 1;
+  if (occurrences > 1) {
+    missed += 1;
+    console.log(`\n● ${name}\n   ! 目标串在 app.js 里出现了 ${occurrences} 次 —— `
+      + `replace 只会替换第一处，缺陷会注错地方。把目标串写长一点（带上前后文）`);
     continue;
   }
   /* 缺陷版只写临时文件，仓库里的 app.js 不动 —— 被中断也不会留脏 */
