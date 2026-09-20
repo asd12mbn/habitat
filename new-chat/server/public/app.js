@@ -4681,13 +4681,6 @@ document.addEventListener("click", (event) => {
     }
     return;
   }
-  if (action === "message-search") {
-    /* 聊天头部的搜索图标 —— 一键进消息内搜索。 */
-    setMessageSearch(true);
-    /* 自动把焦点送到搜索框 —— 不送的话用户还得再点一下。 */
-    const input = $("#msg-search-input");
-    if (input) input.focus();
-  }
   /* 会话详情的「…」菜单（#8）：修改好友备注 / 搜索聊天记录。
      ⚠️ 选择器**必须限定在 #contact-menu 里** —— 好友列表的右键菜单
      （#context-menu）也用 data-cm-action（clear / delete），
@@ -4968,6 +4961,13 @@ document.addEventListener("click", (event) => {
   const actionTarget = event.target.closest("[data-action]");
   if (!actionTarget) return;
   const action = actionTarget.dataset.action;
+  if (action === "message-search") {
+    /* 聊天头部的搜索图标 —— 一键进消息内搜索。 */
+    setMessageSearch(true);
+    /* 自动把焦点送到搜索框 —— 不送的话用户还得再点一下。 */
+    const input = $("#msg-search-input");
+    if (input) input.focus();
+  }
   if (action === "attach-menu") toggleAttachPanel();
   if (action === "security") openSecurityModal();
   if (action === "close-modal") closeSecurityModal();
