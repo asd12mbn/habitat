@@ -2273,6 +2273,84 @@ function notifyIncoming(name, text) {
   } catch { /* 部分浏览器在非安全上下文会抛错，忽略即可 */ }
 }
 
+/* ── 后台来电提醒（通知 + 铃声 + 震动） ──────────────────
+ *
+ * 为什么必须有：来电界面是**页面内的弹窗**，用户切到别的 app 之后完全看不见 ——
+ * 表现就是「对方打过来，这边一点动静都没有，等切回来早就超时了」。
+ * 三种手段一起上，覆盖不同场景：
+ *   系统通知 —— 切出去之后唯一看得见的东西
+ *   铃声     —— 没看屏幕也能听见（音频线程不受页面节流影响）
+ *   震动     —— 手机贴身上时最直接
+ */
+let ringtoneCtx = null;
+let ringtoneTimer = null;
+
+/** 重复播放来电铃声，直到 stopRingtone */
+function startRingtone() {
+  if (ringtoneTimer) return;
+  const play = () => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!ringtoneCtx) ringtoneCtx = new Ctx();
+      /* 浏览器的自动播放策略会在没有用户交互前挂起 AudioContext，
+         这里尝试恢复；恢复不了就只靠通知和震动。 */
+      if (ringtoneCtx.state === "suspended") ringtoneCtx.resume().catch(() => {});
+      const t0 = ringtoneCtx.currentTime;
+      /* 两声「叮——咚」，像来电铃声，而不是消息提示音 */
+      [0, 0.5].forEach((offset, i) => {
+        const osc = ringtoneCtx.createOscillator();
+        const gain = ringtoneCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = i === 0 ? 880 : 620;
+        gain.gain.setValueAtTime(0.0001, t0 + offset);
+        gain.gain.exponentialRampToValueAtTime(0.24, t0 + offset + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + offset + 0.36);
+        osc.connect(gain);
+        gain.connect(ringtoneCtx.destination);
+        osc.start(t0 + offset);
+        osc.stop(t0 + offset + 0.4);
+      });
+    } catch { /* 没有音频设备时静默 */ }
+  };
+  play();
+  ringtoneTimer = setInterval(play, 2300);
+}
+
+function stopRingtone() {
+  if (ringtoneTimer) { clearInterval(ringtoneTimer); ringtoneTimer = null; }
+  try { navigator.vibrate?.(0); } catch { /* 忽略 */ }
+}
+
+/** 来电时把用户「叫回来」：通知 + 铃声 + 震动 */
+function alertIncomingCall(friend, payload) {
+  const who = friend?.name || "好友";
+  const kind = payload?.video ? "视频通话" : "语音通话";
+
+  /* 铃声和震动**不分前后台**都要有 —— 来电本来就该响。
+     （用户可能正盯着别的窗口，或手机贴在身上没看屏幕。） */
+  try { navigator.vibrate?.([300, 160, 300, 160, 300]); } catch { /* 忽略 */ }
+  startRingtone();
+
+  /* 系统通知只在**页面不可见**时弹。
+     用户就在页面上看着的时候，来电弹窗已经够醒目了，再弹一条系统通知是打扰
+     —— 和消息通知（notifyIncoming）保持同一套判断。 */
+  if (!document.hidden) return;
+  if (getPref("notify") === false) return;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  try {
+    const note = new Notification(`${who} 邀请你${kind}`, {
+      body: "点击回到页面接听",
+      tag: "habitat-call",          // 同一通电话只保留一条，不刷屏
+      requireInteraction: true,     // 不自动消失 —— 来电是要人做决定的
+    });
+    note.onclick = () => {
+      try { window.focus(); } catch { /* 忽略 */ }
+      note.close();
+    };
+  } catch { /* 部分浏览器在非安全上下文会抛错，忽略即可 */ }
+}
+
 /** 开启「新消息通知」时立刻申请权限 —— 必须借这次点击的手势，
     否则浏览器会把请求当成自动弹窗直接拒绝，之后就再也弹不出来了。 */
 function requestNotifyPermission() {
@@ -2378,6 +2456,12 @@ function currentIceServers() {
    太短（如立刻拆）会把弱网下还能自愈的通话误挂；
    太长则用户盯着黑屏等太久。3 秒是这两者的折中。 */
 const CALL_DROP_GRACE_MS = 3000;
+/* 页面在**后台**时的断线宽限。
+   手机浏览器会冻结后台页面，WebRTC 状态经常瞬间变成 disconnected
+   但其实根本没断 —— 用户只是切出去看一眼微信，回来通话就没了。
+   所以后台期间不按 3 秒判死，而是一直等到用户切回来再重新判断
+   （见 resumeCallAfterForeground）。5 分钟只是个兜底上限。 */
+const CALL_DROP_GRACE_HIDDEN_MS = 5 * 60 * 1000;
 /* 呼叫无人接听的超时。注意它只在**呼叫阶段**有效，接通即撤（见 createPC）。 */
 const CALL_RING_TIMEOUT_MS = 45000;
 /* ICE 协商阶段的超时。它和「无人接听」是**两件事**：
@@ -2506,10 +2590,49 @@ function showCallOverlay(friend, video) {
   syncCallButtons();
   $("#call-overlay").hidden = false;
 }
+/**
+ * 从后台切回时，重新判断通话是否还活着。
+ *
+ * 为什么需要它：页面在后台时我们**刻意不按 3 秒宽限挂断**（见 createPC 里
+ * disconnected 分支的说明）—— 手机浏览器冻结后台页面会让状态假性变
+ * disconnected，那时挂断等于「切出去看一眼微信，通话就没了」。
+ * 但也不能一直挂着，所以切回前台时补一次判断：
+ *   还连着 → 恢复「通话中」，撤掉计时器
+ *   真断了 → 先试 ICE restart（换组候选重新协商，弱网/换网后常能救回来），
+ *            再给 3 秒宽限，仍不通才结束
+ */
+function resumeCallAfterForeground() {
+  const pc = callSession?.pc;
+  if (!pc) return;
+  if (callSession.dropTimer) { clearTimeout(callSession.dropTimer); callSession.dropTimer = null; }
+
+  const state = pc.connectionState;
+  if (state === "connected") { setCallStatus("通话中"); return; }
+
+  if (state === "disconnected" || state === "failed") {
+    let restarted = false;
+    try {
+      if (typeof pc.restartIce === "function") { pc.restartIce(); restarted = true; }
+    } catch { /* 老浏览器没有这个方法，跳过 */ }
+    setCallStatus(restarted ? "正在恢复连接…" : "连接不稳定，正在尝试恢复…");
+    callSession.dropTimer = setTimeout(() => {
+      if (callSession?.pc === pc && pc.connectionState !== "connected") {
+        endCall(false);
+        showToast("通话连接已断开");
+      }
+    }, CALL_DROP_GRACE_MS);
+    return;
+  }
+  /* connecting / new：还在协商，交给连接超时管，这里不动 */
+}
+
 function teardownCall() {
   if (callSession?.ringTimer) clearTimeout(callSession.ringTimer);
   if (callSession?.dropTimer) clearTimeout(callSession.dropTimer);
   if (callSession?.connectTimer) clearTimeout(callSession.connectTimer);
+  /* 铃声/震动必须在这里统一停 —— 任何一条结束通话的路径都会走到 teardownCall，
+     漏掉的话铃会一直响到用户手动关掉。 */
+  stopRingtone();
   callSession?.localStream?.getTracks().forEach((t) => t.stop());
   try { callSession?.pc?.close(); } catch {}
   const remote = $("#call-remote-video");
@@ -2601,15 +2724,21 @@ function createPC(serverId, wantVideo) {
       /* WebRTC 的 disconnected 经常是**短暂**的：切 WiFi、弱网抖动、
          后台切前台都可能触发，几秒内又能自己恢复。立刻拆连接会把
          好好在打着的电话挂断 —— 这正是「打着打着突然断了」的来源。
-         给一段宽限期，期间恢复 connected 就取消；超时才真的结束。 */
+         给一段宽限期，期间恢复 connected 就取消；超时才真的结束。
+
+         ⚠️ 但**页面在后台时不能按 3 秒判死**：
+         手机浏览器冻结后台页面，状态经常瞬间变 disconnected 却根本没断。
+         用户只是切出去看一眼微信，回来通话就没了 —— 这是用户明确反馈的问题。
+         后台期间改成「一直等」，等切回来再重新判断（resumeCallAfterForeground）。 */
       if (callSession.dropTimer) return;
       setCallStatus("连接不稳定，正在尝试恢复…");
+      const grace = document.hidden ? CALL_DROP_GRACE_HIDDEN_MS : CALL_DROP_GRACE_MS;
       callSession.dropTimer = setTimeout(() => {
         if (callSession && callSession.pc === pc && pc.connectionState !== "connected") {
           endCall(false);
           showToast("通话连接已断开");
         }
-      }, CALL_DROP_GRACE_MS);
+      }, grace);
     }
   };
   return pc;
@@ -2657,6 +2786,9 @@ async function startCall(friend, video) {
   relay.sendSignal("call-offer", friend.serverId, { sdp: offer.sdp, video, fromName: currentUser?.displayName || "好友" });
 }
 async function acceptIncomingCall() {
+  /* 先停铃再做事 —— 后面有多条提前 return 的路径（拿不到摄像头等），
+     放在后面漏一条就会一直响。 */
+  stopRingtone();
   if (!incomingOffer) return;
   const { from, payload } = incomingOffer;
   const friend = friends.find((f) => f.serverId === from);
@@ -2700,6 +2832,7 @@ async function acceptIncomingCall() {
   $("#incoming-backdrop").hidden = true;
 }
 function declineIncomingCall() {
+  stopRingtone();
   if (incomingOffer && relay) relay.sendSignal("call-end", incomingOffer.from, { reason: "declined" });
   incomingOffer = null;
   $("#incoming-backdrop").hidden = true;
@@ -4369,6 +4502,9 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   if (activeId) sendReadReceipts(activeId);
   relay?.resume();
+  /* 通话也要重新判断一次 —— 后台期间我们刻意没按 3 秒宽限挂断，
+     这里补上判断，并尝试 ICE restart 把弱网里掉线的通话救回来。 */
+  resumeCallAfterForeground();
 });
 
 /* 网络恢复（比如地铁出隧道、Wi-Fi 切回 4G）时立刻重连，
@@ -4825,6 +4961,9 @@ async function connectRelay() {
       $("#incoming-name").textContent = friend?.name || "好友";
       $("#incoming-type").textContent = incomingOffer.payload.video ? "邀请你进行视频通话" : "邀请你进行语音通话";
       $("#incoming-backdrop").hidden = false;
+      /* 页面在后台时那个弹窗用户根本看不见 —— 必须靠系统通知 + 铃声 + 震动
+         把人叫回来，否则对方打半天这边毫无感知。 */
+      alertIncomingCall(friend, incomingOffer.payload);
     });
     relay.onCallAnswer(async (envelope) => {
       if (!callSession || callSession.serverId !== envelope.from) return;
@@ -4855,6 +4994,7 @@ async function connectRelay() {
       if (incomingOffer && incomingOffer.from === envelope.from) {
         incomingOffer = null;
         $("#incoming-backdrop").hidden = true;
+        stopRingtone();
         showToast("对方已取消通话");
         return;
       }
