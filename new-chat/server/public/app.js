@@ -3066,7 +3066,11 @@ let lastCallError = "";
 
 function setCallStatus(text) {
   const el = $("#call-status");
-  if (el) el.textContent = text;
+  if (!el) return;
+  /* 通话中一律附上 ICE 诊断 —— 手机上没法开 devtools，
+     这一行就是排查「跨网络打不通」的唯一线索。 */
+  const d = callSession?.pc?.__diag;
+  el.textContent = d ? `${text} · ICE:${d.state} 候选:${d.types}${d.pair ? " 通道:" + d.pair : ""}` : text;
 }
 
 /** 换掉某个元素里 .icon 的图标。
@@ -3308,6 +3312,47 @@ function endCall(notify = true, message = "") {
   if (message) showToast(message);
   else if (peerName) showToast(`与 ${peerName} 的通话已结束`);
 }
+/**
+ * 把 ICE 的真实情况显示在通话状态行。
+ *
+ * 为什么必须有这个：跨网络打不通时，手机上**开不了 devtools** ✗ ——
+ * 而我们远程只能靠猜 ✗ 已经为此绕了大量弯路 ✗
+ * 现在状态行直接写：
+ *
+ *   正在接通… · ICE:checking 候选:host2 srflx1 relay2
+ *
+ * 用户截图发过来，一眼就能看出：
+ *   · 有没有 relay —— 没有 = TURN 根本没参与（服务端配置没生效）
+ *   · ICE 停在 checking —— 有 relay 但媒体不通（网络层拦了中继端口）
+ *   · ICE 直接 failed —— 连 Allocate 都没成
+ */
+function refreshIceDiag(pc, iceStats) {
+  if (!pc) return;
+  const state = pc.iceConnectionState || pc.connectionState || "new";
+  const types = Object.entries(iceStats).filter(([, n]) => n).map(([t, n]) => `${t}${n}`).join(" ");
+  pc.__diag = { state, types: types || "无" };
+  /* 顺带查出真正选中的那条通道 —— 这是最有价值的一条信息 */
+  if (state === "connected" || state === "completed") {
+    pc.getStats?.().then((stats) => {
+      let pair = "";
+      stats.forEach((r) => {
+        if (r.type === "candidate-pair" && r.state === "succeeded" && !pair) {
+          const local = stats.get(r.localCandidateId);
+          pair = local?.candidateType || "?";
+        }
+      });
+      if (pair) { pc.__diag.pair = pair; refreshCallStatusLine(); }
+    }).catch(() => {});
+  }
+  refreshCallStatusLine();
+}
+
+/** 重画通话状态行：算基础文案，交给 setCallStatus 连同诊断一起显示 */
+function refreshCallStatusLine() {
+  if (!callSession) return;
+  setCallStatus(callSession.connectedAt ? "通话中" : (callSession.ringTimer ? "正在呼叫…" : "正在接通…"));
+}
+
 function createPC(serverId, wantVideo) {
   const pc = new RTCPeerConnection(currentIceServers());
   /* **只在语音通话里**预占一路 video transceiver。
@@ -3327,11 +3372,18 @@ function createPC(serverId, wantVideo) {
   const iceStats = { host: 0, srflx: 0, prflx: 0, relay: 0 };
   pc.__iceStats = iceStats;
   pc.onicecandidate = (event) => {
-    if (!event.candidate) return;
-    const type = event.candidate.type || "unknown";
-    iceStats[type] = (iceStats[type] || 0) + 1;
-    if (relay) relay.sendSignal("call-ice", serverId, { candidate: event.candidate.toJSON() });
+    if (event.candidate) {
+      const type = event.candidate.type || "unknown";
+      iceStats[type] = (iceStats[type] || 0) + 1;
+      if (relay) relay.sendSignal("call-ice", serverId, { candidate: event.candidate.toJSON() });
+    }
+    /* 候选收集完/每来一个都刷一次诊断 —— 手机上没法开 devtools，
+       只有把状态显示在界面上，用户截图过来我们才能一眼定位。 */
+    refreshIceDiag(pc, iceStats);
   };
+  pc.oniceconnectionstatechange = () => refreshIceDiag(pc, iceStats);
+  pc.onicegatheringstatechange = () => refreshIceDiag(pc, iceStats);
+  pc.onconnectionstatechange = () => refreshIceDiag(pc, iceStats);
   pc.ontrack = (event) => {
     const remote = $("#call-remote-video");
     if (!remote) return;
