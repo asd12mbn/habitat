@@ -397,6 +397,16 @@ kbd { background: var(--panel); border: 1px solid var(--line); border-radius: 4p
 .notify-hint .primary-button { font-size: 11px; padding: 5px 12px; width: auto; }
 .notify-hint .text-button { font-size: 11px; }
 
+/* ── 通话记录（#3）──
+   居中的一条窄卡片。刻意**不做成左右气泡**：通话没有「谁说给谁听」的
+   方向性，做成气泡反而让人去猜哪边是发起方。
+   未接通的用琥珀色区分，扫一眼就能看出「这通没接上」。 */
+.call-record { align-items: center; align-self: center; background: var(--soft); border-radius: 99px; color: var(--muted); display: flex; font-size: 11px; gap: 6px; max-width: 88%; padding: 6px 13px; }
+.call-record .icon { flex: 0 0 auto; height: 13px; width: 13px; }
+.call-record-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-record-state { flex: 0 0 auto; }
+.call-record.is-missed { background: var(--amber-soft); color: var(--amber); }
+
 /* 日期分层：每个「换天」的位置插一条，文案由 app.js 的 messageDayLabel 现算。
    原来这里对应的是一条写死在 HTML 里的「写死的日期」——
    永远不变、手机端还看不到，用户报的就是那个。 */

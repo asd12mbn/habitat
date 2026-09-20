@@ -1299,6 +1299,19 @@ function renderMessages() {
   list.innerHTML = matched.map(({ message, index }) => {
     const isMe = message.from === "me";
     let body = "";
+    /* 通话记录（#3）：居中一条卡片，不走气泡那套 ——
+       它没有「谁说给谁听」的方向性，做成左右气泡反而读不出意思。 */
+    if (message.kind === "call") {
+      const c = message.call || {};
+      const label = CALL_STATE_LABEL[c.state] || "通话";
+      const dur = c.state === "connected" ? ` · ${formatCallDuration(c.duration)}` : "";
+      const who = isMe ? "你" : (activeFriend?.name || "对方");
+      return withDay(message, `<div class="call-record ${c.state === "connected" ? "" : "is-missed"}">
+        <span class="icon ${c.type === "video" ? "icon-video" : "icon-phone"}"></span>
+        <span class="call-record-text">${escapeHtml(who)}发起的${c.type === "video" ? "视频" : "语音"}通话${dur}</span>
+        <span class="call-record-state">${escapeHtml(label)}</span>
+      </div>`);
+    }
     /* 撤回后的消息：保留一个占位气泡，而不是直接消失 ——
        直接消失会让对话记录「凭空少一条」，双方看到的条数还对不上。 */
     if (message.recalled) {
@@ -2955,7 +2968,59 @@ function describeCallError(error) {
   return msg.slice(0, 60) || "未知错误";
 }
 
+/* ── 通话记录（#3）─────────────────────────────────────────
+ *
+ * 通话结束后在聊天记录里留一条，像常见 IM 那样。
+ *
+ * ★ 为什么记录动作放在 teardownCall 里
+ *   teardownCall 是**所有**结束路径的唯一收口：
+ *   自己挂断 / 对方挂断 / 无人接听 / 被拒绝 / 连接失败 / 对方离线 …
+ *   把记录分散写到各个分支里，迟早会漏掉一两条 ——
+ *   而漏掉的那条就是用户说的「怎么没记录」。
+ *   具体是什么结果，由各条路径预先写进 callSession.outcome。
+ */
+const CALL_STATE_LABEL = {
+  connected: "已接通",
+  missed: "未接听",
+  declined: "已拒绝",
+  cancelled: "已取消",
+  failed: "未接通",
+  offline: "对方已离线",
+};
+
+/** 秒数 → 03:21 这样的时长文本 */
+function formatCallDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** 把刚结束的这通电话写进聊天记录。teardownCall 调用，只会记一次。 */
+function recordCallOutcome(info) {
+  const s = info || callSession;
+  if (!s || s.recorded) return;
+  s.recorded = true;
+  const friend = friends.find((f) => f.serverId === s.serverId);
+  if (!friend) return;
+  const state = s.outcome || "cancelled";
+  const duration = s.connectedAt ? Math.max(0, Math.round((Date.now() - s.connectedAt) / 1000)) : 0;
+  const entry = {
+    id: newMessageId(),
+    from: s.role === "caller" ? "me" : "them",
+    ...msgStamp(),
+    kind: "call",
+    call: { type: s.video ? "video" : "voice", state, duration },
+  };
+  if (!conversations[friend.id]) conversations[friend.id] = { messages: [], media: [], files: [] };
+  conversations[friend.id].messages.push(entry);
+  persistConversations();
+  if (activeId === friend.id) renderMessages();
+  renderFriends();
+}
+
 function teardownCall() {
+  /* 通话记录要赶在下面把 callSession 清空之前落下来 */
+  recordCallOutcome();
   if (callSession?.ringTimer) clearTimeout(callSession.ringTimer);
   if (callSession?.dropTimer) clearTimeout(callSession.dropTimer);
   if (callSession?.connectTimer) clearTimeout(callSession.connectTimer);
@@ -3056,6 +3121,8 @@ function createPC(serverId, wantVideo) {
       if (callSession.dropTimer) { clearTimeout(callSession.dropTimer); callSession.dropTimer = null; }
       if (callSession.connectTimer) { clearTimeout(callSession.connectTimer); callSession.connectTimer = null; }
       setCallStatus("通话中"); lastCallError = "";
+      /* 记下「真正连上」的时刻 —— 通话记录的时长从这里算（#3） */
+      if (callSession && !callSession.connectedAt) { callSession.connectedAt = Date.now(); callSession.outcome = "connected"; }
       /* 接通后按钮要「亮起来」—— 这是「正在呼叫」和「通话中」唯一的状态分界点 */
       syncCallButtons();
     }
@@ -3141,7 +3208,7 @@ async function startCall(friend, video) {
     /* 一直没人接：结束呼叫并**明确告诉对方**（endCall(true) 会发 call-end）。
        不带这句的话，主叫这边界面关了，被叫那边还在一直响 —— 双方都挂着。
        message 直接传进去，避免 endCall 再补一句「通话已结束」把这条盖掉。 */
-    if (callSession) endCall(true, "暂时无人接听");
+    if (callSession) { callSession.outcome = "missed"; endCall(true, "暂时无人接听"); }
   }, CALL_RING_TIMEOUT_MS);
   /* ⚠️ 连接超时**不能**在这里启动。
      它衡量的是「对方接了之后，多久协商不出可用的候选对」，
@@ -3218,6 +3285,9 @@ async function acceptIncomingCall() {
 }
 function declineIncomingCall() {
   stopRingtone();
+  if (callSession) callSession.outcome = "declined";
+  /* 被叫拒接时**还没有** callSession —— 构造伪会话记一条「已拒绝」（#3） */
+  if (incomingOffer) recordCallOutcome({ serverId: incomingOffer.from, video: !!incomingOffer.payload?.video, role: "callee", outcome: "declined" });
   if (incomingOffer && relay) relay.sendSignal("call-end", incomingOffer.from, { reason: "declined" });
   incomingOffer = null;
   $("#incoming-backdrop").hidden = true;
@@ -5311,10 +5381,12 @@ async function connectRelay() {
       if (!online) {
         /* 主叫：还在呼叫阶段（ringTimer 非空 = 对方还没接）时对方离线 */
         if (callSession && callSession.ringTimer && callSession.serverId === userId) {
+          callSession.outcome = "offline";
           endCall(false, "对方已离线，通话结束");
         }
         /* 被叫：来电还没接（incomingOffer 还在）时对方离线 */
         if (incomingOffer && incomingOffer.from === userId) {
+          recordCallOutcome({ serverId: incomingOffer.from, video: !!incomingOffer.payload?.video, role: "callee", outcome: "missed" });
           clearTimeout(incomingOffer.timer);
           incomingOffer = null;
           $("#incoming-backdrop").hidden = true;
@@ -5490,6 +5562,9 @@ async function connectRelay() {
       clearTimeout(incomingOffer.timer);
       incomingOffer.timer = setTimeout(() => {
         if (incomingOffer && incomingOffer.from === envelope.from) {
+          /* 记一条未接来电 —— 被叫没接时根本没有 callSession，
+             所以这里构造一个「伪会话」交给同一个记录函数（#3）。 */
+          recordCallOutcome({ serverId: incomingOffer.from, video: !!incomingOffer.payload?.video, role: "callee", outcome: "missed" });
           incomingOffer = null;
           $("#incoming-backdrop").hidden = true;
           stopRingtone();
@@ -5543,6 +5618,11 @@ async function connectRelay() {
         return;
       }
       if (callSession && callSession.serverId === envelope.from) {
+        /* 还没接通就收到结束 —— 原因是对方拒接 / 对方取消 / 连接失败。
+           接通过的通话保持 outcome=connected，时长照算（#3）。 */
+        if (!callSession.connectedAt) {
+          callSession.outcome = envelope.payload?.reason === "declined" ? "declined" : "cancelled";
+        }
         teardownCall();
         showToast(`与 ${envelope.payload?.reason === "declined" ? "对方拒绝了通话" : "对方已挂断"}`);
       }
