@@ -3137,11 +3137,89 @@ function syncCallFaceLayer() {
   center.classList.toggle("hidden", hasRemoteVideo);
 }
 
+/** 一条媒体轨是不是「还能用」。
+ *
+ *  ⚠️ 必须看 `readyState`，不能只看 `enabled`：
+ *  `enabled = false` 是**我们自己**主动关的（静音 / 关摄像头），
+ *  轨本身还是活的，随时能再打开；而 `readyState === "ended"` 是
+ *  **系统把设备收走了** —— 手机来电抢占、别的应用抢相机、U 盘摄像头拔出、
+ *  用户在系统设置里撤销权限。这两种状态在界面上必须区别对待：
+ *  前者该显示「已关闭（但可再开）」，后者该显示「设备没了」。
+ *
+ *  答应一句：旧代码只认 `enabled`，于是设备被夺走后按钮还亮着
+ *  「关闭摄像头」（仿佛还在开），用户再点一下只是把一条死轨的 `enabled`
+ *  设回 true —— **画面永远不会回来**，而且要点第三下才可能重新取到设备。 */
+function isLiveTrack(track) {
+  return !!track && track.readyState !== "ended";
+}
+
+/** 处理「本地摄像头轨被系统切断」。
+ *
+ *  这条路径**不抛异常、不报错**，只是轨悄悄变 `ended`，
+ *  本地小窗随即黑屏或卡在最后一帧 —— 用户只说得出「画面不动了」。
+ *
+ *  要做的三件事：
+ *   1. `camOn` 翻回 false（否则按钮停在「关闭摄像头」，按下去是空转）
+ *   2. 把这条死轨从 localStream 里摘掉，并通知对端停发
+ *      —— 留着它，`getVideoTracks()` 就仍是「有 video」，按钮逻辑全乱
+ *   3. 更新界面并给一句**能照做**的话（记忆里那条约定：任何状态都要
+ *      给用户一句能照做的提示，别默默隐藏） */
+function handleLocalVideoTrackEnded(track) {
+  const session = callSession;
+  if (!session) return;
+
+  /* ⚠️ **不要把这条轨从 localStream 里摘掉** —— 试过，不摘更稳健：
+     `track.stop()` / `removeTrack` 在「设备被夺走」这条路径上本来就已经
+     发生过了（是系统停的），再摘一次没有收益；而且流里留着这条 ended 轨，
+     正好逼着所有判断都必须看 `readyState`（`isLiveTrack`）——
+     少了一个「可以不看死活」的角落，也就少一类静默失效。
+     界面这边只认「有没有活着的 video 轨」。 */
+  if (track && track.kind !== "video") return;
+
+  session.camOn = false;
+  /* 通知对端也别再等画面了 —— 本地轨已经没了，replaceTrack(null)
+     能让那条 transceiver 停止发送（不会触发重新协商）。 */
+  try { findNegotiatedVideoTransceiver(session.pc)?.sender?.replaceTrack(null); }
+  catch { /* 失败也不影响本地状态 */ }
+
+  const hasLiveVideo = (session.localStream?.getVideoTracks?.() || []).some(isLiveTrack);
+  const local = $("#call-local-video");
+  if (local && !hasLiveVideo) {
+    /* 小窗留着会显示「最后一帧卡住」，比直接收掉更容易让人以为还开着 */
+    local.classList.add("hidden");
+    try { local.srcObject = null; } catch { /* 忽略 */ }
+  }
+  syncCallButtons();
+  /* 只说一次 —— 多条轨同时被夺走时别连弹好几个 toast */
+  if (!handleLocalVideoTrackEnded.warned) {
+    handleLocalVideoTrackEnded.warned = true;
+    showToast("摄像头被其他应用占用或已断开，画面已停止");
+    setTimeout(() => { handleLocalVideoTrackEnded.warned = false; }, 3000);
+  }
+}
+
+/** 给一条本地轨挂上「被系统夺走」的监听（onended）。
+ *
+ *  ⚠️ 每条新取到的轨都必须挂 —— 中途开摄像头是**新取**一路，
+ *  只挂通话开始时那一路会漏掉最常见的那条路径。 */
+function watchLocalTrackEnded(track) {
+  if (!track || track.__habitatEndedWatched) return;
+  try { track.__habitatEndedWatched = true; } catch { /* 只读属性时忽略 */ }
+  track.onended = () => {
+    if (track.kind === "video") handleLocalVideoTrackEnded(track);
+    /* 音频被夺走不做特殊处理：通话本来就该在这里结束，
+       pc 的连接状态变化会走正常的断开提示（不在这里抢着改界面）。 */
+  };
+}
+
 function syncCallButtons() {
   const connected = callSession?.pc?.connectionState === "connected";
   const muted = !!callSession?.muted;
   const camOn = !!callSession?.camOn;
-  const hasVideo = (callSession?.localStream?.getVideoTracks().length || 0) > 0;
+  /* ⚠️ 只数**还活着的** video 轨（见 isLiveTrack）——
+     设备被夺走后轨仍在流里但已 ended，按它算 hasVideo=true 会让
+     按钮显示「关闭摄像头」，用户点下去是空转。 */
+  const hasVideo = (callSession?.localStream?.getVideoTracks().filter(isLiveTrack).length || 0) > 0;
 
   /* 远端有没有画面，决定了「头像 + 名字」那层要不要让开 —— 见下面 syncCallFaceLayer。
      放在这里是因为 syncCallButtons 是**唯一**在每个状态变化点都会被调用的函数
@@ -3861,6 +3939,10 @@ async function startCall(friend, video) {
        被叫镜像回来才有得用。见 createPC 的说明。 */
     pc = createPC(friend.serverId, video, true);
     localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+    /* 给每一路本地轨挂上「被系统夺走」的监听（手机来电抢占 / 别的应用
+       抢相机 / 设备拔出）。不挂的话轨会静默变 ended，本地小窗停住不动，
+       而摄像头按钮还亮着「关闭摄像头」—— 用户点了没反应，还以为是卡了。 */
+    localStream.getTracks().forEach(watchLocalTrackEnded);
     callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null, connectTimer: null };
     pendingLocalStream = null;   // 已托管给 callSession，之后由 teardownCall 负责
   } catch (error) {
@@ -3937,6 +4019,10 @@ async function acceptIncomingCall() {
        一个 mid: null 的孤儿去干扰后面的 transceiver 查找。 */
     pc = createPC(from, !!payload.video);
     localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+    /* 给每一路本地轨挂上「被系统夺走」的监听（手机来电抢占 / 别的应用
+       抢相机 / 设备拔出）。不挂的话轨会静默变 ended，本地小窗停住不动，
+       而摄像头按钮还亮着「关闭摄像头」—— 用户点了没反应，还以为是卡了。 */
+    localStream.getTracks().forEach(watchLocalTrackEnded);
     callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null, connectTimer: null };
     /* 响铃期间攒下的候选跟着搬到会话上 —— 接下来的补加点只看 callSession。
        主叫的候选通常在我们还响着铃的时候就到齐了（收集只要一两秒，
@@ -5700,7 +5786,12 @@ $("#call-camera-btn").addEventListener("click", async () => {
   const pc = callSession.pc;
   const wantOn = !callSession.camOn;
 
-  let tracks = callSession.localStream.getVideoTracks();
+  /* ⚠️ 只算「还活着的」video 轨。
+     设备被系统夺走后轨会留在 localStream 里但 readyState 已是 ended，
+     若把它当成「已经有摄像头」，点按钮就只是对一条死轨设 enabled ——
+     **画面永远不会回来**，而且要点第三下才可能真的重新取设备。
+     这条路径实测复现过（verify-event-ui 的 20i）。 */
+  let tracks = callSession.localStream.getVideoTracks().filter(isLiveTrack);
 
   /* 语音通话里第一次开摄像头：此时 localStream 里**根本没有 video track**，
      旧写法直接 getVideoTracks().forEach() 是空转 —— 点了毫无反应。
@@ -5717,6 +5808,9 @@ $("#call-camera-btn").addEventListener("click", async () => {
     }
     const track = camStream.getVideoTracks()[0];
     callSession.localStream.addTrack(track);
+    /* 新取的这条轨也要挂「被夺走」监听 —— 中途开摄像头走的是这条路径，
+       只挂在通话开始那一路会漏掉最常见的情况。 */
+    watchLocalTrackEnded(track);
     /* ⚠️ 必须用 findNegotiatedVideoTransceiver，**不能**直接
        `getTransceivers().find(t => t.receiver?.track?.kind === "video")`：
        后者会命中那条 mid:null 的孤儿，replaceTrack 静默无效 ——
@@ -5744,7 +5838,7 @@ $("#call-camera-btn").addEventListener("click", async () => {
   /* 按钮状态与画面同步：
      · 有 video track 就显示自己的小窗（关掉时是黑帧，但窗口留着，用户知道它还在）
      · 摄像头开着时把「语音头像」收起来，否则两个画面会重叠 */
-  const hasVideo = callSession.localStream.getVideoTracks().length > 0;
+  const hasVideo = callSession.localStream.getVideoTracks().filter(isLiveTrack).length > 0;
   $("#call-local-video").classList.toggle("hidden", !hasVideo);
   $("#call-audio-avatar").classList.toggle("hidden", hasVideo && wantOn);
   /* 图标（video ↔ video-off）、文案（摄像头 ↔ 关闭摄像头）、红色高亮一起跟着变 */

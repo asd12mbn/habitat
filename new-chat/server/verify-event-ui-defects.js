@@ -629,6 +629,40 @@ const DEFECTS = [
     `function syncCallFaceLayer() {\n  if (true) return;\n  const overlay = $("#call-overlay");`,
     "视频通话收到远端画面后，头像与名字让开",
   ],
+  [
+    /* 设备被系统夺走（手机来电抢占 / 别的应用抢相机）后，轨留在流里但已 ended。
+       记录里最多的形态：按钮停在「关闭摄像头」、点下去是空转。
+       这条注入让「按钮只认轨数、不认死活」——正是修复前的行为。 */
+    "D76 摄像头按钮把已死的轨当成「还开着」（点了没反应，要按三次）",
+    `let tracks = callSession.localStream.getVideoTracks().filter(isLiveTrack);`,
+    `let tracks = callSession.localStream.getVideoTracks();`,
+    "再点「摄像头」能重新开设备（不是对已死的轨空转）",
+  ],
+  [
+    /* 与 D76 配对：这条单独验证「轨死了要主动把 camOn 复位」。
+       只改过滤、不改复位时，camOn 仍停在 true，按钮文案就是错的。 */
+    "D77 轨被系统切断后不把 camOn 复位（按钮停在「关闭摄像头」）",
+    `function handleLocalVideoTrackEnded(track) {\n  const session = callSession;\n  if (!session) return;`,
+    `function handleLocalVideoTrackEnded(track) {\n  const session = callSession;\n  if (!session) return;\n  session.camOn = true;\n  if (session) return;`,
+    "轨被系统切断后，camOn 跟着复位（按钮别停在「关闭摄像头」）",
+  ],
+  [
+    /* ⚠️ 本地轨的 onended 监听有**两个挂载点**，缺任一个都会漏：
+         · 会话建立时（主叫/被叫各一处，通话一开始就带视频的情况）
+         · 中途开摄像头时（新取的那一路，**20i 用例走的正是这条**）
+       第一版注入的是「会话建立」那处 → **没抓到**，因为 20i 用的轨是
+       按钮路径取的，监听挂在另一处，注入落在了被测路径**旁边**。
+       → 与「缺陷造得不够狠」同源：**注入必须落在被测代码路径上**。
+
+       注入方式是「整行删掉」——把 watchLocalTrackEnded(track) 那行换成
+       一个空操作。⚠️ 第一版只替换了注释的开头，结果注释后半截变成裸代码
+       → 整个文件语法错，连初始化都跑不起来（断言全红但**不是**因为
+       被测行为，而是文件根本没加载）。**注入后必须确认文件仍能解析。** */
+    "D78 中途开摄像头的新轨不挂 onended（真机上设备被夺走时毫无反应）",
+    `    watchLocalTrackEnded(track);\n    /* ⚠️ 必须用 findNegotiatedVideoTransceiver`,
+    `    /* D78: 监听已移除 */\n    /* ⚠️ 必须用 findNegotiatedVideoTransceiver`,
+    "轨被系统切断后，camOn 跟着复位（按钮别停在「关闭摄像头」）",
+  ],
 ];
 
 /* 只验证改动到的那几条，不必每次把全部缺陷跑一遍（每条都要起一次

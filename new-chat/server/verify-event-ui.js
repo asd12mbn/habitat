@@ -245,7 +245,8 @@ const readSrc = (name) =>
               const state = { video: !!constraints.video, stopped: false };
               (window.__streams ||= []).push(state);
               const mkTrack = (kind) => ({
-                kind, enabled: true, stop() { state.stopped = true; },
+                kind, enabled: true, readyState: "live", onended: null,
+                stop() { state.stopped = true; this.readyState = "ended"; },
               });
               /* ⚠️ 按请求造轨道，别无条件给 audio ——
                  「通话中途开摄像头」请求的是 `{video:true}`（**没有** audio），
@@ -460,6 +461,9 @@ const readSrc = (name) =>
     /* 还活着（没被 stop）的流 —— 判「有没有泄漏」的唯一可靠依据 */
     liveStreams: () => (window.__streams || []).filter((s) => !s.stopped).length,
     totalStreams: () => (window.__streams || []).length,
+    /* 点真实的摄像头按钮，走**线上那条** click 处理器 ——
+       不另写一份「等价逻辑」，否则测的就不是线上代码了。 */
+    toggleCamera: () => document.getElementById("call-camera-btn")?.click(),
     /* ── 视频 transceiver 的观测台 ──
        「中途开摄像头对方收不到」的根因是**方向**（answer 把视频 m-line
        降级成 recvonly 后锁死），不是轨道的多少。要断言它就必须能看到协商结果。 */
@@ -499,6 +503,34 @@ const readSrc = (name) =>
       }
       pc.ontrack({ track, streams });
       return (el?.srcObject?.getTracks?.() || []).map((t) => t.kind);
+    },
+    /* ── 模拟「本地摄像头轨被系统切断」──
+       手机来电抢占、别的应用抢相机、USB 摄像头拔出、用户在系统设置里
+       撤销权限 —— 这些都会让轨静默变成 ended（不抛异常、不报错），
+       本地小窗随即变成黑屏或卡住最后一帧。
+       这个探针就是把那条轨推到 ended 并触发 onended，
+       完全复刻浏览器在设备被夺走时的行为。
+       ⚠️ 注释里也不能有反引号（整段探针是被模板字符串包裹注入的）。 */
+    killLocalVideoTrack: () => {
+      const tracks = callSession?.localStream?.getVideoTracks?.() || [];
+      let n = 0;
+      for (const t of tracks) {
+        try { t.readyState = "ended"; } catch (e) { /* 只读时忽略 */ }
+        try { if (typeof t.onended === "function") t.onended({ type: "ended", target: t }); }
+        catch (e) { /* 处理器自身抛错不该影响用例 */ }
+        n += 1;
+      }
+      return n;
+    },
+    /* 本地流里 video 轨的存活情况 —— 判「按钮还认不认这条轨」 */
+    localVideoState: () => {
+      const tracks = callSession?.localStream?.getVideoTracks?.() || [];
+      return {
+        count: tracks.length,
+        ended: tracks.filter((t) => t.readyState === "ended").length,
+        enabled: tracks.filter((t) => t.enabled !== false).length,
+        camOn: !!callSession?.camOn,
+      };
     },
     /* 远端元素当前的轨 */
     remoteTracks: () => {
@@ -1507,6 +1539,55 @@ const readSrc = (name) =>
 
     window.__probe.endCall();
     await new Promise((r) => setTimeout(r, 120));
+
+    /* ── 本地摄像头轨被系统切断（手机来电抢占 / 别的应用抢相机 / 拔出）──
+       这条轨变 ended 时**不抛异常、不报错**，本地小窗随即黑屏或卡住最后一帧。
+       用户看到的是「画面不动了」，但按钮还亮着「关闭摄像头」，
+       再点一下以为要关、其实什么都没发生 —— 典型的静默失效。
+       全项目此前**没有任何 onended / onmute 监听**（grep 无结果），
+       所以这里先写断言把真实行为固定下来。 */
+    console.log("\n20i. 本地摄像头被系统夺走时，按钮与画面要跟上");
+    window.__probe.setPerm("granted");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    /* 记下**进入本场景前**的存活流数 —— 挂断后要回到这个水平，
+       不能直接和 0 比（前面的场景可能留了底），也不能事后取基线（那时已经变了）。 */
+    const liveBeforeKillScene = window.__probe.liveStreams();
+    await window.__probe.startCall(false);           /* 先语音通话 */
+    await new Promise((r) => setTimeout(r, 150));
+    await window.__probe.toggleCamera();             /* 中途开摄像头 */
+    await new Promise((r) => setTimeout(r, 150));
+    const camBefore = window.__probe.localVideoState();
+    check("中途开摄像头后本地流里有一条活着的 video 轨（前置条件）",
+      camBefore.count === 1 && camBefore.ended === 0 && camBefore.camOn === true,
+      `轨数=${camBefore.count} ended=${camBefore.ended} camOn=${camBefore.camOn}`);
+
+    const killed = window.__probe.killLocalVideoTrack();
+    await new Promise((r) => setTimeout(r, 120));
+    const camAfter = window.__probe.localVideoState();
+    /* 轨被夺走后 camOn 必须跟着翻回 false ——
+       否则按钮显示「关闭摄像头」（好像还开着），但按下去只是把
+       一条已经死掉的轨 enabled 设成 true，画面永远不会回来。 */
+    check("轨被系统切断后，camOn 跟着复位（按钮别停在「关闭摄像头」）",
+      camAfter.camOn === false,
+      `切断了 ${killed} 条轨，camOn 现在=${camAfter.camOn}（期望 false）`);
+
+    /* 用户再点一次「摄像头」必须能**重新拿到设备**，而不是对死轨空转 */
+    const gmBeforeRecover = window.__probe.totalStreams();
+    await window.__probe.toggleCamera();
+    await new Promise((r) => setTimeout(r, 180));
+    const camRecovered = window.__probe.localVideoState();
+    const reopened = window.__probe.totalStreams() - gmBeforeRecover;
+    check("再点「摄像头」能重新开设备（不是对已死的轨空转）",
+      reopened >= 1 && camRecovered.camOn === true,
+      `重新获取设备 ${reopened} 次（期望 ≥1）；camOn=${camRecovered.camOn}（期望 true）`);
+
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+    const leakedAfterKill = window.__probe.liveStreams() - liveBeforeKillScene;
+    check("设备被切断后挂断，没有残留活着的流",
+      leakedAfterKill <= 0,
+      `净增 ${leakedAfterKill} 路流（期望 ≤0；场景开始时 ${liveBeforeKillScene} 路）`);
 
     /* ── 接听提速：来电时就预取媒体（2026-09-21 的 2-3 秒优化） ──
        改动的价值全在「把 getUserMedia 的等待藏进响铃窗口」，
