@@ -407,6 +407,9 @@ async function doLogout() {
   ecdhSecrets.clear();
   ecdhPeerPub.clear();
   pendingOutbound.clear();
+  /* 保险库里那份也要跟着清 —— 否则换账号登录后
+     restorePendingOutbound 会把上一任用户的待发消息读回来。 */
+  persistPendingOutbound().catch(() => {});
   keySentTo.clear();
   replySentTo.clear();
   closeDrawers();
@@ -689,6 +692,115 @@ document.addEventListener("touchmove", (e) => {
   }
   e.preventDefault();
 }, { passive: false });
+
+/* ══ 长按 / 右键气泡 → 消息操作菜单（#6） ══════════════════════
+
+   手机：按住气泡约 0.5 秒弹出面板。
+   桌面：鼠标右键弹出（并抑制浏览器自带的右键菜单）。
+
+   ⚠️ 为什么长按要自己用计时器实现，而不是监听 `contextmenu`：
+   移动端浏览器的 `contextmenu` 触发时机由系统决定，Android 上要长按
+   约 1 秒、iOS 上长按文本会**先弹出系统的「拷贝/查询」菜单**，
+   我们的菜单被压在下面甚至根本不触发。自己计时才能做到
+   「按住就出、行为在两端一致」。
+   `contextmenu` 仍然保留（桌面端右键更自然），两条路都走 openMessageMenu。
+
+   ⚠️ 长按判定必须能被「手指移动」取消 —— 否则用户在消息列表里
+   上下滑动翻历史，滑过任意一条气泡都会弹出菜单，完全没法用。
+   位移超过 10px 即判定为滚动，取消计时。 */
+const LONG_PRESS_MS = 480;
+let longPressTimer = null;
+let longPressRow = null;
+let longPressStart = null;
+
+function cancelLongPress() {
+  clearTimeout(longPressTimer);
+  longPressTimer = null;
+  if (longPressRow) longPressRow.classList.remove("is-pressing");
+  longPressRow = null;
+  longPressStart = null;
+}
+
+/** 从事件目标往上找「那一条消息」的容器，并取出它的消息 id。
+ *  ⚠️ 用 `data-msg-id` 而不是下标：下标会随后续重绘漂移。 */
+function messageRowFrom(target) {
+  const row = target?.closest?.(".message-row[data-msg-id]");
+  if (!row) return null;
+  return row;
+}
+
+document.addEventListener("touchstart", (event) => {
+  const row = messageRowFrom(event.target);
+  if (!row) return;
+  /* 一次触摸里只认第一根手指 —— 多指（缩放/长按拖拽）不该触发菜单 */
+  const touch = event.touches?.[0];
+  if (!touch) return;
+  longPressRow = row;
+  longPressStart = { x: touch.clientX, y: touch.clientY };
+  row.classList.add("is-pressing");
+  clearTimeout(longPressTimer);
+  longPressTimer = setTimeout(() => {
+    /* 计时到点时手指还在原地 —— 弹菜单。
+       ⚠️ 先把 row 从「按下态」摘掉，否则菜单出来后气泡一直缩着。 */
+    const targetRow = longPressRow;
+    const start = longPressStart;
+    cancelLongPress();
+    if (!targetRow || !start) return;
+    /* 触觉反馈：能震就震一下，让用户确认「是按住了」而非「没反应」 */
+    try { navigator.vibrate?.(12); } catch { /* 不支持就算了 */ }
+    openMessageMenu(targetRow.dataset.msgId, start.x, start.y);
+  }, LONG_PRESS_MS);
+}, { passive: true });
+
+/* 手指一移动就认为是滚动，立刻取消长按（阈值 10px，比横滑手势的 80px 小得多 ——
+   这里只要「有意滑动」就取消，不需要滑出整屏） */
+document.addEventListener("touchmove", (event) => {
+  if (!longPressTimer) return;
+  const touch = event.touches?.[0];
+  if (!touch || !longPressStart) return;
+  if (Math.abs(touch.clientX - longPressStart.x) > 10 || Math.abs(touch.clientY - longPressStart.y) > 10) {
+    cancelLongPress();
+  }
+}, { passive: true });
+
+document.addEventListener("touchend", cancelLongPress, { passive: true });
+document.addEventListener("touchcancel", cancelLongPress, { passive: true });
+
+/* 桌面端右键。⚠️ 必须 preventDefault，否则浏览器自带的菜单会盖在我们的上面。 */
+document.addEventListener("contextmenu", (event) => {
+  const row = messageRowFrom(event.target);
+  if (!row) return;
+  event.preventDefault();
+  /* 右键在部分浏览器里也会触发上面的 touchstart 路径（触摸屏笔记本），
+     这里先清一次计时器，避免菜单被开两次。 */
+  cancelLongPress();
+  openMessageMenu(row.dataset.msgId, event.clientX, event.clientY);
+});
+
+/* ── 键盘可达性（#6 的补偿）──
+   ⚠️ 为什么必须有这一段：长按 / 右键对**键鼠用户**是够的，但对**纯键盘用户**
+   完全不可达 —— 删掉贴在气泡边的操作条之后，他们没有任何办法碰到
+   引用 / 转发 / 撤回 / 删除。这属于「修好一个、弄坏一个」，
+   所以用键盘等价入口补回来。
+   消息行本身带 tabindex（见 renderMessages），Tab 能选中；回车 / 空格开菜单。
+   ⚠️ 菜单项是真的 <button>，Tab 进去、回车触发都由浏览器原生处理，
+   不需要在这里再写一套。 */
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") return;
+  const row = messageRowFrom(event.target);
+  if (!row) return;
+  /* 菜单已经开着时不重复打开（回车连按两次会重建 DOM 并重置位置） */
+  if (messageMenuEl && !messageMenuEl.hidden) return;
+  event.preventDefault();   // 空格默认会滚动页面
+  const rect = row.getBoundingClientRect();
+  /* 把菜单摆在气泡旁边 —— 键盘触发没有「按下那一点」，用行的位置代替。
+     上下留一点错位，避免菜单正好压住刚选中的那行。 */
+  openMessageMenu(row.dataset.msgId, rect.left + Math.min(rect.width, 48), rect.bottom);
+});
+
+/* 点菜单与气泡之外任意位置收起菜单。
+   ⚠️ 这条监听已与「点 + 面板之外收起」合并到 collapseFloatingOnOutsideClick
+   （见文件下方 hideAttachPanel 附近），不再单独注册。 */
 
 let friends = [];
 
@@ -1116,6 +1228,59 @@ async function persistConversations() {
 }
 
 /**
+ * 把「等待密钥交换的待发消息」持久化到本机保险库。
+ *
+ * ⚠️ 这个队列以前**只在内存里**（`pendingOutbound`），后果很严重：
+ *   发送方刷新页面 / 关掉标签页后，会话密钥随之清空（ecdhSecrets 不持久化），
+ *   此后发出的每条消息都只能先进这个内存队列、并只发出一条 key-exchange
+ *   去索要公钥。此时若用户刷新或关页面（这是最常见的动作 ——
+ *   发完消息就去干别的了），**那些消息就永久消失**：
+ *   服务端从未收到它们，本机也没有留下任何记录，
+ *   界面还显示着「正在与对方交换加密密钥，消息稍后自动送达」。
+ *   用户以为发出去了，实际一条都没出去，且永远补不上。
+ *
+ * 存进保险库后，下次打开页面会连同会话记录一起恢复，
+ * 等公钥换齐（或对方上线）时自动补发。
+ */
+async function persistPendingOutbound() {
+  if (!sessionKey) return;
+  try {
+    const plain = Object.fromEntries(
+      [...pendingOutbound.entries()]
+        .filter(([, queue]) => Array.isArray(queue) && queue.length)
+        .map(([serverId, queue]) => [serverId, queue]),
+    );
+    const payload = new TextEncoder().encode(JSON.stringify(plain));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, sessionKey, payload);
+    await writeVaultMeta("pending-outbound", { cipher, iv: Array.from(iv) });
+  } catch (error) {
+    console.warn("Unable to persist pending outbound", error);
+  }
+}
+
+/** 从保险库恢复待发消息（在 connectRelay 之前调用，才能赶在首轮补发前就位） */
+async function restorePendingOutbound() {
+  if (!sessionKey) return;
+  try {
+    const stored = await readVaultMeta("pending-outbound");
+    if (!stored) return;
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: new Uint8Array(stored.iv) }, sessionKey, stored.cipher);
+    const saved = JSON.parse(new TextDecoder().decode(plain));
+    let n = 0;
+    for (const [serverId, queue] of Object.entries(saved || {})) {
+      if (!Array.isArray(queue) || !queue.length) continue;
+      pendingOutbound.set(serverId, queue);
+      n += queue.length;
+    }
+    if (n) console.log(`[relay] 恢复了 ${n} 条等待补发的消息`);
+  } catch (error) {
+    console.warn("Unable to restore pending outbound", error);
+  }
+}
+
+/**
  * 从本机保险库恢复会话记录。
  *
  * ⚠️ 这里曾经有一句 `if (!conversations[id]) return;`，意图是「不认识的人就跳过」。
@@ -1474,6 +1639,18 @@ function welcomeMarkup() {
     </div>`;
 }
 
+/**
+ * 「下一次渲染消息时直接定位到最新，不要平滑滑过去」的一次性标记。
+ *
+ * 为什么需要它：`renderMessages` 是**很多条路径**共用的（切换会话、收到新消息、
+ * 撤回、删除、搜索…）。只有「用户刚进入一个会话」那一次该瞬移 ——
+ * 那时列表是从头开始画的，平滑滚动等于让用户干等一段动画。
+ * 其余场景（正看着会话、新消息到达）平滑滑下去反而更自然（知道有新内容）。
+ *
+ * 所以不做成 renderMessages 的常驻参数（那要改几十个调用点、必然漏），
+ * 而是「谁想瞬移谁先举牌」，renderMessages 消费一次就自动复位。 */
+let instantScrollOnce = false;
+
 function renderMessages() {
   const conversation = conversations[activeId] || { messages: [] };
   const list = $("#message-list");
@@ -1605,24 +1782,28 @@ function renderMessages() {
     } else {
       body = `${quoteMarkup}<div class="message-text">${highlightText(message.text, needle)}</div>`;
     }
-    /* 消息操作条：默认隐藏，悬停 / 长按出现。
-       撤回只对自己发出的消息开放（别人的消息你无权撤）。 */
+    /* ⚠️ 这里**不再**渲染那四个贴在气泡边上的操作圆钮（#6）。
+   操作改由**长按 / 右键气泡**弹出的菜单承载（见 openMessageMenu）——
+   用户的要求是「不要显示在聊天会话中，让聊天界面整洁」。
+   一屏消息几十个圆钮的视觉噪声，比消息本身还抢眼。
+
+   副作用是 `.message-row` 里少了一个 flex 子项，气泡的右侧间距会变 ——
+   CSS 那边已按「只有头像 + 气泡 + 时间」重新调过，不用在 JS 里补占位。
+   `data-msg-id` 保留（长按菜单靠它定位消息，见 messageRowFrom）。 */
     const msgId = escapeHtml(message.id || `i${index}`);
-    const actions = `
-      <div class="msg-actions">
-        <button class="msg-action" data-reply-message="${index}" title="引用" aria-label="引用这条消息"><span class="icon icon-reply"></span></button>
-        <button class="msg-action" data-forward-message="${index}" title="转发" aria-label="转发这条消息"><span class="icon icon-share"></span></button>
-        ${isMe ? `<button class="msg-action is-danger" data-recall-message="${index}" title="撤回" aria-label="撤回这条消息"><span class="icon icon-undo"></span></button>` : ""}
-        <button class="msg-action is-danger" data-delete-message="${index}" title="删除（仅本机）" aria-label="删除这条消息"><span class="icon icon-trash"></span></button>
-      </div>`;
-    return withDay(message, `<div class="message-row ${isMe ? "is-me" : ""}" data-msg-id="${msgId}">
+    /* ⚠️ tabindex="0" 是给**键盘用户**留的入口（#6）：
+       操作条从版面撤掉之后，长按 / 右键对纯键盘用户完全不可达，
+       消息行可聚焦 + 回车开菜单（见全局 keydown 那段）是唯一的补偿。
+       已撤回的消息不给聚焦 —— 它没有任何可执行操作，能 Tab 到只是噪声。 */
+    return withDay(message, `<div class="message-row ${isMe ? "is-me" : ""}" data-msg-id="${msgId}"${message.recalled ? "" : ' tabindex="0" role="button" aria-haspopup="menu"'}>
       ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
       <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status"><span class="message-status-text">${escapeHtml(message.status || "已发送")}</span><span class="icon icon-check-double"></span></span>` : ""}</div></div>
-      ${actions}
     </div>`);
   }).join("");
   hydrateIcons(list);
-  scrollMessages();
+  /* 消费一次「瞬移」标记 —— 用掉就清，避免后面某次无关的重绘也瞬移 */
+  scrollMessages(instantScrollOnce);
+  instantScrollOnce = false;
 }
 
 function updateSearchToolbar(needle, count, total, friendName) {
@@ -1716,18 +1897,52 @@ function selectFriend(id) {
   clearReply();
   friend.unread = 0;
   renderFriends($("#friend-search").value);
+  /* ⚠️ 举牌：这一次渲染要**直接落到最新一条**，不要从顶上滑过来。
+     下面那次 scrollMessages() 就是干这个的 —— 之所以还要单独调一次，
+     是因为 renderMessages 里那次滚动发生在列表刚写入的同一帧，
+     而移动端切换视图（enterChatView）会改变容器尺寸，
+     尺寸变化后 scrollHeight 才最终稳定，需要补一次定位。 */
+  instantScrollOnce = true;
   renderMessages();
   renderInfo();
   /* 打开会话即视为已读，回执给对方。后台标签页不算看过。 */
   if (!document.hidden) sendReadReceipts(id);
   // 手机上切换到聊天页（列表 → 聊天），桌面端无副作用
   enterChatView();
-  scrollMessages();
+  /* 补一次瞬移定位：视图切换 / 输入区高度变化会让 scrollHeight 变化，
+     停在上一次算出的位置就差那么一截。用 instant 版本，别又滑一遍。 */
+  scrollMessages(true);
 }
 
-function scrollMessages() {
+/**
+ * 把消息区滚到最新一条。
+ *
+ * @param {boolean} instant  true = 不做平滑动画，直接跳过去
+ *
+ * ⚠️ 为什么必须有 instant 这一支：`.message-stage` 带 `scroll-behavior: smooth`
+ * （那样新消息到达时缓缓滑下去手感更好），但它是**对该元素所有 scrollTop
+ * 赋值**生效的。于是「进入会话」那次定位也会走完整段平滑滚动 ——
+ * 几十上百条消息时用户看到的就是「先闪到最顶上、再一路滑到最新」，
+ * 白白等一两秒。用户报的「每次进聊天记录都要快速从最开始再滑至最新，
+ * 这浪费时间」正是这一条。
+ *
+ * 做法：临时给元素加 `is-jumping`（把 behavior 压成 auto）→ 赋值 → 下一帧摘掉。
+ * 用 rAF 之后摘而不是立刻摘：赋值与样式计算之间若被插入一帧，
+ * 立刻摘会让这次赋值重新走平滑路径（等于没改）。
+ * 摘除放在 rAF 里保证「压平的窗口」覆盖到这次滚动真正生效的那一帧。
+ */
+function scrollMessages(instant = false) {
   const stage = $("#message-stage");
-  requestAnimationFrame(() => { stage.scrollTop = stage.scrollHeight; });
+  if (!stage) return;
+  if (!instant) {
+    requestAnimationFrame(() => { stage.scrollTop = stage.scrollHeight; });
+    return;
+  }
+  stage.classList.add("is-jumping");
+  requestAnimationFrame(() => {
+    stage.scrollTop = stage.scrollHeight;
+    requestAnimationFrame(() => stage.classList.remove("is-jumping"));
+  });
 }
 
 function showToast(message) {
@@ -1753,6 +1968,134 @@ function hideContextMenu() {
 
 function hideFloatingMenus() {
   ["status-menu", "profile-menu", "chibi-menu"].forEach((id) => { document.getElementById(id).hidden = true; });
+}
+
+/* ══ 消息操作菜单（长按 / 右键）(#6) ══════════════════════════
+
+   为什么要改：原来「引用 / 转发 / 撤回 / 删除」是**四个圆钮贴在每条气泡旁边**，
+   桌面端鼠标滑过就冒出来、手机端更是常显。用户的原话是
+   「不要显示在聊天会话中，让聊天界面整洁」——
+   一屏消息里几十个圆钮，视觉噪声比消息本身还抢眼。
+
+   现在改成：**长按气泡**（桌面端 = 鼠标右键）弹出一个动作面板，
+   位置贴着按下的那一点。聊天界面回到只有头像 + 气泡 + 时间。
+
+   ⚠️ 为什么用一个 **DOM 节点 + 复用**而不是每次重绘一段 HTML 挂到 body：
+   菜单是可交互的浮层，若跟着 `renderMessages()` 走，收到新消息时菜单会被
+   连同消息列表一起冲掉 —— 用户正要点「撤回」就没了。挂在 body 下、
+   由 `hideMessageMenu()` 显式关闭，生命周期与消息列表解耦。
+
+   ⚠️ 为什么菜单项用 `data-mm-action` 而不是复用 `data-recall-message` 等：
+   那套 data 属性的语义是「第几条消息」（下标），而菜单弹出后消息列表
+   可能已经重绘（收到新消息 → 下标错位）→ 点「撤回」会撤到**另一条**消息。
+   菜单里存的是消息 **id**，重绘后按 id 重新定位，不受下标漂移影响。 */
+let messageMenuEl = null;
+
+function messageMenuNode() {
+  if (messageMenuEl && document.body.contains(messageMenuEl)) return messageMenuEl;
+  messageMenuEl = document.createElement("div");
+  messageMenuEl.className = "message-menu";
+  messageMenuEl.id = "message-menu";
+  messageMenuEl.hidden = true;
+  messageMenuEl.setAttribute("role", "menu");
+  document.body.appendChild(messageMenuEl);
+  /* 点菜单项：按 id 重新定位那条消息，再交给统一的动作执行器 */
+  messageMenuEl.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-mm-action]");
+    if (!btn) return;
+    event.stopPropagation();
+    runMessageAction(btn.dataset.mmAction, btn.dataset.mmId);
+    hideMessageMenu();
+  });
+  return messageMenuEl;
+}
+
+/** 打开某条消息的动作菜单。`x` / `y` 是按下那一点的屏幕坐标。 */
+function openMessageMenu(messageId, x, y) {
+  const conv = conversations[activeId];
+  const message = conv?.messages.find((m) => m.id === messageId);
+  if (!message || message.recalled) return;
+  const isMe = message.from === "me";
+  const menu = messageMenuNode();
+  /* 撤回只对自己发出的消息开放 —— 别人的消息你无权撤。
+     菜单项按顺序即优先级：引用 / 转发最常用，删除最危险放最后。 */
+  const items = [
+    { action: "reply", icon: "reply", label: "引用" },
+    { action: "forward", icon: "share", label: "转发" },
+    ...(isMe ? [{ action: "recall", icon: "undo", label: "撤回", danger: true }] : []),
+    { action: "delete", icon: "trash", label: "删除", danger: true },
+  ];
+  menu.innerHTML = items.map((item) => `
+    <button class="message-menu-item${item.danger ? " is-danger" : ""}" role="menuitem"
+      data-mm-action="${item.action}" data-mm-id="${escapeHtml(messageId)}" type="button">
+      <span class="icon icon-${item.icon}"></span><span>${item.label}</span>
+    </button>`).join("");
+  hydrateIcons(menu);
+  menu.hidden = false;
+  /* ⚠️ 先显示再量尺寸：`hidden` 的元素 offsetWidth 恒为 0，
+     拿它算边界会把菜单错判成「放得下」，于是贴着右/下边缘弹出时被裁掉。 */
+  const rect = menu.getBoundingClientRect();
+  const margin = 8;
+  menu.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - rect.width - margin))}px`;
+  menu.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - rect.height - margin))}px`;
+}
+
+function hideMessageMenu() {
+  if (messageMenuEl) messageMenuEl.hidden = true;
+}
+
+/** 菜单里那一项被点了 —— 把「按 id 找消息」收敛在一处。 */
+function runMessageAction(action, messageId) {
+  const conv = conversations[activeId];
+  const message = conv?.messages.find((m) => m.id === messageId);
+  if (!message) return;
+  if (action === "reply") { startReply(message); return; }
+  if (action === "forward") { openForwardPicker(message); return; }
+  if (action === "recall") { recallMessage(message); return; }
+  if (action === "delete") {
+    const index = conv.messages.indexOf(message);
+    if (index < 0) return;
+    conv.messages.splice(index, 1);
+    renderMessages();
+    persistConversations();
+    showToast(conv.messages.length ? "已删除该条消息" : "当前没有聊天记录，快去寻找好友吧");
+  }
+}
+
+/**
+ * 撤回一条消息（本机 + 通知对端）。
+ *
+ * 抽成函数是因为现在有两个入口：消息菜单（#6）与旧的 data-recall-message。
+ * 两份实现必然会分叉（其中一份漏删字段 / 忘了通知对端就是「撤回只对自己生效」）。
+ */
+function recallMessage(message) {
+  if (!message || message.recalled) return;
+  if (message.from !== "me") { showToast("只能撤回自己发送的消息"); return; }
+  const conv = conversations[activeId];
+  const wasLast = conv?.messages[conv.messages.length - 1] === message;
+  /* ⚠️ 六个字段都要删 —— 只删 text / quote 的话，
+     图片 / 文件 / 语音撤回后气泡里还留着内容：
+     界面已经写着「你撤回了一条消息」，下面却照旧显示着那张图。
+     与 onRecall（对方撤回）那条路径保持完全一致。 */
+  message.recalled = true;
+  delete message.text;
+  delete message.quote;
+  delete message.file;
+  delete message.media;
+  delete message.voice;
+  renderMessages();
+  persistConversations();
+  const friend = friends.find((f) => f.id === activeId);
+  /* 撤回的是最后一条 → 列表摘要跟着换掉，否则还挂着已撤回的内容。
+     不动 time：撤回不是新消息，别让列表看起来像「刚刚有新动静」。 */
+  if (friend && wasLast) {
+    friend.preview = "你撤回了一条消息";
+    renderFriends();
+  }
+  if (friend && relay?.isConnected()) {
+    relay.sendSignal("recall", friend.serverId, { id: message.id });
+  }
+  showToast("已撤回该消息");
 }
 
 function showMenu(id, anchor) {
@@ -1902,6 +2245,27 @@ async function saveProfileToServer(profile) {
   }
 }
 
+/** 一条头像 data URL 是不是「完整的、渲染得出来的图」。
+ *
+ *  ⚠️ 为什么不能只判 `/^data:image\//`：
+ *  被腰斩的 base64 一样带这个前缀 —— 服务端曾用 `.slice(0, 512)` 存头像
+ *  （见 store.setAvatar 的说明），存下来的正是 `data:image/jpeg;base64,` 加
+ *  489 个字符的半截串。前缀检查会放它过去，于是坏数据覆盖掉本机完整头像，
+ *  刷新后头像变成 `alt` 文本。
+ *
+ *  判据用两个：
+ *   · base64 段长度必须是 4 的倍数 —— `canvas.toDataURL` 生成的编码恒满足，
+ *     而 512 − 前缀 23 字符 = 489，489 % 4 = 1，正好被这一条拦下；
+ *   · 长度下限 —— 128×128 的 JPEG 编码出来至少也有几百字符，
+ *     比这短的不可能是真图（也顺带挡掉空串和 `data:,`）。 */
+function isUsableAvatarDataUrl(value) {
+  if (typeof value !== "string") return false;
+  const matched = /^data:image\/(?:png|jpe?g|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!matched) return false;
+  const b64 = matched[1];
+  return b64.length >= 256 && b64.length % 4 === 0;
+}
+
 /** 登录后用服务端资料覆盖本地缓存，保证换设备一致 */
 function hydrateProfileFromServer(user) {
   if (!user) return;
@@ -1912,15 +2276,38 @@ function hydrateProfileFromServer(user) {
     avatarColor: user.avatarColor || profile.avatarColor || "avatar-self",
   };
   try { localStorage.setItem("habitat_profile", JSON.stringify(merged)); } catch {}
-  if (user.avatar && /^data:image\//.test(user.avatar)) {
+  /* ⚠️ 只有确认服务端那条**真的能用**才覆盖本机。
+     否则一次坏数据（历史遗留的截断头像）就会把用户本机完好的头像永久替换掉
+     —— 那才是「刷新后头像没了」真正让人无从恢复的地方。 */
+  if (isUsableAvatarDataUrl(user.avatar)) {
     try { localStorage.setItem("habitat_avatar", user.avatar); } catch {}
+  } else if (user.avatar && readCustomAvatar() && !isUsableAvatarDataUrl(readCustomAvatar())) {
+    /* 两边都不可用：把本机的坏数据也清掉，让它退化成「昵称首字」，
+       而不是留一张永远加载失败的图。 */
+    try { localStorage.removeItem("habitat_avatar"); } catch {}
+  } else if (user.avatar && isUsableAvatarDataUrl(readCustomAvatar()) && !hydrateProfileFromServer.repaired) {
+    /* 服务端是坏的、本机是好的 —— 把本机这份补回服务端，自愈历史坏数据。
+       每个会话只补一次：一是没必要重复，二是万一服务端另有拒绝逻辑，
+       反复重试只会刷日志。 */
+    hydrateProfileFromServer.repaired = true;
+    try {
+      api("/api/me/avatar", { avatar: readCustomAvatar() }, getToken()).catch(() => {});
+    } catch { /* 网络异常就算了，本机仍是对的 */ }
   }
 }
 
 function setAvatarVisual(container, name) {
+  if (!container) return;
   const custom = readCustomAvatar();
-  if (custom) container.innerHTML = `<img class="avatar-img" alt="头像" src="${custom}">`;
-  else container.textContent = name[0] || "林";
+  if (custom) {
+    /* `alt` 留空：这是**装饰性**图片（旁边就是昵称），
+       图片万一加载失败时不该在界面上显示「头像」两个字 ——
+       用户报的「刷新后头像变成『头像』字样」就是浏览器把 alt 渲染出来了。
+       解析失败时直接退回昵称首字，比留一个坏图标或一句 alt 都清楚。 */
+    container.innerHTML = `<img class="avatar-img" alt="" src="${custom}">`;
+    const img = container.querySelector("img");
+    if (img) img.onerror = () => { img.remove(); container.textContent = name[0] || "栖"; };
+  } else container.textContent = name[0] || "林";
 }
 function setSelfAvatarColor(colorClass) {
   const cls = `avatar avatar-lg ${colorClass || "avatar-self"}`.trim();
@@ -2149,6 +2536,9 @@ async function sendMessage() {
   clearReply();
   renderMessages();
   persistConversations();
+  /* 自己发出去的消息也要刷新左侧列表那一行 —— 否则列表上永远挂着
+     对方最后说的那句话，从列表看不出自己刚发过东西（#8）。 */
+  touchFriendPreview(activeId, text);
   if (relay && relay.isConnected() && friend) {
     /* 非安全上下文（http + 局域网 IP）下 crypto.subtle 不存在，加密根本无法进行。
        这是**唯一**一类要在发送前就拦下来的情况：
@@ -2419,6 +2809,9 @@ async function sendRemoteText(serverId, text, id, quote) {
     const queue = pendingOutbound.get(serverId) || [];
     queue.push({ text, id, quote });
     pendingOutbound.set(serverId, queue);
+    /* 立刻落库。以前只在内存里，用户一旦刷新/关页面就永久丢
+       —— 详见 persistPendingOutbound 的说明。 */
+    persistPendingOutbound().catch(() => {});
     const my = await ensureMyKeys();
     /* 清掉去重标记再发，保证这次「求密钥」不会被历史记录挡住 */
     keySentTo.add(serverId);
@@ -2486,6 +2879,10 @@ async function flushPendingOutbound(serverId) {
   const queue = pendingOutbound.get(serverId);
   if (!queue?.length || !ecdhSecrets.has(serverId)) return;
   pendingOutbound.delete(serverId);
+  /* 先清库再发送：发送失败的条目不会再回到队列里（见下），
+     留着一份过期的库反而会在下次打开页面时「复活」已经发过或已放弃的消息。
+     每发完一条也同步一次，避免中途关页面把剩下的丢掉。 */
+  persistPendingOutbound().catch(() => {});
   for (const raw of queue) {
     /* 兼容旧格式：早期队列里存的是纯字符串 */
     const item = typeof raw === "string" ? { text: raw } : raw;
@@ -2494,6 +2891,7 @@ async function flushPendingOutbound(serverId) {
     } catch { /* 单条失败不影响其余 */ }
     await new Promise((r) => setTimeout(r, 250));
   }
+  persistPendingOutbound().catch(() => {});
 }
 /**
  * @param {string} key      会话键
@@ -2505,6 +2903,13 @@ async function flushPendingOutbound(serverId) {
  * 现在把发送方的 id 一并存下来，回执时才指得回去。
  */
 /**
+ * serverId 的形状（UUID v4）。用来判断「一个会话键到底是用户名还是 serverId」——
+ * 收到对方消息但好友列表还没就绪时，会话键会临时退化成 serverId，
+ * 靠它才能在好友列表回来后把记录重新挂回用户名键（见 rememberConversationOwner）。
+ */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
  * 把对方的 serverId 记进会话记录。
  *
  * 为什么必须存：`conversations` 是按**用户名**索引的，而用户名现在可以改（#2）。
@@ -2514,11 +2919,61 @@ async function flushPendingOutbound(serverId) {
  */
 function rememberConversationOwner(key, friend) {
   const conv = conversations[key];
-  if (!conv || !friend?.serverId) return;
-  if (conv.serverId !== friend.serverId) {
-    conv.serverId = friend.serverId;
+  if (!conv) return;
+  /* 认得出这个人 → 存它的 serverId（正常路径） */
+  if (friend?.serverId) {
+    if (conv.serverId !== friend.serverId) {
+      conv.serverId = friend.serverId;
+      persistConversations();
+    }
+    return;
+  }
+  /* ⚠️ 认不出这个人时，**仍然要把 serverId 记下来**。
+     这条路径出现在两个很常见的场景里：
+       · /api/users 失败（网络抖动）→ friends 是空的；
+       · 消息比好友列表先到，而那一刻列表还没就绪。
+     此时 onMessage 只能拿 msg.from（= serverId）当会话键。
+     以前这里直接 return，于是该会话既不在 friends 里（渲染不出来）、
+     又没有 serverId 字段（rekeyConversationsByServerId 的第二轮匹配不到）
+     —— 一条消息就此变成**谁也找不回来的孤儿**，
+     用户看到的就是「对方发了消息、我也收到了提示，但聊天里什么都没有」。
+     现在把「键本身就是 serverId」这件事记进记录里，
+     等好友列表回来后 rekeyConversationsByServerId 的第二轮
+     就能靠它把记录重新挂到用户名键上，消息自然就出现了。 */
+  if (typeof key === "string" && UUID_RE.test(key) && conv.serverId !== key) {
+    conv.serverId = key;
     persistConversations();
   }
+}
+
+/**
+ * 刷新左侧列表里「这个会话」的摘要行（预览文字 + 时间）。
+ *
+ * ⚠️ 这是「消息列表只呈现别人发的消息，不同步自己发出去的」的病根修复。
+ *
+ * 原状：`appendIncoming`（收到别人的消息）认真更新了 `friend.preview` /
+ * `friend.time` 并 `renderFriends()`；而**所有发送路径**（文本 / 附件 / 语音 /
+ * 转发）都只往本机会话里 push 一条就完事 —— 既不更新预览、也不重绘列表。
+ * 于是左侧那一行的摘要永远停在「对方最后发给我的那句话」，
+ * 自己刚发出去的内容仿佛没进列表。
+ *
+ * 更隐蔽的一层：`friend.preview` 在**首次加载时就是空串**
+ * （见 mapFriendList：`preview: "", time: ""`）—— 好友列表本身不持久化，
+ * 刷新后所有人的摘要都从空开始，只能靠后续消息把它填起来。
+ * 所以「只填别人的、不填自己的」在刚打开应用时表现得更明显。
+ *
+ * 抽成一个函数统一调用，而不是在四个发送点各写一遍：
+ * 四处手抄的写法一定会漏（语音和转发这两条就是漏掉的）。
+ *
+ * @param {string} key     会话键（= 好友的 username）
+ * @param {string} preview 摘要文字；给了才更新，空值不覆盖已有内容
+ */
+function touchFriendPreview(key, preview) {
+  const friend = friends.find((f) => f.id === key);
+  if (!friend) return;
+  if (preview) friend.preview = preview;
+  friend.time = nowTime();
+  renderFriends();
 }
 
 async function appendIncoming(key, text, remoteId, quote) {
@@ -2531,11 +2986,6 @@ async function appendIncoming(key, text, remoteId, quote) {
   conversation.messages.push(entry);
   const friend = friends.find((f) => f.id === key);
   rememberConversationOwner(key, friend);
-  if (friend) {
-    /* 预览与时间无论是否正在看都刷新 —— 列表停在旧摘要是「消息没到」的假象 */
-    friend.preview = text;
-    friend.time = nowTime();
-  }
   const activelyViewing = key === activeId && !document.hidden;
   if (!activelyViewing) {
     /* 不正看着这个会话才累计未读并提示。
@@ -2546,7 +2996,12 @@ async function appendIncoming(key, text, remoteId, quote) {
   if (key === activeId) {
     renderMessages();
   }
-  renderFriends();
+  /* 预览 + 时间刷新，并重绘列表。
+     ⚠️ 必须放在**未读自增之后** —— 先渲染的话未读气泡要等下一次
+     renderFriends 才出现，表现为「新消息来了但列表上没有红点」。
+     预览与时间则无论是否正在看都要刷新：列表停在旧摘要
+     就是「消息没到」的假象。 */
+  touchFriendPreview(key, text);
   persistConversations();
 
   playMessageSound();
@@ -3133,6 +3588,9 @@ function syncCallFaceLayer() {
   const center = overlay.querySelector(".call-center");
   if (!center) return;
   const remote = $("#call-remote-video");
+  /* ⚠️ 判据是「`#call-remote-video` 里有没有**视频轨**」。
+     音频轨已经被分流到 `#call-remote-audio` 了（见 pc.ontrack），
+     所以这个元素里剩下的轨全是视频轨 —— 只要它非空，对方就有画面。 */
   const hasRemoteVideo = !!remote?.srcObject?.getVideoTracks?.().length;
   center.classList.toggle("hidden", hasRemoteVideo);
 }
@@ -3429,6 +3887,104 @@ function dropPrefetchedStream() {
    用途见 queryMediaPermission 的 catch 分支 —— 它是 Safari/Firefox 的兜底依据。 */
 let mediaGrantedOnce = false;
 
+/** 上次成功拿到设备时用的约束（"audio" / "video"），持久化在 localStorage。 */
+const MEDIA_GRANT_KEY = "habitat_media_granted";
+
+/**
+ * 记住「这台设备的麦克风 / 摄像头授权已经通过了」。
+ *
+ * ⚠️ 为什么必须**持久化**，光靠内存里的 mediaGrantedOnce 不够（#3）：
+ *   `mediaGrantedOnce` 是页面级变量，**刷新一次就归零**。而它是
+ *   `queryMediaPermission()` 在 Safari / Firefox / 微信内置浏览器上的
+ *   **唯一**兜底依据（这些浏览器不支持按 name 查媒体权限，直接抛错）——
+ *   于是在这些浏览器上，每次刷新页面后 `queryMediaPermission` 都返回
+ *   "unknown"，预取一律不启动，每次打来电话都要现取一次设备。
+ *
+ *   而「现取」在某些浏览器/系统上**会重新弹一次授权框**（尤其 iOS Safari
+ *   的每个新标签页、以及 Safari「关闭标签页后清除授权」的设置），
+ *   用户感受到的正是「每次用都要申请权限」。
+ *
+ *   存下来之后：只要这台设备曾经同意过，后续打开页面就直接走预取路径
+ *   （已授权时 getUserMedia **不弹框**），不再触发那次多余的申请。
+ *
+ * ⚠️ 存的只是「曾经成功过」这一位信息，不含任何设备标识或用户数据。
+ *   浏览器自己才是授权的真正裁决者 —— 这里乐观地认为已授权时，
+ *   若系统其实已经收回，getUserMedia 照样会抛错并走正常的报错提示，
+ *   不会出现「以为有权限却静默失败」。 */
+function rememberMediaGranted(kind) {
+  mediaGrantedOnce = true;
+  /* 记一个「最高档位」：拿到过 video 就说明 audio 也通过了，
+     下次纯语音通话不必再当作「没授权过」降级处理。 */
+  try {
+    const prev = localStorage.getItem(MEDIA_GRANT_KEY);
+    if (kind === "video" || prev !== "video") localStorage.setItem(MEDIA_GRANT_KEY, kind);
+  } catch { /* 隐私模式下 localStorage 不可用，退回内存变量即可 */ }
+}
+
+/** 这台设备上是否曾经成功开过设备（跨页面刷新有效）。 */
+function mediaGrantedBefore() {
+  try {
+    const saved = localStorage.getItem(MEDIA_GRANT_KEY);
+    if (saved === "audio" || saved === "video") return saved;
+  } catch { /* 忽略 */ }
+  return mediaGrantedOnce ? "audio" : "";
+}
+
+/* 记住上次用成功的设备 id —— 见 callStreamConstraints 的说明。 */
+const MEDIA_DEVICE_KEY = "habitat_media_device";
+
+/**
+ * 通话取流的约束。
+ *
+ * ⚠️ 为什么值得记住 deviceId（#3「不要每次使用都要申请权限」）：
+ *
+ *   浏览器对媒体授权的记忆是**按「源 + 设备」**的。当约束里什么都不指定时，
+ *   浏览器每次自己挑一个「默认设备」—— 而在多麦克风 / 多摄像头的机器上，
+ *   「默认」是会变的（插拔耳机、系统切换默认输入、蓝牙连接）。
+ *   一旦它挑到了**之前没被授权过的那个设备**，就会重新弹一次授权框。
+ *   用户的主观感受正是「明明上次同意过了，怎么又问」。
+ *
+ *   把上次成功用过的 deviceId 固定下来，取流就永远命中同一个已授权的设备，
+ *   系统不会再问第二次。deviceId 只有在**已授权之后**才拿得到
+ *   （`enumerateDevices()` 在未授权时返回空 deviceId），所以这里读到的
+ *   必然是一个已经通过授权的设备。
+ *
+ * ⚠️ 约束要写成 `{ deviceId: { ideal: id } }` 而不是 `{ exact: id }`：
+ *   设备被拔掉 / 换机器时，exact 会直接抛 OverconstrainedError 让通话彻底打不通；
+ *   ideal 则会被浏览器忽略掉、自动挑一个能用的设备，通话照常。
+ *   「优先用上一次那个」而不是「必须用那一个」。
+ */
+function callStreamConstraints(needVideo) {
+  const constraints = { audio: true, video: needVideo };
+  try {
+    const saved = JSON.parse(localStorage.getItem(MEDIA_DEVICE_KEY) || "{}");
+    if (constraints.audio && saved.audioId) constraints.audio = { deviceId: { ideal: saved.audioId } };
+    if (constraints.video && saved.videoId) constraints.video = { deviceId: { ideal: saved.videoId } };
+  } catch { /* 存坏了就当没存过，用默认设备 */ }
+  return constraints;
+}
+
+/**
+ * 从一路刚拿到的流里记下实际用到的设备 id，供下次取流复用。
+ * 注意要在**流还活着**的时候读 —— 轨 stop() 之后 label / 设备信息会变成空。
+ */
+function rememberMediaDevices(stream) {
+  if (!stream?.getTracks) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem(MEDIA_DEVICE_KEY) || "{}");
+    const audio = stream.getAudioTracks?.()[0];
+    const video = stream.getVideoTracks?.()[0];
+    const audioId = audio?.getSettings?.().deviceId;
+    const videoId = video?.getSettings?.().deviceId;
+    /* ⚠️ 只在真的拿到 id 时才写。getSettings().deviceId 在部分浏览器上
+       会返回 undefined / 空串 —— 直接写进去会把上一次存的好 id 覆盖成空值，
+       于是「记住设备」这件事在下一次取流时彻底失效，而且毫无痕迹。 */
+    if (audioId) saved.audioId = audioId;
+    if (videoId) saved.videoId = videoId;
+    localStorage.setItem(MEDIA_DEVICE_KEY, JSON.stringify(saved));
+  } catch { /* 隐私模式 / 配额满：忽略，退化成默认设备 */ }
+}
+
 /* 询问浏览器「麦克风/摄像头的授权状态」。
    返回 "granted" | "denied" | "prompt" | "unknown"（不支持时给 unknown）。 */
 async function queryMediaPermission(needVideo) {
@@ -3445,9 +4001,18 @@ async function queryMediaPermission(needVideo) {
        查媒体权限，`permissions.query({name:"microphone"})` 会直接抛错。
        不兜底的话这里返回 unknown → 预取永不启动 → **提速优化在这些浏览器上
        完全不生效**（iOS 上等于白改）。
-       兜底依据：本会话里成功开过设备 = 授权必然已通过，预取不会弹任何框。
+       兜底依据：这台设备上曾经成功开过设备 = 授权必然已通过，预取不会弹任何框。
+       ⚠️ 用 mediaGrantedBefore() 而不是内存里的 mediaGrantedOnce ——
+       后者刷新即归零，而刷新是用户最常做的动作。归零的后果是
+       「每次打开页面后接第一通电话都要重新现取一次设备」，
+       在 iOS Safari 上就是**每次都要重新弹一次授权**（#3 报的就是这个）。
        没开过就老实返回 unknown，交给用户点接听那一步再取。 */
-    return mediaGrantedOnce ? "granted" : "unknown";
+    const remembered = mediaGrantedBefore();
+    if (!remembered) return "unknown";
+    /* 只记着「开过麦克风」而这次要摄像头时，不能当成已授权 ——
+       camera 是另一条独立的授权，没试过就还是得问。 */
+    if (needVideo && remembered !== "video") return "unknown";
+    return "granted";
   }
 }
 
@@ -3475,7 +4040,10 @@ function prefetchIncomingMedia(constraints) {
     /* 上面这个 await 期间可能已经收场了（拒接/取消/超时），复查一次 */
     if (myGen !== prefetchGen) return null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      /* 预取同样带 deviceId 偏好 —— 这里是最该带的一处：
+         预取发生在「响铃期间」，若浏览器因设备不同而弹授权框，
+         而且那一刻用户面前正挂着接听界面，体验最差。 */
+      const stream = await navigator.mediaDevices.getUserMedia(withPreferredDevices(constraints));
       /* ⚠️ 取回来的时候可能已经晚了：用户拒绝了、对方取消了、
          或者响铃超时收场了 —— 那时世代号已经变了（可能是被 drop 掉的，
          也可能是**后面又来了新的一通**）。
@@ -3485,6 +4053,9 @@ function prefetchIncomingMedia(constraints) {
          **这一路流再没人 stop，麦克风一直亮**（实测过的真泄漏）。 */
       if (myGen !== prefetchGen) { stopStream(stream); return null; }
       prefetchedStream = stream;
+      /* 预取成功 = 授权已通过，记下来跨刷新复用（#3） */
+      rememberMediaGranted(key);
+      rememberMediaDevices(stream);
       return stream;
     } catch {
       /* 预取失败是**预期内**的（设备被别的应用占着、系统层又被收回了授权），
@@ -3521,15 +4092,38 @@ async function acquireLocalStream(constraints) {
     const stream = prefetchedStream;
     prefetchedStream = null;
     prefetchedFor = null;
-    mediaGrantedOnce = true;      // 能拿到流就说明授权已通过（Safari/Firefox 的兜底依据）
+    rememberMediaGranted(key);    // 能拿到流就说明授权已通过（跨刷新记住，#3）
+    rememberMediaDevices(stream);
     return stream;
   }
   /* 没有可用的预取流（预取被拒 / 类型不符 / 已被收掉 / 等超时了）—— 按老实现现取。
+     ⚠️ 现取也要带上 deviceId 偏好：不带的话浏览器会自己挑一个默认设备，
+     在多设备机器上可能挑到**没被授权过的那个**，于是又弹一次授权框（#3）。
      这条路径的报错由原有逻辑处理，提示文案保持原样。 */
   dropPrefetchedStream();
-  const stream = await navigator.mediaDevices.getUserMedia(constraints);
-  mediaGrantedOnce = true;
+  const stream = await navigator.mediaDevices.getUserMedia(withPreferredDevices(constraints));
+  rememberMediaGranted(key);
+  rememberMediaDevices(stream);
   return stream;
+}
+
+/**
+ * 给一组「朴素约束」补上「优先用上次那个设备」的 deviceId。
+ *
+ * 调用方传进来的是 `{ audio: true, video: false }` 这种最朴素的形式
+ * （可读性最好，也最不容易写错）。这里只做一件事：把 `true` 换成
+ * `{ deviceId: { ideal: 上次那个 } }`，其余原样保留。
+ *
+ * ⚠️ 用展开合并（`{...pref, ...raw}`）是**错的** —— raw 里的 `audio: true`
+ * 会在后面把 pref 里的 `audio: {...}` 整个覆盖掉，等于没加约束，
+ * 而且不报任何错。所以必须逐项判断、只替换值为 `true` 的那些。
+ */
+function withPreferredDevices(constraints) {
+  if (!constraints || typeof constraints !== "object") return constraints;
+  const next = { ...constraints };
+  if (next.audio === true || next.audio === undefined) next.audio = callStreamConstraints(false).audio;
+  if (next.video === true) next.video = callStreamConstraints(true).video;
+  return next;
 }
 
 /**
@@ -3624,6 +4218,11 @@ function teardownCall() {
   try { callSession?.pc?.close(); } catch {}
   const remote = $("#call-remote-video");
   if (remote) remote.srcObject = null;
+  /* 远端音频元素同样要清 —— 不清的话它留着上一次通话的 MediaStream，
+     下次通话若先到视频轨、音频轨后到，play() 就会去播上一次那条已经
+     stop() 的死轨（声音要么没有、要么是残留）。 */
+  const remoteAudio = $("#call-remote-audio");
+  if (remoteAudio) remoteAudio.srcObject = null;
   const local = $("#call-local-video");
   if (local) local.srcObject = null;
   callSession = null;
@@ -3804,7 +4403,23 @@ function createPC(serverId, wantVideo, preallocVideo = false) {
      或者被后面覆盖掉这个诊断刷新。所以诊断那一路合并进后面那个处理器，
      不在这里单独挂。这个坑踩过：诊断行一直不更新，排查时以为是 ICE 没变化。 */
   pc.ontrack = (event) => {
+    /* ⚠️⚠️ 远端**音频**与**视频**必须分流到两个不同的元素。
+       这是「语音通话接通了却没声音，一旦打开摄像头声音就冒出来」的唯一原因。
+
+       旧写法把**所有**轨（音+视）都并进 `#call-remote-video` 一个 <video> 里。
+       语音通话时那个元素里只有音频轨、一条视频轨都没有 —— 而一个
+       **没有画面的 <video>** 在移动端浏览器（Safari / 微信内置浏览器）
+       会被当成「不可见的媒体」而**静默拒绝播放**：不报错、不抛异常，
+       就是一点声音也没有。用户一旦打开摄像头，元素里有了真视频轨，
+       播放才被允许 —— 于是声音「跟着画面一起」出来了。
+
+       修法：音频轨一律挂到独立的 `#call-remote-audio`，视频轨留在
+       `#call-remote-video`。声音从此与画面彻底解耦 ——
+       语音通话、视频通话、中途开关摄像头三种情形同时成立。
+       （元素的隐藏方式见 styles.css：用 1px 而不是 display:none，
+        因为不渲染的媒体元素同样会被静默停播。） */
     const remote = $("#call-remote-video");
+    const remoteAudio = $("#call-remote-audio");
     if (!remote) return;
     /* ⚠️⚠️ 这里**绝不能整体覆盖** srcObject —— 只能合并。
        这是「对方开了摄像头自己却看不到画面」的直接原因，实测复现过：
@@ -3825,25 +4440,32 @@ function createPC(serverId, wantVideo, preallocVideo = false) {
        正确做法：始终维护一个自己的 MediaStream 容器，把每一次 ontrack
        带来的轨（含同 stream 的其余轨）**并进去**，按 track.id 去重。
        这样任何到达顺序都成立，且对重复触发是幂等的。 */
-    let stream = remote.srcObject;
-    if (!(stream instanceof MediaStream)) {
-      stream = new MediaStream();
-      remote.srcObject = stream;
-    }
     const incoming = event.streams?.[0];
     const arriving = incoming ? incoming.getTracks() : (event.track ? [event.track] : []);
     for (const track of arriving) {
       if (!track) continue;
+      /* 按 kind 选目标元素：音频 → audio，视频 → video。
+         ⚠️ `event.streams[0]` 可能同时带着音+视两条轨（都是 addTrack 挂的
+         那种情况），所以**逐轨**判断，不能按整条 stream 判断。 */
+      const target = track.kind === "audio" ? remoteAudio : remote;
+      if (!target) continue;
+      let stream = target.srcObject;
+      if (!(stream instanceof MediaStream)) {
+        stream = new MediaStream();
+        target.srcObject = stream;
+      }
       if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);
     }
     /* 画面刚到的那一刻就要把这层收掉 —— 尤其「语音通话中途对方开摄像头」
        这条路径上，除了这里没有别的同步点会跑到。
        别等 syncCallButtons（它在开关摄像头/接通时才调）。 */
     syncCallFaceLayer();
-    /* 必须显式 play()：手机浏览器对**带声音**的视频默认拒绝自动播放，
+    /* 必须显式 play()：手机浏览器对**带声音**的媒体默认拒绝自动播放，
        哪怕标签上写了 autoplay —— 症状就是「接通了但对方画面全黑」。
-       桌面端不需要，调一次也无副作用。 */
+       两个元素都要调：音频元素同样需要显式播放，
+       这正是本次「语音没声音」的要害。桌面端不需要，调一次也无副作用。 */
     remote.play?.().catch(() => {});
+    remoteAudio?.play?.().catch(() => {});
   };
   pc.onconnectionstatechange = () => {
     /* 诊断也要在这一刻刷 —— connectionState 的变化（connected / failed）
@@ -3908,7 +4530,12 @@ async function startCall(friend, video) {
   callSetupInFlight = true;
   let localStream;
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video });
+    /* ⚠️ 走带 deviceId 约束的 unified 取流（见 callStreamConstraints）——
+       固定用同一个设备，避免浏览器把「上次那个设备」忘掉之后
+       在部分系统上重新弹一次授权（#3）。 */
+    localStream = await navigator.mediaDevices.getUserMedia(callStreamConstraints(!!video));
+    rememberMediaGranted(video ? "video" : "audio");
+    rememberMediaDevices(localStream);
   } catch (error) {
     callSetupInFlight = false;
     /* ⚠️ 分开报「摄像头」和「麦克风」。
@@ -3992,7 +4619,8 @@ async function acceptIncomingCall() {
   try {
     /* 优先用响铃期间预取好的流 —— 那几百毫秒到两秒的等待
        已经被藏进「来电响铃 → 用户点接听」这段时间里了。
-       没预取到（浏览器要求手势 / 预取被拒 / 刚好还没完成）就现取。 */
+       没预取到（浏览器要求手势 / 预取被拒 / 刚好还没完成）就现取。
+       acquireLocalStream 内部会补上 deviceId 偏好（#3）。 */
     localStream = await acquireLocalStream({ audio: true, video: !!payload.video });
   } catch (error) {
     callSetupInFlight = false;
@@ -4140,6 +4768,9 @@ async function handleFiles(files) {
     renderMessages();
     renderInfo();
     await persistConversations();
+    /* 列表摘要跟着更新（#8）—— 附件用 [图片]/[视频]/文件名 作为摘要，
+       和收到附件时的写法保持一致，两端看到的措辞才统一。 */
+    touchFriendPreview(activeId, isVisual ? `[${kind === "video" ? "视频" : "图片"}]` : item.name);
     /* 附件必须真的发过去 —— 只写本机保险库的话，
        表现就是「自己看得到、对方永远收不到」。 */
     if (friend) await transferFileTo(friend, file, { mid: localMsg.id });
@@ -4354,12 +4985,13 @@ async function assembleIncomingFile(transfer) {
 
   if (key === activeId) renderMessages();
   renderInfo();
-  if (friend && key !== activeId) {
-    friend.unread = (friend.unread || 0) + 1;
-    friend.preview = meta.voice ? "[语音]" : isVisual ? `[${record.type === "video" ? "视频" : "图片"}]` : record.name;
-    friend.time = nowTime();
-  }
-  renderFriends();
+  /* ⚠️ 预览更新**不能**被 `key !== activeId` 挡住。
+     原来的写法是「只有不在看这个会话时才更新预览」，于是正开着会话
+     收到图片时，左侧列表那一行停在更早的内容上 —— 切走再看列表
+     就对不上号。未读数才是该按「是否正在看」分支的那个（正在看 = 已读）。
+     统一交给 touchFriendPreview，与文本消息那条路径共用一份逻辑。 */
+  if (friend && key !== activeId) friend.unread = (friend.unread || 0) + 1;
+  touchFriendPreview(key, meta.voice ? "[语音]" : isVisual ? `[${record.type === "video" ? "视频" : "图片"}]` : record.name);
   persistConversations();
   showToast(meta.voice ? "收到一条语音消息" : `收到文件：${record.name}`);
 }
@@ -4478,7 +5110,15 @@ function startVoiceRecording() {
     showToast("当前浏览器不支持录音");
     return;
   }
-  navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+  /* ⚠️ 录音这条路径也要走 withPreferredDevices（#3）——
+     它和通话走的是**同一支麦克风**。如果这里用裸 { audio: true }，
+     浏览器会自己去挑「默认输入设备」；而通话那条路径已经把上次用过的
+     设备 id 记下来了，两边挑的**可能不是同一个**。
+     一旦录音挑到没被授权过的那个，就会在「按住说话」时重新弹授权框 ——
+     用户感受到的还是「每次用都要申请权限」。 */
+  navigator.mediaDevices.getUserMedia(withPreferredDevices({ audio: true })).then((stream) => {
+    rememberMediaGranted("audio");
+    rememberMediaDevices(stream);
     if (voiceSession) { stream.getTracks().forEach((t) => t.stop()); return; }  // 连点竞态兜底
     const mimes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
     const mimeType = mimes.find((m) => MediaRecorder.isTypeSupported?.(m)) || "";
@@ -4570,11 +5210,17 @@ async function sendVoiceMessage(blob, duration) {
   conversation.messages.push(message);
   renderMessages();
   persistConversations();
+  /* 列表摘要（#8）—— 与「收到一条语音消息」的措辞对齐 */
+  touchFriendPreview(activeId, "[语音]");
   /* 语音本体走与附件相同的加密分片通道。transcript 恒为空 —— 转文字已移除，
-     但字段保留（与历史消息的结构一致，接收端渲染层不用改）。 */
+     但字段保留（与历史消息的结构一致，接收端渲染层不用改）。
+     ⚠️ `mid` 必须带上（和 sendFiles 一样）：它是接收方回已读回执时
+     指回来的 id。少了它，对端那条记录的 remoteId 就是 undefined，
+     已读回执永远匹配不上 —— 发送方看到的语音消息会**一直停在「已送达」**，
+     哪怕对方已经点开听过了。这正是「语音发出去后已读回执不见了」。 */
   if (relay && relay.isConnected()) {
     if (!hasWebCrypto()) { showToast(cryptoUnavailableMessage()); return; }
-    await transferFileTo(friend, file, { voice: { duration, transcript: "" } });
+    await transferFileTo(friend, file, { mid: message.id, voice: { duration, transcript: "" } });
   } else {
     showToast("当前离线，语音仅保存在本机");
   }
@@ -4971,6 +5617,9 @@ async function forwardTo(friendId) {
 
   closeForwardPicker();
   if (friendId === activeId) renderMessages();
+  /* 转发的目标会话也要刷新列表摘要（#8）—— 它是「我发的」，
+     以前这里只 renderFriends() 却不更新 preview，列表上依旧是空的。 */
+  touchFriendPreview(friendId, source.text ? source.text : (source.media ? `[${source.media.type === "video" ? "视频" : "图片"}]` : (source.file?.name || "[附件]")));
   renderFriends();
 
   /* 文本才走加密通道；文件与图片目前没有对应的远程传输实现，
@@ -5019,15 +5668,32 @@ const COMPOSER_ACTIONS = [
   /* 语音消息原本在这里，已提到输入区（发送键左边）成为一级入口 ——
      它是这个应用最常用的动作之一，藏在二级面板里多一次点击不值当。
      新入口见 index.html 的 #voice-toggle，事件绑定在输入区那段。 */
+  /* ── 通话（#5）──
+     这两项**只在手机端**出现（见 renderAttachPanel 的 mobileOnly）。
+     手机头部那一行本来就窄，再塞两个通话按钮会把好友名和状态挤掉；
+     而「+」面板正是放这类低频动作的地方。桌面端头部空间充裕，
+     保持按钮常驻，比藏进二级菜单更好点。 */
+  { id: "call-audio", label: "语音通话", icon: "phone", mobileOnly: true, run: () => startCall(friends.find((f) => f.id === activeId), false) },
+  { id: "call-video", label: "视频通话", icon: "video", mobileOnly: true, run: () => startCall(friends.find((f) => f.id === activeId), true) },
   /* ── 以下为预留位： coming-soon ── */
   { id: "location", label: "位置", icon: "info", enabled: false },
   { id: "contact", label: "名片", icon: "users", enabled: false },
 ];
 
+/** 当前是不是手机端布局（与 CSS 的 720px 断点保持一致）。 */
+function isMobileViewport() {
+  return window.matchMedia("(max-width: 720px)").matches;
+}
+
 function renderAttachPanel() {
   const panel = $("#attach-panel");
   if (!panel) return;
-  panel.innerHTML = COMPOSER_ACTIONS.map((action) => `
+  const mobile = isMobileViewport();
+  /* ⚠️ 过滤与渲染要在**同一份依据**上：
+     只按 mobileOnly 过滤、渲染时却拿全量数组，就会出现「面板里多出一格空白」
+     或「按钮点了没反应」（下标错位）。这里统一成 visible 一个数组。 */
+  const visible = COMPOSER_ACTIONS.filter((a) => !a.mobileOnly || mobile);
+  panel.innerHTML = visible.map((action) => `
     <button class="attach-item${action.enabled === false ? " is-disabled" : ""}" data-attach-id="${action.id}" ${action.enabled === false ? "disabled" : ""} type="button">
       <span class="attach-icon"><span class="icon icon-${action.icon}"></span></span>
       <span class="attach-label">${escapeHtml(action.label)}${action.enabled === false ? "<small>即将上线</small>" : ""}</span>
@@ -5036,7 +5702,7 @@ function renderAttachPanel() {
   panel.querySelectorAll("[data-attach-id]:not(.is-disabled)").forEach((btn) => {
     btn.addEventListener("click", () => {
       hideAttachPanel();
-      COMPOSER_ACTIONS.find((a) => a.id === btn.dataset.attachId)?.run();
+      visible.find((a) => a.id === btn.dataset.attachId)?.run();
     });
   });
 }
@@ -5058,13 +5724,25 @@ function hideAttachPanel() {
 }
 
 /* 点面板与「+」之外任意位置收起 —— 必须是独立监听：
-   主 action 委托对没有 data-action 的点击会提前 return，收不到这类点击 */
-document.addEventListener("click", (event) => {
+   主 action 委托对没有 data-action 的点击会提前 return，收不到这类点击。
+   ⚠️ 2026-09-21：这段与上面「点消息菜单之外收起」的监听**合并**成一条了。
+      原来两条逻辑各自守一个浮层，各自都要 `if (!menuEl || menuEl.hidden) return`
+      做守卫 —— 谁先注册谁先跑。合并之后只判断一次、两个浮层一起收，
+      省掉一次「同一点击被多处命中」的机会（这类重复委托正是 A4 那类
+      互相吞事件 bug 的温床）。收起动作都是幂等的，重复调用无害。 */
+function collapseFloatingOnOutsideClick(event) {
+  /* 消息操作菜单：点在菜单内部不算「外面」 */
+  if (messageMenuEl && !messageMenuEl.hidden && !event.target.closest("#message-menu")) {
+    hideMessageMenu();
+  }
+  /* 「+」附件面板：点在面板或「+」按钮内部不算「外面」 */
   const panel = $("#attach-panel");
-  if (!panel || panel.hidden) return;
-  if (event.target.closest("#attach-panel") || event.target.closest(".plus-toggle")) return;
-  hideAttachPanel();
-});
+  if (panel && !panel.hidden
+    && !event.target.closest("#attach-panel") && !event.target.closest(".plus-toggle")) {
+    hideAttachPanel();
+  }
+}
+document.addEventListener("click", collapseFloatingOnOutsideClick);
 
 function openSecurityModal() { $("#modal-backdrop").hidden = false; }
 function closeSecurityModal() { $("#modal-backdrop").hidden = true; }
@@ -5192,19 +5870,6 @@ document.addEventListener("click", (event) => {
       menu.hidden = true;
     }
   });
-  const deleteTarget = event.target.closest("[data-delete-message]");
-  if (deleteTarget) {
-    const conv = conversations[activeId];
-    const index = Number(deleteTarget.dataset.deleteMessage);
-    if (conv && conv.messages[index]) {
-      conv.messages.splice(index, 1);
-      renderMessages();
-      persistConversations();
-      showToast(conv.messages.length ? "已删除该条消息" : "当前没有聊天记录，快去寻找好友吧");
-    }
-    return;
-  }
-
   /* ── 选中转发目标 ── */
   const forwardToTarget = event.target.closest("[data-forward-to]");
   if (forwardToTarget) {
@@ -5226,49 +5891,17 @@ document.addEventListener("click", (event) => {
     return;
   }
 
-  /* ── 引用：把被引用消息的摘要放进输入区上方 ── */
-  const replyTarget = event.target.closest("[data-reply-message]");
-  if (replyTarget) {
-    const conv = conversations[activeId];
-    const index = Number(replyTarget.dataset.replyMessage);
-    const message = conv?.messages[index];
-    if (message) startReply(message);
-    return;
-  }
+  /* ⚠️ 2026-09-21：原先这里有四段分支处理旧操作条上的
+     data-reply-message / data-recall-message / data-forward-message /
+     data-delete-message。改成「长按 / 右键弹菜单」(#6) 之后，渲染层
+     已经**不再输出**这几个属性了 —— 分支永远进不去，是纯粹的死代码。
+     删掉它们还有个实际好处：这四段读的是 `dataset.*Message` 里的**下标**，
+     而菜单那条路按**消息 id** 定位；两份实现并存正是历史上
+     「撤回只对自己生效」「图片撤回后还挂着图」的成因。
+     现在统一只有一条路径（runMessageAction → recallMessage）。
 
-  /* ── 撤回：仅限自己发出的消息。
-         同时给对方发一条撤回信令，让对端的记录也一起变为「已撤回」，
-         否则只有本机看到撤回，双方记录会对不上。 ── */
-  const recallTarget = event.target.closest("[data-recall-message]");
-  if (recallTarget) {
-    const conv = conversations[activeId];
-    const index = Number(recallTarget.dataset.recallMessage);
-    const message = conv?.messages[index];
-    if (!message) return;
-    if (message.from !== "me") { showToast("只能撤回自己发送的消息"); return; }
-    if (message.recalled) return;
-    message.recalled = true;
-    delete message.text;
-    delete message.quote;
-    renderMessages();
-    persistConversations();
-    const friend = friends.find((f) => f.id === activeId);
-    if (friend && relay?.isConnected()) {
-      relay.sendSignal("recall", friend.serverId, { id: message.id });
-    }
-    showToast("已撤回该消息");
-    return;
-  }
-
-  /* ── 转发：把消息内容转给另一位好友 ── */
-  const forwardTarget = event.target.closest("[data-forward-message]");
-  if (forwardTarget) {
-    const conv = conversations[activeId];
-    const index = Number(forwardTarget.dataset.forwardMessage);
-    const message = conv?.messages[index];
-    if (message) openForwardPicker(message);
-    return;
-  }
+     ⚠️ 但删掉贴在气泡边的操作条，也删掉了键盘用户**唯一**能碰到这些
+     操作的入口。补偿见下面 keydown 那段：消息行可聚焦，回车即可开菜单。 */
 
   /* ── 保存图片到本机 ── */
   const saveMediaTarget = event.target.closest("[data-save-media]");
@@ -5692,7 +6325,13 @@ $("#call-camera-btn").addEventListener("click", async () => {
   if (wantOn && !tracks.length) {
     let camStream;
     try {
-      camStream = await navigator.mediaDevices.getUserMedia({ video: true });
+      /* 带 deviceId 偏好（#3）：不带的话浏览器可能挑到别的摄像头 ——
+         那个设备未必被授权过，于是「开摄像头」这一次又会弹一个授权框。 */
+      camStream = await navigator.mediaDevices.getUserMedia(callStreamConstraints(true).video
+        ? { video: callStreamConstraints(true).video }
+        : { video: true });
+      rememberMediaGranted("video");
+      rememberMediaDevices(camStream);
     } catch {
       showToast("无法访问摄像头，请检查权限");
       return;
@@ -5924,6 +6563,11 @@ const initializeApp = async () => {
     try {
       await setupCrypto();
       await restoreConversations();
+      /* 待发消息必须在**发起中继连接之前**恢复 ——
+         connectRelay 里一旦收到对方公钥就会 flushPendingOutbound，
+         而那时队列若还是空的，恢复出来的消息就会错过这一轮补发，
+         要等到下次密钥交换才出去。 */
+      await restorePendingOutbound();
       await hydrateStoredMedia();
     } catch (error) {
       console.warn("Private vault is unavailable", error);
@@ -6180,10 +6824,19 @@ async function connectRelay() {
       delete message.quote;
       delete message.file;
       delete message.media;
+      /* voice 也要删 —— 撤回的渲染分支是靠 `message.recalled` 走的，
+         但语音气泡的播放键在部分路径上会先于 recalled 判断命中，
+         留着 voice 就会出现「已撤回」下面还挂着一个能播的播放键。 */
+      delete message.voice;
       if (key === activeId) renderMessages();
       /* 被撤回的若正好是「最近一条」，预览要跟着换掉，
-         否则好友列表里还挂着已经撤回的内容摘要。 */
-      if (friend && isLastMessage) friend.preview = "对方撤回了一条消息";
+         否则好友列表里还挂着已经撤回的内容摘要。
+         ⚠️ 这里刻意不走 touchFriendPreview（它总会把 time 也刷成当前时刻）：
+         撤回**不是一条新消息**，把时间改成「刚刚」会让列表看起来
+         像是对方刚发来东西，反而误导。只改摘要文字，时间留在原处。 */
+      if (friend && isLastMessage) {
+        friend.preview = "对方撤回了一条消息";
+      }
       renderFriends();
       persistConversations();
     });

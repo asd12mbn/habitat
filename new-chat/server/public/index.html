@@ -228,10 +228,15 @@
             </div>
           </div>
           <div class="header-actions">
-            <button class="icon-button" title="语音通话" aria-label="语音通话" data-action="call">
+            <!-- ⚠️ 这两个带 `header-call-btn` 的按钮在**手机端被隐藏**（#5），
+                 同一功能改为出现在输入区的「+」面板里（见 app.js 的
+                 COMPOSER_ACTIONS + renderAttachPanel）。
+                 原因：手机头部本来就窄，通话按钮挤占了好友名 / 状态的空间；
+                 而「+」面板本来就是放这类低频动作的地方。 -->
+            <button class="icon-button header-call-btn" title="语音通话" aria-label="语音通话" data-action="call">
               <span class="icon icon-phone"></span>
             </button>
-            <button class="icon-button" title="视频通话" aria-label="视频通话" data-action="video">
+            <button class="icon-button header-call-btn" title="视频通话" aria-label="视频通话" data-action="video">
               <span class="icon icon-video"></span>
             </button>
             <button class="icon-button" id="info-toggle" title="会话详情" aria-label="会话详情" data-action="toggle-info">
@@ -391,6 +396,18 @@
     <div class="toast" id="toast" role="status"></div>
     <div class="call-overlay" id="call-overlay" hidden>
       <video id="call-remote-video" autoplay playsinline></video>
+      <!-- 远端音频**单独**用一个音频元素承载。
+           ⚠️ 为什么不能只靠 #call-remote-video：
+           语音通话时那个元素里只有音频轨、没有任何视频轨，
+           而一个没有画面的 <video> 在很多浏览器（尤其移动端 Safari /
+           微信内置浏览器）里被当成「不可见的媒体」—— 播放被静默拒绝，
+           于是**接通了却一点声音都没有**。一旦对方（或自己）打开摄像头，
+           元素里出现了真正的视频轨，播放才被允许，
+           声音就「跟着画面一起」冒出来了 —— 这正是用户报的
+           「语音没声音，打开摄像头后就有声音」。
+           把音频放进独立的 <audio> 元素后，声音就与画面彻底解耦，
+           语音通话、视频通话、中途开关摄像头都成立。 -->
+      <audio id="call-remote-audio" autoplay playsinline></audio>
       <div class="call-center">
         <div class="call-audio-avatar hidden" id="call-audio-avatar">友</div>
         <div class="call-info">

@@ -108,7 +108,15 @@ function createRelayServer(httpServer) {
     offlineQueue.delete(userId);
     offlineTotal -= list.length;
     for (const item of list) safeSend(ws, item.envelope);
-    safeSend(ws, { type: "offline-delivered", count: list.length });
+    /* ⚠️ count 只数**真正的消息**，不能数 key-exchange 信令。
+       两者同在一个队列里（key-exchange 也必须能穿透离线，否则
+       「对方离线期间我先发消息」会让双方永远换不齐密钥），
+       但信令**不是一条消息**。把它算进 count 的后果是用户看到
+       「已收到 3 条离线消息」，而界面里一条正文都没有 ——
+       那 3 条全是公钥。这正是「有收到离线消息的提示，但是没有消息」
+       最直接的一个来源。 */
+    const messageCount = list.filter((item) => item.envelope?.type === "message").length;
+    safeSend(ws, { type: "offline-delivered", count: messageCount });
     /* 投递成功才清库。先发后清 —— 反过来的话，
        发送中途断线就变成「内存里没有、库里也没有」，消息直接消失。 */
     store.clearOffline(userId);

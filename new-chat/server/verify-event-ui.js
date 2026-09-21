@@ -532,9 +532,27 @@ const readSrc = (name) =>
         camOn: !!callSession?.camOn,
       };
     },
-    /* 远端元素当前的轨 */
+    /* 远端两路媒体元素当前的轨。
+       ⚠️ 2026-09-21 起音频**不再挂在 video 元素上**，而是分流到独立的
+       #call-remote-audio 元素（#1「语音通话接通了却没声音」的根因修复）。
+       所以这里必须把两个元素一起返回，只查 video 元素会把音频一律数成 0。
+       返回的是「元素 → 轨 kind 列表」的映射，断言按需取用。
+       ⚠️ 注释里不能出现反引号 —— 整段探针是被模板字符串包裹注入的。 */
     remoteTracks: () => {
+      const pick = (id) => {
+        const el = document.getElementById(id);
+        return (el?.srcObject?.getTracks?.() || []).map((t) => t.kind);
+      };
+      return { video: pick("call-remote-video"), audio: pick("call-remote-audio") };
+    },
+    /* 远端画面元素上挂的轨（只该有视频轨）—— 画面相关的断言用这个 */
+    remoteVideoTracks: () => {
       const el = document.getElementById("call-remote-video");
+      return (el?.srcObject?.getTracks?.() || []).map((t) => t.kind);
+    },
+    /* 远端音频元素上挂的轨（只该有音频轨）*/
+    remoteAudioTracks: () => {
+      const el = document.getElementById("call-remote-audio");
       return (el?.srcObject?.getTracks?.() || []).map((t) => t.kind);
     },
     /* ── 通话浮层上「盖在远端画面之上的那层」是否可见 ──
@@ -1392,7 +1410,7 @@ const readSrc = (name) =>
        病灶是「音视频分两路到、携带的 stream 信息不对称」，
        谁先到取决于浏览器与协商结果 —— 所以两端表现不一致，
        正是「一半通一半不通」。断言必须按**真实到达顺序**复现。 */
-    console.log("\n20e. 远端画面挂载（ontrack 必须合并，不能覆盖）");
+    console.log("\n20e. 远端画面挂载（ontrack 必须合并，不能覆盖；音视频必须分流）");
     window.__probe.setPerm("granted");
     window.__probe.endCall();
     await new Promise((r) => setTimeout(r, 80));
@@ -1405,8 +1423,17 @@ const readSrc = (name) =>
     window.__probe.trackEvent("audio", { withStream: true });
     const afterAudio = window.__probe.remoteTracks();
     check("对端先来 video（无 stream）再来 audio（带 stream）时，视频不被抹掉",
-      afterVideo.includes("video") && afterAudio.includes("video") && afterAudio.includes("audio"),
-      `video 后=[${afterVideo}]，audio 后=[${afterAudio}]（期望都含 video，且最终含 audio）`);
+      afterVideo.video.includes("video") && afterAudio.video.includes("video"),
+      `video 后=[${afterVideo.video}]，audio 后=[${afterAudio.video}]（期望视频轨始终在 video 元素上）`);
+
+    /* ①b ⭐ 音频必须落到**独立**的 audio 元素上。
+       这是「语音通话接通了却没声音，开了摄像头才有声音」的根因修复：
+       没有视频轨的 <video> 在移动端浏览器（Safari / 微信内置）会被当成
+       「不可见的媒体」而静默拒绝播放 —— 声音明明到了，就是不响。
+       把音频分流到 <audio> 才绕开这条限制。 */
+    check("音频被分流到独立的 #call-remote-audio 元素",
+      afterAudio.audio.includes("audio") && !afterAudio.video.includes("audio"),
+      `audio 元素=[${afterAudio.audio}]，video 元素=[${afterAudio.video}]（期望音频只在 audio 元素上）`);
 
     /* ② 反过来：audio 先到（带 stream）、video 后到（不带）——
           两端到达顺序可能不同，两个方向都必须成立 */
@@ -1418,9 +1445,10 @@ const readSrc = (name) =>
     const revAfterAudio = window.__probe.remoteTracks();
     window.__probe.trackEvent("video", { withStream: false });
     const revAfterVideo = window.__probe.remoteTracks();
-    check("对端先来 audio 再来 video 时，两条轨也都在（到达顺序无关）",
-      revAfterAudio.includes("audio") && revAfterVideo.includes("audio") && revAfterVideo.includes("video"),
-      `audio 后=[${revAfterAudio}]，video 后=[${revAfterVideo}]`);
+    check("对端先来 audio 再来 video 时，两条轨都还在（到达顺序无关）",
+      revAfterAudio.audio.includes("audio") && revAfterVideo.audio.includes("audio")
+      && revAfterVideo.video.includes("video"),
+      `audio 后=[audio:${revAfterAudio.audio} video:${revAfterVideo.video}]，video 后=[audio:${revAfterVideo.audio} video:${revAfterVideo.video}]`);
 
     /* ③ 同一条轨重复上报（浏览器可能对同一轨多次触发）不能重复添加。
        ⚠️ 必须在**干净的会话**里测：上一段（②）留下的 video 轨还挂在
@@ -1432,11 +1460,11 @@ const readSrc = (name) =>
     await new Promise((r) => setTimeout(r, 80));
     await window.__probe.startCall(false);
     await new Promise((r) => setTimeout(r, 150));
-    const tracksBeforeDup = window.__probe.remoteTracks().length;
+    const tracksBeforeDup = window.__probe.remoteVideoTracks().length;
     window.__probe.trackEvent("video", { withStream: false, id: "dup-video-1" });
-    const afterFirstDup = window.__probe.remoteTracks();
+    const afterFirstDup = window.__probe.remoteVideoTracks();
     window.__probe.trackEvent("video", { withStream: false, id: "dup-video-1" });
-    const afterDup = window.__probe.remoteTracks();
+    const afterDup = window.__probe.remoteVideoTracks();
     check("同一条轨重复上报不会重复挂载（幂等）",
       afterDup.filter((k) => k === "video").length === 1,
       `首次后=[${afterFirstDup}]，重复后=[${afterDup}]；期望 video 只 1 条（会话初始 ${tracksBeforeDup} 条）`);

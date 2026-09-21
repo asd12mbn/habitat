@@ -58,6 +58,30 @@ const STARTED_AT = new Date().toISOString();
 /* ========== 安全响应头（内联 SVG / data: 图标需要放宽 CSP） ========== */
 app.use(
   helmet({
+    /* ── 显式声明「本站允许用麦克风与摄像头」(#3) ──
+     *
+     * Permissions-Policy 是一个**默认允许、但可被任何中间层覆盖**的响应头。
+     * 一旦它被设成 `camera=(), microphone=()`（部分 nginx 安全模板、
+     * 某些 CDN / WAF 的默认策略就是这么写的），浏览器会**直接拒绝**这两类设备，
+     * 页面完全看不出来原因 —— 只表现为「拿不到麦克风」。
+     *
+     * 这里显式写下 `(self)`，有两个作用：
+     *   1. 我们的响应**自己**声明了策略，不会被上游的默认值糊住；
+     *   2. 排查时 `curl -I` 一眼就能看到服务端确实放行了 ——
+     *      省掉「到底是应用没请求、还是策略被挡」这一轮猜测。
+     *
+     * ⚠️ 它管不了「浏览器要不要重复弹授权框」。授权是否记住、记住多久，
+     * 是**浏览器按「源」自己决定的**，服务端无权重写（见 app.js
+     * mediaPermissionHint 里的说明）。这个头能保证的只是「不被拦」。 */
+    permissionsPolicy: {
+      features: {
+        camera: ["self"],
+        microphone: ["self"],
+        /* 屏幕共享目前没做，显式关掉 —— 不该敞着的能力就别敞着 */
+        "display-capture": [],
+        geolocation: [],
+      },
+    },
     contentSecurityPolicy: {
       useDefaults: false,
       directives: {

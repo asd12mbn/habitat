@@ -138,12 +138,39 @@ function extractFunction(source, name) {
   /* 模板里渲染出的 data-* 名字，必须与处理器读的 dataset 键一一对应。
      驼峰 ↔ 连字符的转换是最容易出错的地方：
      data-reply-message  → dataset.replyMessage
-     写成 dataset.replyMessage 是对的，写成 dataset.replyMessageId 就全废。 */
-  const pairs = [
+     写成 dataset.replyMessage 是对的，写成 dataset.replyMessageId 就全废。
+
+     ⚠️⚠️ 判定前必须**先把注释剥掉**。
+     这里历史上有过一个很隐蔽的假绿：断言用 `appSource.includes(attr)`
+     扫整份源码，而**注释里**恰好写着「而不是复用 data-recall-message 等」——
+     于是「模板有没有渲染这个属性」永远为真，即使渲染层早就删干净了。
+     结果就是：删掉渲染后处理器仍然留着死分支，**两边都察觉不到**。
+     这类「注释里的字被当成代码命中」的坑本项目踩过不止一次（见 PITFALLS E34）。
+     ⚠️ 剥注释放在**读取源码之后、判定之前**，别去动上面那些按源码行号
+     做定位的断言（extractFunction 等），否则会把它们的位置算乱。 */
+  const stripComments = (src) => src
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1 ");   // 前面排除冒号，别误伤 https://
+  const appCode = stripComments(appSource);
+  const htmlCode = stripComments(html);
+
+  /* 下面这四条属性在 2026-09-21 随「长按/右键菜单」(#6) 一起从渲染层移除，
+     对应的处理器分支也已删除（改成 data-mm-action 一条通路）。
+     所以**不再要求**它们「模板 ↔ 处理器」成对存在 —— 要求成对反而会
+     逼着人把死代码加回来。这里改为核对它们确实已经不存在。 */
+  for (const [attr, key, label] of [
     ["data-reply-message", "replyMessage", "引用"],
     ["data-recall-message", "recallMessage", "撤回"],
     ["data-forward-message", "forwardMessage", "转发"],
     ["data-delete-message", "deleteMessage", "删除"],
+  ]) {
+    const rendered = appCode.includes(attr);
+    check(`旧操作条属性 ${attr}（${label}）已彻底移除`,
+      !rendered, rendered ? "渲染层还在输出它 —— 应该是漏删的死分支" : "");
+    void key;
+  }
+
+  const pairs = [
     ["data-save-media", "saveMedia", "保存图片"],
     ["data-jump-to", "jumpTo", "引用跳转"],
     ["data-forward-to", "forwardTo", "转发目标"],
@@ -153,8 +180,8 @@ function extractFunction(source, name) {
     ["data-action=\"close-preview\"", 'action === "close-preview"', "关闭预览"],
   ];
   for (const [attr, key, label] of pairs) {
-    const rendered = appSource.includes(attr) || html.includes(attr);
-    const handled = appSource.includes(key);
+    const rendered = appCode.includes(attr) || htmlCode.includes(attr);
+    const handled = appCode.includes(key);
     check(`${label}：${attr} ↔ dataset.${key}`, rendered && handled,
       rendered ? (handled ? "" : "模板有、处理器缺") : "模板未渲染");
   }
@@ -332,16 +359,108 @@ function extractFunction(source, name) {
   for (const cls of [".msg-actions", ".msg-action", ".message-quote", ".media-save", ".quote-preview", ".forward-modal", ".forward-item"]) {
     check(`${cls} 样式已定义`, styles.includes(`${cls} `) || styles.includes(`${cls}{`) || styles.includes(`${cls},`));
   }
-  check("操作条默认隐藏（靠 hover 出现）", /\.msg-actions\s*\{[^}]*opacity:\s*0/.test(styles));
-  check("悬停时操作条出现", /\.message-row:hover \.msg-actions/.test(styles));
-  /* 触屏没有 hover，操作条必须常显，否则手机上永远点不到 */
-  check("触屏下操作条常显", /@media \(hover: none\) and \(pointer: coarse\)[\s\S]{0,900}\.msg-actions\s*\{[^}]*opacity:\s*1/.test(styles));
+  check("操作条已不再常显（改为长按/右键菜单后版面才干净）", /\.msg-actions\s*\{[^}]*display:\s*none/.test(styles));
+  /* ⚠️ 这两条是 2026-09-21 改版后重写的。原先验的是「hover 出现 / 触屏常显」，
+     而现在操作条整体退出了聊天版面（#6：不再贴在每条气泡旁边），
+     交互改由 .message-menu 浮层承担 —— 断言必须跟着行为走，
+     否则这几条会永远红着，把真正的新回归盖过去。 */
+  check("键盘可达兜底仍在（focus-within 时操作条可见）",
+    /\.message-row:focus-within \.msg-actions\s*\{[^}]*display:\s*flex/.test(styles));
+  check("消息操作菜单浮层样式已定义", /\.message-menu\s*\{/.test(styles));
+  check("菜单项样式已定义", /\.message-menu-item\s*\{/.test(styles));
+  check("菜单项危险态样式已定义", /\.message-menu-item\.is-danger\s*\{/.test(styles));
+  check("长按中的气泡有按压反馈", /\.message-row\.is-pressing\s+\.message-bubble/.test(styles));
+  /* 长按气泡时不能被浏览器抢去选词 / 弹系统菜单，否则我们的浮层会被盖住 */
+  check("气泡禁用了系统长按菜单（-webkit-touch-callout: none）",
+    /\.message-bubble\s*\{[^}]*-webkit-touch-callout:\s*none/.test(styles));
+  /* 但正文要能选中复制 —— 引用一段话是常见需求，别一刀切禁掉 */
+  check("消息正文仍可选中复制",
+    /\.message-text[^{]*\{[^}]*user-select:\s*text/.test(styles));
   check("撤回跳转高亮动画已定义", styles.includes("flashTarget"));
   check("已撤回气泡为虚线样式", /\.is-recalled[\s\S]{0,120}border-style:\s*dashed|\.message-row\.is-recalled \.message-bubble[\s\S]{0,120}dashed/.test(styles));
 
   console.log("\n14. 新增图标");
   for (const icon of ["reply", "share", "undo", "download", "close"]) {
     check(`icon-${icon} 已定义`, new RegExp(`\\n\\s*${icon}:\\s*'`).test(appSource));
+  }
+
+  console.log("\n14b. 长按/右键消息菜单（#6 新增，原先无任何覆盖）");
+  {
+    const openFn = extractFunction(appSource, "openMessageMenu");
+    const hideFn = extractFunction(appSource, "hideMessageMenu");
+    const nodeFn = extractFunction(appSource, "messageMenuNode");
+    const runFn = extractFunction(appSource, "runMessageAction");
+    const recallFn = extractFunction(appSource, "recallMessage");
+    check("openMessageMenu() 已定义", !!openFn);
+    check("hideMessageMenu() 已定义", !!hideFn);
+    check("messageMenuNode() 已定义", !!nodeFn);
+    check("runMessageAction() 已定义", !!runFn);
+    /* ⚠️ 菜单项必须走**自己的** data-mm-action 属性。
+       复用 data-recall-message / data-delete-message 会和聊天区那套委托
+       撞车（见 PITFALLS A4：两个菜单共用同一属性 → 互相吞事件且不报错）。 */
+    check("菜单项用自己的 data-mm-action（不与聊天区委托串味）",
+      /data-mm-action/.test(nodeFn || "") && !/data-recall-message|data-delete-message/.test(nodeFn || ""));
+    /* 菜单点选后必须立刻收起，否则浮层会赖在屏幕上。
+       ⚠️ 收起写在**菜单自己的 click 处理器**里（messageMenuNode），
+       而不是 runMessageAction 里 —— 后者是纯动作执行器，
+       不该顺带管界面。断言要落在真正干活的那一处。 */
+    check("点选菜单项后收起浮层",
+      /addEventListener\(\s*"click"[\s\S]{0,400}hideMessageMenu\(\)/.test(nodeFn || ""));
+    /* 菜单里的点击不能冒泡到 document 的「点空白处收起」监听上 ——
+       冒泡过去会先被那只手收起，再执行动作，手机上会表现为「点一下没反应」。 */
+    check("菜单项点击阻止冒泡", /stopPropagation\(\)/.test(nodeFn || ""));
+    /* 引用/转发/撤回/删除四项都要挂上 */
+    for (const act of ["reply", "forward", "recall", "delete"]) {
+      check(`菜单含「${act}」动作`, new RegExp(`"${act}"`).test(openFn || ""));
+    }
+    /* 长按与右键两条路都要接到 openMessageMenu 上 */
+    const lp = appSource.slice(appSource.indexOf("const LONG_PRESS_MS"), appSource.indexOf("const LONG_PRESS_MS") + 4200);
+    check("长按计时器已实现（LONG_PRESS_MS）", /LONG_PRESS_MS\s*=\s*\d+/.test(appSource));
+    check("touchstart 启动长按计时", /addEventListener\(\s*"touchstart"[\s\S]{0,1400}openMessageMenu/.test(lp));
+    check("touchmove 位移过大时取消长按（否则滑动翻记录会误弹）",
+      /addEventListener\(\s*"touchmove"[\s\S]{0,900}cancelLongPress/.test(lp));
+    check("touchend / touchcancel 都会取消长按", (lp.match(/addEventListener\(\s*"touch(?:end|cancel)"\s*,\s*cancelLongPress/g) || []).length >= 2);
+    /* ⚠️ 桌面右键必须 preventDefault —— 不拦的话会先弹浏览器自己的菜单 */
+    check("右键（contextmenu）走 preventDefault + openMessageMenu",
+      /addEventListener\(\s*"contextmenu"[\s\S]{0,300}preventDefault[\s\S]{0,300}openMessageMenu/.test(appSource));
+    /* 长按中要能真的取消（按位移/抬手），且要清掉按压态类名 */
+    check("cancelLongPress 会清掉按压态", /is-pressing/.test(extractFunction(appSource, "cancelLongPress") || appSource));
+
+    /* 撤回：自己撤回后必须**把浮层里所有内容形态一并抹掉**。
+       只删 text/quote 的话，图片、文件、语音还会明晃晃留在气泡里（#4 的尾巴）。 */
+    check("recallMessage 会清掉文本与引用", /delete\s+message\.(text|quote)/.test(recallFn || ""));
+    check("recallMessage 会清掉附件/媒体", /delete\s+message\.(file|media)/.test(recallFn || ""));
+    check("recallMessage 会清掉语音", /delete\s+message\.voice/.test(recallFn || ""),
+      "只删 text 会导致撤回后语音条仍在，对方看得见");
+    check("recallMessage 拒绝撤回别人的消息", /只能撤回自己发送的消息/.test(recallFn || ""));
+    /* 撤回要同步给对端 —— 否则又是「只有自己撤回」(#4 的原症状) */
+    check("recallMessage 会发 recall 信令给对端",
+      /sendSignal\(\s*"recall"/.test(recallFn || ""));
+    /* ⚠️ 撤回后要落本机存储，否则刷新一次撤回就"复活"了 */
+    check("recallMessage 会持久化", /persistConversations\(\)/.test(recallFn || ""));
+  }
+
+  console.log("\n14c. 键盘可达性（#6 删掉操作条后必须补回来的入口）");
+  {
+    /* 长按 / 右键对纯键盘用户完全不可达。删掉贴在气泡边的操作条之后，
+       他们没有任何办法碰到引用/转发/撤回/删除 —— 属于「修好一个弄坏一个」。
+       所以必须有：消息行可聚焦 + 回车/空格开菜单。 */
+    check("消息行带 tabindex（Tab 能选中）",
+      /data-msg-id="\$\{msgId\}"[\s\S]{0,80}tabindex="0"/.test(appSource),
+      "没有 tabindex 的话键盘用户根本聚焦不到任何一条消息");
+    /* ⚠️ 已撤回的消息不该给 tabindex —— 它没有任何可执行操作，
+       能 Tab 到只是噪声（而且 openMessageMenu 对 recalled 直接 return，
+       聚焦上去回车没反应，反而像是坏了）。 */
+    check("已撤回的消息不参与 Tab（没有可执行操作）",
+      /message\.recalled \? "" : ' tabindex="0"/.test(appSource));
+    check("回车 / 空格会打开消息菜单",
+      /addEventListener\(\s*"keydown"[\s\S]{0,600}messageRowFrom[\s\S]{0,600}openMessageMenu/.test(appSource));
+    /* 空格默认会滚动页面，必须拦掉，否则焦点动了页面也跳了 */
+    check("键盘开菜单时阻止空格滚动页面",
+      /addEventListener\(\s*"keydown"[\s\S]{0,700}preventDefault/.test(appSource));
+    /* 消息行声明了 role=button + aria-haspopup，读屏用户才知道回车能开菜单 */
+    check("消息行声明了 role/aria-haspopup（读屏可感知）",
+      /role="button" aria-haspopup="menu"/.test(appSource));
   }
 
   console.log("\n15. 运行时错误");

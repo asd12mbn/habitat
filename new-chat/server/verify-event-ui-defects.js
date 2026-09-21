@@ -600,16 +600,31 @@ const DEFECTS = [
        症状最难查：帧一直在解码，元素里却没有那条轨（黑屏）。
        还原成旧写法则必须被断言抓到。 */
     "D72 ontrack 整体覆盖 srcObject（后到的 audio 把先到的 video 抹掉）",
-    `    const incoming = event.streams?.[0];\n    const arriving = incoming ? incoming.getTracks() : (event.track ? [event.track] : []);\n    for (const track of arriving) {\n      if (!track) continue;\n      if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);\n    }`,
-    `    const incoming = event.streams?.[0];\n    if (incoming) {\n      remote.srcObject = incoming;\n      return;\n    }\n    if (event.track && !stream.getTracks().some((t) => t.id === event.track.id)) stream.addTrack(event.track);`,
+    `    const incoming = event.streams?.[0];\n    const arriving = incoming ? incoming.getTracks() : (event.track ? [event.track] : []);\n    for (const track of arriving) {\n      if (!track) continue;\n      /* 按 kind 选目标元素：音频 → audio，视频 → video。
+         ⚠️ \`event.streams[0]\` 可能同时带着音+视两条轨（都是 addTrack 挂的
+         那种情况），所以**逐轨**判断，不能按整条 stream 判断。 */
+      const target = track.kind === "audio" ? remoteAudio : remote;\n      if (!target) continue;\n      let stream = target.srcObject;\n      if (!(stream instanceof MediaStream)) {\n        stream = new MediaStream();\n        target.srcObject = stream;\n      }\n      if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);\n    }`,
+    `    const incoming = event.streams?.[0];\n    if (incoming) {\n      remote.srcObject = incoming;\n      return;\n    }\n    if (event.track) {\n      if (!(remote.srcObject instanceof MediaStream)) remote.srcObject = new MediaStream();\n      remote.srcObject.addTrack(event.track);\n    }`,
     "对端先来 video（无 stream）再来 audio（带 stream）时，视频不被抹掉",
   ],
   [
+    /* ⭐ #1 的核心缺陷：音频不分流，全挂到 <video> 上。
+       这正是用户报的「语音通话能接通、就是没声音；一开摄像头声音就来了」。
+       去掉 kind 分流后，音频会落回 video 元素 —— 那条断言必须变红。 */
+    "D72b ontrack 不按 kind 分流（音频挂回 video 元素 → 语音通话没声音）",
+    `      const target = track.kind === "audio" ? remoteAudio : remote;`,
+    `      const target = remote;`,
+    "音频被分流到独立的 #call-remote-audio 元素",
+  ],
+  [
     /* 幂等性单独也要能抓到：去掉 track.id 的去重判断，
-       浏览器对同一轨重复触发时就会挂两遍（播放可能异常）。 */
-    "D73 ontrack 不去重（同一条轨重复上报会挂两遍）",
-    `    for (const track of arriving) {\n      if (!track) continue;\n      if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);\n    }`,
-    `    for (const track of arriving) {\n      if (!track) continue;\n      stream.addTrack(track);\n    }`,
+       浏览器对同一轨重复触发时就会挂两遍（播放可能异常）。
+       ⚠️ 目标串必须带足后文 —— 只写 `for (const track of arriving)` 那两行
+       在源码里出现多次的话，`String.replace` 只会替换**第一处**，
+       缺陷可能注到不相干的地方（见 PITFALLS E34）。 */
+    "D73 ontrack 去掉 track.id 去重（同一轨重复上报挂两遍）",
+    `      if (!stream.getTracks().some((t) => t.id === track.id)) stream.addTrack(track);\n    }\n    /* 画面刚到的那一刻就要把这层收掉`,
+    `      stream.addTrack(track);\n    }\n    /* 画面刚到的那一刻就要把这层收掉`,
     "同一条轨重复上报不会重复挂载（幂等）",
   ],
   [

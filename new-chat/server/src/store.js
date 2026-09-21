@@ -315,9 +315,14 @@ class Store {
     const name = (displayName ?? user.displayName ?? user.username).trim() || user.username;
     const nextBio = bio === undefined ? user.bio || "" : String(bio).slice(0, 200);
     const nextColor = avatarColor === undefined ? user.avatarColor || "" : String(avatarColor).slice(0, 32);
+    /* ⚠️ 不能无条件写 `name[0]` —— 那会把用户辛苦上传的**自定义头像**
+       覆盖成新昵称的首字。实测路径：传了头像 → 再改一次昵称 → 头像变回汉字。
+       `data:image/` 开头的是上传的图片，必须原样保留；
+       只有「头像是纯文本」（注册时的名字首字）时才跟着新昵称一起更新。 */
+    const nextAvatar = /^data:image\//.test(user.avatar || "") ? user.avatar : (name[0] || user.avatar);
 
     db.prepare("UPDATE users SET displayName = ?, avatar = ?, bio = ?, avatarColor = ?, updatedAt = ? WHERE id = ?")
-      .run(name, name[0], nextBio, nextColor, Date.now(), id);
+      .run(name, nextAvatar, nextBio, nextColor, Date.now(), id);
 
     return { ok: true, user: this.getUser(id) };
   }
@@ -409,7 +414,17 @@ class Store {
   }
 
   setAvatar(id, avatar) {
-    const value = String(avatar || "").slice(0, 512);
+    /* ⚠️ 这里**绝不能截断**。历史上写的是 `.slice(0, 512)`，而头像是一整条
+       data URL（`data:image/jpeg;base64,...`，几万字符）—— 512 字节只够存下
+       前缀和被腰斩的 base64，是一条**永远解不开的坏图**。
+
+       它的危害不是「存不下」而是「存了一份毒数据」：上传那一刻前端用的是
+       本机 localStorage 里的完整图，界面上完全正常；可**下次刷新页面**时
+       `hydrateProfileFromServer` 会拿服务端返回的这条坏数据去覆盖本机的完整
+       头像，`<img src="...">` 解码失败，浏览器就把 `alt="头像"` 显示出来 ——
+       用户看到的正是「上传完是好的，一刷新就变成『头像』两个字」。
+       长度上限在校验层（server.js 的 400_000）统一把关，这里只存不裁。 */
+    const value = String(avatar || "");
     db.prepare("UPDATE users SET avatar = ?, updatedAt = ? WHERE id = ?").run(value, Date.now(), id);
     return this.getUser(id);
   }
