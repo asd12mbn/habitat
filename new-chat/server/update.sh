@@ -151,6 +151,39 @@ for d in "${DIRS[@]}"; do
   fi
 done
 
+# ───────── ④b 清理已废弃的文件 ─────────
+hr "④b 清理已废弃的模块"
+
+# ⚠️ 上面是 `cp -rf`，**只合并不删除** —— 服务器上已经没用的文件会一直留着。
+#    这里按**明确名单**清理，不是通配删除（通配会把用户自己放的东西一起清掉）。
+#
+# 2026-09-21：语音转文字整体移除。这些文件在新代码里已无人引用，
+# 但**不是垃圾** —— 不删只是白占空间；删掉是为了不再有误导（77MB 模型、
+# 一个永远返回 404 的 /api/stt 背后可能还留着旧实现）。
+# 只删确知属于该功能的路径，且删前逐个打印，方便回溯。
+OBSOLETE=(
+  "src/stt.js"
+  "pull-models.js"
+  "public/models"
+  "public/vendor/opencc-t2cn.js"
+)
+for rel in "${OBSOLETE[@]}"; do
+  if [ -e "$APP_DIR/$rel" ]; then
+    # ⚠️ 路径必须限定在应用目录内，防止拼出意外路径（rel 来自上面写死的名单）
+    case "$APP_DIR/$rel" in
+      "$APP_DIR"/*)
+        rm -rf "$APP_DIR/$rel" 2>/dev/null \
+          && info "已清理废弃：$rel" \
+          || warn "清理失败（可手动删）：$rel"
+        ;;
+      *) warn "跳过可疑路径：$rel" ;;
+    esac
+  fi
+done
+# vendor 目录若已空，一并收掉（只在该目录确实存在且为空时）
+[ -d "$APP_DIR/public/vendor" ] && [ -z "$(ls -A "$APP_DIR/public/vendor" 2>/dev/null)" ] \
+  && rmdir "$APP_DIR/public/vendor" 2>/dev/null && info "已清理空目录：public/vendor"
+
 if [ "$COPIED" -eq 0 ]; then
   bad "一个文件都没覆盖 —— 更新包里没有预期内容"
   exit 1

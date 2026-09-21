@@ -726,23 +726,6 @@ app.post("/api/ws-ticket", apiLimiter, authMiddleware, (req, res) => {
   res.json({ ticket: issueWsTicket(req.user.id), expiresIn: CONFIG.WS_TICKET_TTL_MS });
 });
 
-/* --- 语音转文字（服务端本地推理，见 src/stt.js） ---
-   客户端录音后转成 16kHz 单声道 WAV 直接 POST 原始字节。
-   注意隐私边界：这条路径意味着**语音内容会经过本服务器** ——
-   这是用户为「客户端零下载」做出的明确取舍（2026-09）。 */
-const { transcribeWav } = require("./src/stt");
-
-app.post("/api/stt", apiLimiter, authMiddleware, express.raw({ type: "audio/*", limit: "8mb" }), async (req, res) => {
-  if (!req.body || !req.body.length) return res.status(400).json({ error: "缺少音频数据" });
-  try {
-    const text = await transcribeWav(req.body);
-    res.json({ text });
-  } catch (error) {
-    console.error("[stt] 转写失败", error?.message || error);
-    res.status(500).json({ error: "语音识别失败" });
-  }
-});
-
 /* --- 健康检查 ---
  *
  * 这个端点是**未认证**的（监控要能匿名探活），所以生产环境下不能把内部细节吐出去：

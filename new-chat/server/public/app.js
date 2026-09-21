@@ -4365,9 +4365,12 @@ async function assembleIncomingFile(transfer) {
 }
 
 /* ══ 语音消息 ══════════════════════════════════════════════
-   录音走 MediaRecorder；转文字走浏览器的 Web Speech API（zh-CN）。
-   两者独立降级：拿不到麦克风就如实提示；转文字不可用（常见于无外网）只录不转。
-   语音本体是与附件同一条 E2EE 分片通道的音频文件，转写文字随加密 meta 一起送达。 */
+   录音走 MediaRecorder，拿不到麦克风就如实提示。
+   语音本体是与附件同一条 E2EE 分片通道的音频文件。
+
+   ⚠️ 语音转文字已于 2026-09-21 整体移除（连同服务端 Whisper）。
+   历史消息里的 `voice.transcript` 仍然显示 —— 渲染层保留兼容，
+   换设备/旧记录翻出来不会突然少一块内容。 */
 
 const VOICE_MAX_SECONDS = 60;
 let voiceSession = null;   // 正在进行的录制
@@ -4482,7 +4485,7 @@ function startVoiceRecording() {
     const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
     const session = voiceSession = {
       stream, recorder, chunks: [], startedAt: Date.now(),
-      timer: null, autoStop: null, recognition: null, transcript: "", cancelled: false,
+      timer: null, autoStop: null, cancelled: false,
     };
     recorder.ondataavailable = (event) => { if (event.data?.size) session.chunks.push(event.data); };
     recorder.onstop = () => finalizeVoiceRecording(session);
@@ -4490,7 +4493,7 @@ function startVoiceRecording() {
     /* 录音期间收起功能面板，亮出录制条 */
     hideAttachPanel();
     $("#voice-recording").hidden = false;
-    setRecHint("正在录音，点右侧发送；识别到的文字会一并保存");
+    setRecHint("正在录音，点右侧发送；再点一次可取消");
     updateRecTime();
     session.timer = setInterval(updateRecTime, 200);
     session.autoStop = setTimeout(() => { if (voiceSession === session) stopVoiceRecording(); }, VOICE_MAX_SECONDS * 1000);
@@ -4503,115 +4506,14 @@ function updateRecTime() {
   if (el) el.textContent = formatVoiceDuration((Date.now() - voiceSession.startedAt) / 1000);
 }
 
-/* ── 语音转文字（服务端识别，客户端零下载）──
-   录音 blob 在浏览器里转成 16kHz 单声道 WAV，POST 给本服务器 /api/stt，
-   由服务端的本地 Whisper（src/stt.js）识别出文字。
-   客户端不再加载任何模型 —— 代价是语音内容会经过本服务器（用户拍板的取舍）。
-   繁→简转换仍在本机做（OpenCC 字典仅 70KB，随应用自带）。 */
-
-const ASR_TIMEOUT_MS = 45_000;   // 转写超时后只发语音，不让用户干等
-
-function audioRms(samples) {
-  let sum = 0;
-  for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i];
-  return Math.sqrt(sum / (samples.length || 1));
-}
-
-function resampleTo16k(samples, fromRate) {
-  if (fromRate === 16000) return samples;
-  const ratio = fromRate / 16000;
-  const outLen = Math.max(1, Math.floor(samples.length / ratio));
-  const out = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i += 1) {
-    const pos = i * ratio;
-    const idx = Math.floor(pos);
-    const frac = pos - idx;
-    out[i] = samples[idx] * (1 - frac) + (samples[idx + 1] ?? samples[idx]) * frac;
-  }
-  return out;
-}
-
-/** Float32 单声道样本 → 16kHz PCM16 WAV 字节 */
-function encodeWav16k(samples) {
-  const pcm = new Int16Array(samples.length);
-  for (let i = 0; i < samples.length; i += 1) {
-    const v = Math.max(-1, Math.min(1, samples[i]));
-    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
-  }
-  const buf = new ArrayBuffer(44 + pcm.length * 2);
-  const view = new DataView(buf);
-  const write = (offset, str) => { for (let i = 0; i < str.length; i += 1) view.setUint8(offset + i, str.charCodeAt(i)); };
-  write(0, "RIFF"); view.setUint32(4, 36 + pcm.length * 2, true); write(8, "WAVE");
-  write(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, 16000, true); view.setUint32(28, 16000 * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  write(36, "data"); view.setUint32(40, pcm.length * 2, true);
-  new Int16Array(buf, 44).set(pcm);
-  return buf;
-}
-
-const withTimeout = (promise, ms, label) => new Promise((resolve, reject) => {
-  const timer = setTimeout(() => reject(new Error(label || "超时")), ms);
-  promise.then(
-    (value) => { clearTimeout(timer); resolve(value); },
-    (error) => { clearTimeout(timer); reject(error); },
-  );
-});
+/* 语音转文字相关的整套基础设施已于 2026-09-21 删除：
+   ASR_TIMEOUT_MS / audioRms / resampleTo16k / encodeWav16k /
+   transcribeVoiceBlob / toSimplified(OpenCC) / loadScript / withTimeout。
+   服务端 Whisper（src/stt.js、/api/stt）与 77MB 模型同步移除。 */
 
 function setRecHint(text) {
   const hint = $("#voice-rec-hint");
   if (hint) hint.textContent = text;
-}
-
-/** 录音 blob → 16kHz WAV → 交给本服务器识别 → 文本（静音返回空串） */
-async function transcribeVoiceBlob(blob) {
-  const bytes = await blob.arrayBuffer();
-  let samples;
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-    const decoded = await ctx.decodeAudioData(bytes);
-    samples = decoded.getChannelData(0);
-    if (decoded.sampleRate !== 16000) samples = resampleTo16k(samples, decoded.sampleRate);
-    ctx.close?.();
-  } catch {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const decoded = await ctx.decodeAudioData(bytes);
-    samples = resampleTo16k(decoded.getChannelData(0), decoded.sampleRate);
-    ctx.close?.();
-  }
-  /* 静音守卫：纯静音直接跳过（省上传，也避免服务端幻觉出无关文字） */
-  if (audioRms(samples) < 0.004) return "";
-  const token = getToken();
-  const res = await fetch("/api/stt", {
-    method: "POST",
-    headers: { "Content-Type": "audio/wav", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: encodeWav16k(samples),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `识别失败（${res.status}）`);
-  return await toSimplified(String(data.text || "").trim());
-}
-
-/* Whisper 的中文输出经常是繁体；用 OpenCC 的 t→cn 本地字典转成简体（70KB，随服务自托管）。
-   转换器懒加载 + 复用；失败就保留原文，不影响语音本身。 */
-let t2cnConverter = null;
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = src;
-    s.onload = resolve;
-    s.onerror = () => reject(new Error("加载失败：" + src));
-    document.head.appendChild(s);
-  });
-}
-async function toSimplified(text) {
-  if (!text || !/\p{Script=Han}/u.test(text)) return text;
-  if (!t2cnConverter) {
-    try {
-      if (typeof window.OpenCC === "undefined") await loadScript("/vendor/opencc-t2cn.js");
-      t2cnConverter = window.OpenCC.Converter({ from: "t", to: "cn" });
-    } catch { return text; }
-  }
-  try { return t2cnConverter(text); } catch { return text; }
 }
 
 function stopVoiceRecording() {
@@ -4636,30 +4538,18 @@ function teardownVoiceSession(session, { keepBar = false } = {}) {
 async function finalizeVoiceRecording(session) {
   const duration = Math.round((Date.now() - session.startedAt) / 1000);
   const blob = new Blob(session.chunks, { type: session.recorder.mimeType || "audio/webm" });
-  teardownVoiceSession(session, { keepBar: true });   // 条子留着显示「识别中」
+  teardownVoiceSession(session);
   if (session.cancelled) { $("#voice-recording").hidden = true; return; }
   if (duration < 1 || !blob.size) {
     $("#voice-recording").hidden = true;
     showToast("太短了，没录上 —— 再试一次");
     return;
   }
-  /* 转写放**发送前**本地完成：语言是中文（zh），失败或超时只发语音不阻塞 */
-  const bar = $("#voice-recording");
-  bar?.classList.add("is-transcribing");
-  setRecHint("正在识别语音内容…");
-  let transcript = "";
-  try {
-    transcript = await withTimeout(transcribeVoiceBlob(blob), ASR_TIMEOUT_MS, "转写超时");
-  } catch (error) {
-    console.warn("[voice] 本地转写失败（仅发送语音）", error);
-    showToast("转文字不可用，仅发送语音");
-  }
-  bar?.classList.remove("is-transcribing");
-  if (bar) bar.hidden = true;
-  sendVoiceMessage(blob, duration, transcript);
+  /* 转文字已移除 → 录音结束直接发送，不再有「正在识别」等待 */
+  sendVoiceMessage(blob, duration);
 }
 
-async function sendVoiceMessage(blob, duration, transcript) {
+async function sendVoiceMessage(blob, duration) {
   const friend = friends.find((f) => f.id === activeId);
   if (!friend) { showToast("找不到该联系人"); return; }
   const conversation = conversations[activeId] || (conversations[activeId] = { messages: [], media: [], files: [] });
@@ -4675,15 +4565,16 @@ async function sendVoiceMessage(blob, duration, transcript) {
   }
   const message = {
     id: newMessageId(), from: "me", ...msgStamp(), status: "已发送",
-    voice: { fileId, src: URL.createObjectURL(blob), duration, transcript: transcript || "" },
+    voice: { fileId, src: URL.createObjectURL(blob), duration, transcript: "" },
   };
   conversation.messages.push(message);
   renderMessages();
   persistConversations();
-  /* 语音本体走与附件相同的加密分片通道；转写文字随加密 meta 一起送达 */
+  /* 语音本体走与附件相同的加密分片通道。transcript 恒为空 —— 转文字已移除，
+     但字段保留（与历史消息的结构一致，接收端渲染层不用改）。 */
   if (relay && relay.isConnected()) {
     if (!hasWebCrypto()) { showToast(cryptoUnavailableMessage()); return; }
-    await transferFileTo(friend, file, { voice: { duration, transcript: transcript || "" } });
+    await transferFileTo(friend, file, { voice: { duration, transcript: "" } });
   } else {
     showToast("当前离线，语音仅保存在本机");
   }
@@ -6638,7 +6529,7 @@ async function connectRelay() {
     });
     /* 调试探针：语音链路排障 / 自动化验证用（IAB 与部分远控环境没有麦克风，
        直接调 sendVoiceMessage 喂一段音频就能走完加密 → 传输 → 渲染全链路） */
-    window.__voiceDebug = { send: sendVoiceMessage, transcribe: transcribeVoiceBlob };
+    window.__voiceDebug = { send: sendVoiceMessage };
   } catch (error) {
     console.warn("[relay] 初始化失败", error);
   }

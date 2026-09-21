@@ -575,12 +575,9 @@ html.dark { --chat-bg-scrim: rgba(26, 31, 28, .84); }
 .rec-dot { animation: recBlink 1.1s ease infinite; background: #c23b3b; border-radius: 50%; display: inline-block; height: 9px; width: 9px; }
 @keyframes recBlink { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
 .voice-rec-hint { color: var(--muted); font-size: 10px; margin-top: 2px; }
-.voice-rec-transcript { color: var(--ink); font-size: 11px; margin-top: 5px; max-height: 52px; overflow: hidden; }
-/* 识别中：收起按钮，条子只展示进度文字 */
-.voice-recording.is-transcribing .voice-rec-btn { display: none; }
-.voice-recording.is-transcribing .voice-rec-hint { color: var(--green-dark); }
 
-/* 语音消息气泡：播放键 + 声波条 + 时长，转文字显示在气泡内部下方 */
+/* 语音消息气泡：播放键 + 声波条 + 时长（转文字已于 2026-09-21 移除，
+   但历史消息里的文字仍由 .voice-transcript 渲染）*/
 .voice-message { align-items: center; cursor: pointer; display: flex; gap: 9px; min-width: 128px; }
 .voice-play { align-items: center; background: var(--green); border: 0; border-radius: 50%; color: white; cursor: pointer; display: inline-flex; flex: 0 0 auto; height: 32px; justify-content: center; width: 32px; }
 .voice-play .icon { height: 15px; width: 15px; }
