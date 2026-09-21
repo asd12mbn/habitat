@@ -5681,14 +5681,17 @@ const COMPOSER_ACTIONS = [
 ];
 
 /** 当前是不是手机端布局（与 CSS 的 720px 断点保持一致）。 */
-function isMobileViewport() {
-  return window.matchMedia("(max-width: 720px)").matches;
-}
-
+/* ⚠️ 不要在这里另写一个「判断是否窄屏」的函数。
+   项目顶上已有 `isMobileView()`（见文件开头的 MOBILE_BREAKPOINT），
+   2026-09-21 我在这里新加过一个 `isMobileViewport()` 做同一件事 ——
+   两个函数判同一个 720px 断点，靠人眼看是「碰巧一致」，
+   哪天 CSS 断点改了、只改一处，就会出现「面板过滤按 A 判、
+   布局按 B 判」的错位，而且**不报错**。
+   `isMobileView()` 用的是 `window.innerWidth`，够用且与既有逻辑同源。 */
 function renderAttachPanel() {
   const panel = $("#attach-panel");
   if (!panel) return;
-  const mobile = isMobileViewport();
+  const mobile = isMobileView();
   /* ⚠️ 过滤与渲染要在**同一份依据**上：
      只按 mobileOnly 过滤、渲染时却拿全量数组，就会出现「面板里多出一格空白」
      或「按钮点了没反应」（下标错位）。这里统一成 visible 一个数组。 */

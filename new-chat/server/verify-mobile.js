@@ -30,7 +30,9 @@ const root = __dirname;
 const appSrc = fs.readFileSync(path.join(root, "public", "app.js"), "utf8");
 const relaySrc = fs.readFileSync(path.join(root, "public", "relay-client.js"), "utf8");
 const cssSrc = fs.readFileSync(path.join(root, "public", "styles.css"), "utf8");
-const html = fs.readFileSync(path.join(root, "public", "index.html"), "utf8");
+const htmlSrc = fs.readFileSync(path.join(root, "public", "index.html"), "utf8");
+/* 文件下方既有代码一直用短名 html，保留别名免得动一大片 */
+const html = htmlSrc;
 
 const MOBILE_W = 390;
 
@@ -354,6 +356,54 @@ const MOBILE_W = 390;
   check("会话列表支持长按打开菜单（否则手机端点不到「删除会话」）",
     /addEventListener\("touchstart"/.test(friendBinding) && /setTimeout\(/.test(friendBinding),
     /addEventListener\("touchstart"/.test(friendBinding) ? "" : "只有 contextmenu，触屏打不开");
+
+  /* —— 手机端通话入口的位置（#5）——
+     用户报「手机端『电话』『视频』按钮把会话标题挤掉了」。
+     修法是：手机端隐藏聊天窗口顶部那两个按钮，把它们移进输入框旁的「+」面板。
+     两头都要验 —— 只验「隐藏」会漏掉「进了面板」，
+     只验「进了面板」会漏掉「顶部还留着」（那就变成两处重复入口）。 */
+  console.log("\n6. 手机端通话按钮移入「+」面板（#5）");
+  {
+    const html = htmlSrc;
+    const css = cssSrc;
+    const app = appSrc;
+    /* ① 顶部两个通话按钮必须带显式类名 —— 没有类名就只能靠结构选择器，
+       而那种写法很容易误伤别的 .icon-button 按钮。 */
+    check("顶部通话按钮带 header-call-btn 类",
+      (html.match(/class="icon-button header-call-btn"/g) || []).length >= 2,
+      `找到 ${(html.match(/header-call-btn/g) || []).length} 处`);
+    /* ② 窄屏下必须被隐藏 */
+    const mq = (css.match(/@media \(max-width: 720px\)[\s\S]*?\n\}/g) || []).join("\n");
+    check("窄屏下顶部通话按钮被隐藏",
+      /\.header-actions \.header-call-btn\s*\{[^}]*display:\s*none/.test(css),
+      /header-call-btn/.test(css) ? "" : "CSS 里没有针对它的隐藏规则 —— 手机上还是会挤掉标题");
+    void mq;
+
+    /* ③ 「+」面板里必须有这两项，且标记为 mobileOnly */
+    check("COMPOSER_ACTIONS 含语音通话且 mobileOnly",
+      /\{\s*id:\s*"call-audio"[\s\S]{0,200}?mobileOnly:\s*true/.test(app));
+    check("COMPOSER_ACTIONS 含视频通话且 mobileOnly",
+      /\{\s*id:\s*"call-video"[\s\S]{0,200}?mobileOnly:\s*true/.test(app));
+    /* ④ 桌面端不能跟着一起藏 —— 用户明确说过「电脑端不用动」 */
+    check("桌面端顶部通话按钮仍可见（隐藏规则只在窄屏媒体查询里）",
+      !/^\s*\.header-actions \.header-call-btn\s*\{/m.test(css.split("@media (max-width: 720px)")[0]),
+      "隐藏规则跑到媒体查询外面了 —— 电脑端也会没");
+    /* ⑤ ⚠️ 过滤与渲染必须用同一份依据。
+       只按 mobileOnly 过滤、渲染时拿全量数组 → 手机上面板里多出一格空白，
+       或者更糟：下标错位导致「点 A 执行了 B」。
+       这类「两份依据」的坑本项目踩过（见 PITFALLS A6）。 */
+    check("过滤与渲染共用同一个 visible 数组（不按下标对齐）",
+      /const visible = COMPOSER_ACTIONS\.filter\([\s\S]{0,200}?visible\.map\(/.test(app),
+      "过滤和渲染用了两份不同的数据 —— 下标会错位");
+    /* ⑥ ⚠️ 不能再造第二个「是否窄屏」的判断函数。
+       项目已有 isMobileView()，2026-09-21 我新加过 isMobileViewport() 做同一件事，
+       两个函数判同一个断点 → CSS 断点一改就会错位（且不报错）。 */
+    check("没有重复的「是否窄屏」判断函数（只用 isMobileView）",
+      !/function isMobileViewport\s*\(/.test(app),
+      "又出现了一个独立的窄屏判断 —— 断点改一处就会与既有逻辑不一致");
+    check("isMobileView 用的是既有断点常量",
+      /isMobileView = \(\) => window\.innerWidth <= MOBILE_BREAKPOINT/.test(app));
+  }
 
   console.log(`\n═══ 验证完成：通过 ${pass} 项，失败 ${fail} 项 ═══\n`);
   process.exit(fail === 0 ? 0 : 1);
