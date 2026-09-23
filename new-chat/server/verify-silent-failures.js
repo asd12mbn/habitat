@@ -585,6 +585,316 @@ console.log("\n12. 头像：一个值两种语义 + 按账号隔离");
     /relay\.onProfileUpdate\(/.test(app) && /f\.serverId === envelope\.userId/.test(app));
 }
 
+/* ── 13. 写 localStorage 无保护：抛错就把后续流程一起带走 ── */
+console.log("\n13. localStorage.setItem 无保护（抛错＝数据改了、界面没改）");
+
+/**
+ * 找出「未受 try 保护、且后面还跟着渲染调用」的 setItem。
+ *
+ * 为什么只盯「后面有渲染」的那些：setItem 抛错本身只是「没存进去」，
+ * 用户顶多下次要重设一次；**真正致命的是它把同函数后面的语句一起中断**——
+ * 内存里的数据已经改了，界面却没刷，用户看到的是「点了没反应」。
+ *
+ * 判据形态：**行级启发式**，不做全量词法分析。
+ * ⚠️ 一开始写的是逐字符扫描 + 花括号配平，结果**装置自检直接把它证伪了**：
+ *   app.js 里有大量正则字面量（`replace(/.../g)`），逐字符扫描会把正则里的
+ *   花括号当成代码，括号计数一漂移，`try` 栈就再也不弹出 ——
+ *   于是全部 setItem 都被判成「已保护」，一条都报不出来。
+ * 换成行级之后不吃这个亏：app.js 的 `try {` 与 `} catch` 一律单独成行、
+ * 缩进规范，正则字面量几乎不会出现在行首。
+ * 代价是「单行 try」需要单独认一下 —— 见下面 guarded 的第二个分支。
+ */
+function scanUnprotectedSetItem(source) {
+  const lines = source.split(/\r?\n/);
+
+  /* 第一遍：算出所有 try 块的 [起始行, 结束行]（0-based，闭区间）。
+     app.js 的 `try {` 与 `} catch` 一律单独成行且缩进规范，
+     所以用「缩进 >= 当前行的最近一个未闭合 try」来配平就够了。 */
+  const open = [];
+  const ranges = [];
+  lines.forEach((raw, idx) => {
+    const t = raw.trim();
+    if (!t) return;
+    const ind = raw.length - raw.trimStart().length;
+    /* 单行写法 `try { ... } catch { }` —— 自己开头自己结尾，不进栈 */
+    if (/^try\s*\{/.test(t)) {
+      if (!/\}\s*catch/.test(t)) open.push({ ind, line: idx });
+      return;
+    }
+    if (/^\}\s*(catch|finally)\b/.test(t)) {
+      while (open.length && open[open.length - 1].ind >= ind) {
+        const o = open.pop();
+        ranges.push([o.line, idx]);
+      }
+    }
+  });
+  while (open.length) { const o = open.pop(); ranges.push([o.line, lines.length - 1]); }
+
+  /* 第二遍：挑出既没被 try 保护、后面又还有渲染调用的 setItem */
+  const problems = [];
+  lines.forEach((raw, idx) => {
+    if (!raw.includes("localStorage.setItem")) return;
+
+    const oneLiner = /try\s*\{[^}]*localStorage\.setItem[^}]*\}\s*catch/.test(raw);
+    if (oneLiner) return;
+
+    const indent = raw.length - raw.trimStart().length;
+    /* 在某个 try 体内：该行缩进严格大于 try 所在行，且行号落在块内 */
+    const guarded = ranges.some(([a, b]) =>
+      a < idx && idx <= b && (lines[a].length - lines[a].trimStart().length) < indent);
+    if (guarded) return;
+
+    /* 后面还有没有渲染类调用？（往后 40 行内粗略看） */
+    const tail = lines.slice(idx + 1, idx + 41).join("\n");
+    const rendered = /\b(render\w+|showToast|syncCallButtons|updateMessageStatusUI|apply\w*UI)\s*\(/.test(tail);
+    if (rendered) problems.push({ line: idx + 1, text: raw.trim() });
+  });
+
+  return problems;
+}
+
+/* 第二类：**低层 setter**。
+   `setPref` / `setToken` / `setFriendPref` 这种「统一写入口」的危险不在函数体里
+   —— 它们后面没有渲染调用，是**调用方**在 setter 之后紧接着改界面：
+
+     setPref("dark", on);   applyTheme();   showToast("深色模式已开启")
+
+   所以判据要顺着调用链看：setter 体内 setItem 没保护 **且** 它的调用点后面
+   还有渲染调用。只检查函数体内部（上面那类）会把这三个真缺陷全漏掉。 */
+function scanUnprotectedSetters(source) {
+  const lines = source.split(/\r?\n/);
+  const problems = [];
+
+  const protectedInBody = (bodyLines) => {
+    const text = bodyLines.join("\n");
+    /* 单行 try：`try { ... setItem ... } catch` */
+    if (/try\s*\{[^}]*localStorage\.setItem[^}]*\}\s*(catch|finally)/.test(text)) return true;
+    /* 多行 try：看 setItem 前面有没有还没闭合的 `try {` */
+    let open = 0;
+    for (const l of bodyLines) {
+      const t = l.trim();
+      if (/^try\s*\{/.test(t) && !/\}\s*catch/.test(t)) open += 1;
+      if (/\blocalStorage\.setItem\b/.test(t) && open > 0) return true;
+      if (/^\}\s*(catch|finally)\b/.test(t)) open = Math.max(0, open - 1);
+    }
+    return false;
+  };
+
+  lines.forEach((raw, idx) => {
+    const m = raw.match(/^\s*function\s+(set[A-Z]\w*)\s*\(/);
+    if (!m) return;
+    const name = m[1];
+    /* 抠函数体（花括号配平） */
+    let d = 0, began = false;
+    const body = [];
+    for (let k = idx; k < lines.length; k += 1) {
+      body.push(lines[k]);
+      for (const c of lines[k]) {
+        if (c === "{") { d += 1; began = true; }
+        else if (c === "}") d -= 1;
+      }
+      if (began && d === 0) break;
+    }
+    if (!/\blocalStorage\.setItem\b/.test(body.join("\n"))) return;
+    if (protectedInBody(body)) return;
+
+    /* 找调用点：**排除定义行本身**
+       （`function setToken(t) {` 也能被 `setToken(` 匹配到 —— 会把定义当调用点） */
+    const callRx = new RegExp(`(^|[^\\w.])${name}\\s*\\(`);
+    const callSites = [];
+    lines.forEach((l, j) => {
+      if (j === idx) return;
+      if (!callRx.test(l)) return;
+      const tail = lines.slice(j + 1, j + 6).join("\n");
+      if (/\b(render\w+|showToast|apply\w*|sync\w+|update\w+|refresh\w+)\s*\(/.test(tail)) {
+        callSites.push(j + 1);
+      }
+    });
+
+    if (callSites.length) {
+      problems.push({ line: idx + 1, name, callSites });
+    }
+  });
+
+  return problems;
+}
+
+{
+  const real = scanUnprotectedSetItem(read("public/app.js"));
+  check("app.js 中「无 try 保护且后面跟着渲染」的 setItem 为 0 处",
+    real.length === 0,
+    real.length ? real.map((p) => `L${p.line}`).join(", ") : "");
+
+  const realSetters = scanUnprotectedSetters(read("public/app.js"));
+  check("app.js 中「无保护的低层 setter + 调用点后面跟渲染」为 0 处",
+    realSetters.length === 0,
+    realSetters.length ? realSetters.map((p) => `${p.name}@L${p.line}`).join(", ") : "");
+
+  /* 装置自检（正负双向的「负」）——
+     把修复好的写法**改回缺陷版**，扫描器必须报出来。
+     只验「真实源码没问题」是不够的：扫描器本身写错了也会显示全绿
+     —— 这一版扫描器的第一稿就是这么被抓出来的（正则字面量把括号计数打偏）。 */
+  const appSrc = read("public/app.js");
+  const injections = [
+    {
+      name: "deleteFriend",
+      body: {
+        from: `  try {\n    const prefs = readFriendPrefs();\n    if (prefs[id]) {\n      delete prefs[id];\n      localStorage.setItem("habitat_friend_prefs", JSON.stringify(prefs));\n    }\n  } catch { /* 本机存不下：删除照常，备注可能残留 */ }`,
+        to: `  const prefs = readFriendPrefs();\n  if (prefs[id]) {\n    delete prefs[id];\n    localStorage.setItem("habitat_friend_prefs", JSON.stringify(prefs));\n  }`,
+      },
+    },
+    {
+      name: "setPref",
+      body: {
+        from: `  try { localStorage.setItem("habitat_prefs", JSON.stringify(prefs)); } catch { /* 存不下不影响本次设置生效 */ }`,
+        to: `  localStorage.setItem("habitat_prefs", JSON.stringify(prefs));`,
+      },
+      setter: true,
+    },
+    {
+      name: "setToken",
+      body: {
+        from: `function setToken(t) {\n  try {\n    if (t) localStorage.setItem("habitat_token", t);\n    else localStorage.removeItem("habitat_token");\n  } catch { /* 存储不可用：本次会话仍照常，只是刷新后需要重新登录 */ }\n}`,
+        to: `function setToken(t) {\n  if (t) localStorage.setItem("habitat_token", t);\n  else localStorage.removeItem("habitat_token");\n}`,
+      },
+      setter: true,
+    },
+  ];
+  for (const inj of injections) {
+    if (!appSrc.includes(inj.body.from)) {
+      check(`装置自检：${inj.name} 的注入锚点存在`, false, "源码变了，锚点没对上");
+      continue;
+    }
+    const mutated = appSrc.replace(inj.body.from, inj.body.to);
+    const found = inj.setter
+      ? scanUnprotectedSetters(mutated).map((p) => p.line)
+      : scanUnprotectedSetItem(mutated).map((p) => p.line);
+    check(`装置自检：把 ${inj.name} 改回缺陷版后，扫描器必须报出来`,
+      found.length > 0,
+      found.length ? `报出 L${found.join(", L")}` : "❌ 扫描器没报 → 判据形同虚设");
+  }
+
+  /* 装置自检（反向哨兵）——不该报的别报，避免「宁滥勿缺」把好代码也判红。
+     一处 setItem 后面没有渲染调用时，即使没 try 也不该进报告。 */
+  check("装置自检：后面没有渲染调用的裸 setItem 不误报",
+    scanUnprotectedSetItem(`function onlyStore() {\n  localStorage.setItem("k", "v");\n}\n`).length === 0);
+  /* 另一个反向哨兵：包在 try 里、后面有渲染，不该报 */
+  check("装置自检：包在 try 里的 setItem（后面有渲染）不误报",
+    scanUnprotectedSetItem(`function f() {\n  try {\n    localStorage.setItem("k", "v");\n  } catch {}\n  renderFriends();\n}\n`).length === 0);
+}
+
+/* ── 14. 存储故障下的真实行为（跑 app.js 抽出的真函数） ── */
+console.log("\n14. 存储抛 QuotaExceededError 时，关键流程是否还能走完");
+
+{
+  /* ⚠️ 这一段的做法值得说明：**不用桩件替换全局**，而是把 localStorage
+     变成被测函数的**形参**，再把 app.js 里抽出的真实源码包进 new Function。
+     原因：前两版装置都坏在作用域上 ——
+       · 替换 `window.localStorage.setItem` 对「裸 localStorage 引用」无效（假阴性）
+       · `with (ctx) {}` 在严格模式/模块作用域下被禁（ReferenceError）
+     形参注入的作用域是确定的，不依赖任何隐式查找。 */
+  const appSrc = read("public/app.js");
+
+  function extractFunction(name) {
+    const srcLines = appSrc.split(/\r?\n/);
+    const start = srcLines.findIndex((l) =>
+      new RegExp(`^\\s*(async\\s+)?function\\s+${name}\\s*\\(`).test(l));
+    if (start === -1) return null;
+    let d = 0, began = false;
+    const out = [];
+    for (let k = start; k < srcLines.length; k += 1) {
+      out.push(srcLines[k]);
+      for (const c of srcLines[k]) {
+        if (c === "{") { d += 1; began = true; }
+        else if (c === "}") d -= 1;
+      }
+      if (began && d === 0) return out.join("\n");
+    }
+    return null;
+  }
+
+  const bomb = () => ({
+    getItem: () => null,
+    setItem: () => { const e = new Error("quota"); e.name = "QuotaExceededError"; throw e; },
+    removeItem: () => { },
+  });
+  const store = () => { const s = {}; return {
+    getItem: (k) => (k in s ? s[k] : null),
+    setItem: (k, v) => { s[k] = v; },
+    removeItem: (k) => { delete s[k]; },
+    _s: s,
+  }; };
+
+  // setPref：调用方后面跟着 applyTheme / renderMessages，不能被中断
+  {
+    const body = extractFunction("setPref");
+    check("能抽出 setPref 真实源码", !!body);
+    if (body) {
+      const calls = { theme: 0, toast: 0 };
+      const run = new Function(
+        "localStorage", "readAppPrefs", "applyTheme", "showToast",
+        `${body}\nreturn function (k, v) { setPref(k, v); applyTheme(); showToast("x"); };`
+      )(bomb(), () => ({}), () => { calls.theme += 1; }, () => { calls.toast += 1; });
+      let threw = null;
+      try { run("dark", true); } catch (e) { threw = e.name; }
+      check("setPref：存储抛错时不再向外抛", threw === null, threw || "");
+      check("setPref：存储抛错后，调用方后续的 applyTheme/showToast 照常执行",
+        calls.theme === 1 && calls.toast === 1, `theme=${calls.theme} toast=${calls.toast}`);
+    }
+  }
+
+  // setToken：登录最后一步，抛出去会让「服务端已认证成功」变成「登录失败」
+  {
+    const body = extractFunction("setToken");
+    check("能抽出 setToken 真实源码", !!body);
+    if (body) {
+      const fn = new Function("localStorage", `${body}\nreturn setToken;`)(bomb());
+      let threw = null;
+      try { fn("t"); } catch (e) { threw = e.name; }
+      check("setToken：存储抛错时不再向外抛", threw === null, threw || "");
+      /* 负向哨兵：正常存储下必须真的写进去，别用「一律不写」来蒙混过关 */
+      const good = store();
+      new Function("localStorage", `${body}\nreturn setToken;`)(good)("tok-1");
+      check("setToken：正常存储路径仍能写入（不是一律不写）",
+        good._s.habitat_token === "tok-1", `实际=${good._s.habitat_token}`);
+    }
+  }
+
+  // deleteFriend：内存已删、界面必须跟着刷（本轮最严重的一处）
+  {
+    const body = extractFunction("deleteFriend");
+    check("能抽出 deleteFriend 真实源码", !!body);
+    if (body) {
+      const friends = [{ id: "f1", name: "甲" }, { id: "f2", name: "乙" }];
+      const conversations = { f1: {}, f2: {} };
+      const seed = { habitat_friend_prefs: JSON.stringify({ f2: { note: "x" } }) };
+      const calls = { msg: 0, info: 0, fr: 0, toast: 0 };
+      const fn = new Function(
+        "localStorage", "friends", "conversations", "activeId", "readFriendPrefs",
+        "renderMessages", "renderInfo", "renderFriends", "showToast", "$",
+        `${body}\nreturn deleteFriend;`
+      )(
+        { getItem: (k) => (k in seed ? seed[k] : null),
+          setItem: () => { const e = new Error("q"); e.name = "QuotaExceededError"; throw e; },
+          removeItem: () => { } },
+        friends, conversations, "f2",
+        () => JSON.parse(seed.habitat_friend_prefs || "{}"),
+        () => { calls.msg += 1; }, () => { calls.info += 1; },
+        () => { calls.fr += 1; }, () => { calls.toast += 1; },
+        () => ({ value: "" }),
+      );
+      let threw = null;
+      try { fn("f2"); } catch (e) { threw = e.name; }
+      check("deleteFriend：存储抛错时不再向外抛", threw === null, threw || "");
+      check("deleteFriend：数据确实已删（前置条件成立）",
+        friends.length === 1 && !("f2" in conversations), `friends=${friends.length}`);
+      check("deleteFriend：内存删完之后，界面刷新四件套全部照跑",
+        calls.msg === 1 && calls.info === 1 && calls.fr === 1 && calls.toast === 1,
+        `msg=${calls.msg} info=${calls.info} friends=${calls.fr} toast=${calls.toast}`);
+    }
+  }
+}
+
 /* ── 运行时：jsdom 里真的数一遍重复 id ── */
 async function runtimeDomTest() {
   console.log("\n6. 运行时 DOM（jsdom 真实渲染后数一遍）");

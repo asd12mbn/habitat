@@ -122,7 +122,27 @@ const readSrc = (name) =>
          给最小实现即可。 */
       window.RTCPeerConnection = class {
         constructor() { this.connectionState = "new"; this.__transceivers = []; this.__sdpVideoRecvonly = false; }
-        addTrack() {}
+        /* ⚠️ addTrack **不能**是空实现 —— 真实浏览器里它会建出一条
+           transceiver（sender 挂上这条轨），而「视频通话中途切换摄像头」
+           正是靠 `findNegotiatedVideoTransceiver(pc).sender.replaceTrack()`
+           完成的。桩件空转的话，视频通话里压根找不到可用的 video 通道，
+           切换会被 app 自己的兜底分支挡掉（「这条通话没有可用的视频通道」）——
+           那看起来像产品缺陷，其实是桩件没模拟出真实能力。
+           （这类「桩件比真实实现弱 → 功能测不到」与「桩件比真实实现聪明 →
+           断言静默失效」是同一个坑的两面，都要主动避开。） */
+        addTrack(track) {
+          const kind = track?.kind || "audio";
+          const t = {
+            kind, mid: null, direction: "sendrecv",
+            /* ⚠️ 这个标记很重要，见 setLocalDescription 里的说明 ——
+               只有 addTrack 建出来的才会在协商时拿到 mid。 */
+            __fromAddTrack: true,
+            sender: { track, replaceTrack: async (next) => { t.sender.track = next; } },
+            receiver: { track: { kind, readyState: "live", muted: false } },
+          };
+          this.__transceivers.push(t);
+          return t;
+        }
         /* 语音通话里**主叫**的 createPC 会预占一路 video transceiver，
            而「中途开摄像头」正是靠它 replaceTrack 完成的。
            桩件必须真的建出这个对象、并实现 getTransceivers ——
@@ -164,7 +184,27 @@ const readSrc = (name) =>
           this.__answerVideoDirection = vtx ? vtx.direction : null;
           return { sdp: "stub-sdp" };
         }
-        async setLocalDescription() {}
+        async setLocalDescription() {
+          /* ⚠️ 真实浏览器里 setLocalDescription **会给参与协商的 transceiver 分配 mid**
+             （mid 从 null 变成 "0"/"1"…），这一步就是「协商完成」的分界。
+             本项目所有「找一条能用的通道」的逻辑都以 `mid !== null` 为判据 ——
+             `findNegotiatedVideoTransceiver` 靠它绕开**孤儿 transceiver**。
+             桩件若不在这里分配 mid，主叫侧**永远**找不到已协商通道，
+             「视频通话里切换摄像头」会被兜底分支挡掉 ——
+             看起来像产品缺陷，其实是桩件没模拟出协商这一步。
+
+             ⚠️⚠️ 但**只能给 addTrack 建出来的那些**分配 mid。
+             一开始图省事写成「遍历全部、mid 是 null 就补一个」，
+             结果是**把孤儿 transceiver 也一起转正了** ——
+             而「孤儿」正是这个项目里两个既有缺陷（D70 被叫预占 /
+             D71 换到孤儿上）赖以成立的前提。那两条注入当场变成
+             「没抓到」，理由还看不出来（它们是既有注入，不在我改的范围内）。
+             **桩件的作用面要比被测逻辑更保守**：它只该补上真实浏览器
+             确定会做的事，不能顺手「修好」被测代码的坑。 */
+          this.__transceivers.forEach((t, i) => {
+            if (t.__fromAddTrack && (t.mid === null || t.mid === undefined)) t.mid = String(i);
+          });
+        }
         /* setRemoteDescription 必须**真的按 offer 建出 transceiver 并分配 mid** ——
            被叫那条可用的 video transceiver 就是这一步产生的（不是预占来的）。
            桩件若只记 desc 不建对象，被叫侧就只剩一条 mid:null 的孤儿，
@@ -238,7 +278,27 @@ const readSrc = (name) =>
              实测第 10 节起 20 多条断言**一条都没跑**，回归网直接破了个大洞。 */
           value: {
             getUserMedia: async (constraints = {}) => {
-              (window.__gmCalls ||= []).push({ video: !!constraints.video });
+              (window.__gmCalls ||= []).push({
+                video: !!constraints.video,
+                /* 记下请求的**朝向** —— 前后摄像头切换靠的就是这个字段。
+                   不记下来的话，「切后置」与「切前置」在断言里长得一模一样，
+                   只能验出「有没有重新取流」，验不出「取的是不是想要那颗」。 */
+                facing: constraints.video && typeof constraints.video === "object"
+                  ? (constraints.video.facingMode?.ideal || constraints.video.facingMode || null)
+                  : null,
+                /* ⚠️ 音频与视频的 deviceId 都要记。
+                   只记 video 的话，「重连麦克风时不许带 deviceId」这条
+                   永远测不出问题：`withPreferredDevices({audio:true})`
+                   把 deviceId 塞在 **audio** 里，而桩件根本没看 audio ——
+                   缺陷版与正确版记下来一模一样（都是 null），
+                   断言恒为真，缺陷注进去也不会有任何红行。
+                   （PITFALLS F：桩件的作用面必须能照出被测的错误。） */
+                deviceId: (constraints.video && typeof constraints.video === "object"
+                  ? (constraints.video.deviceId?.ideal || constraints.video.deviceId || null)
+                  : null) || (constraints.audio && typeof constraints.audio === "object"
+                    ? (constraints.audio.deviceId?.ideal || constraints.audio.deviceId || null)
+                    : null),
+              });
               /* 记下每一路返回的流，并让 track.stop() 可被观测 ——
                  预取最严重的失败是**流泄漏**（没接电话却一直开着麦克风），
                  要断言它就必须能数出「还有几路流活着」。 */
@@ -246,6 +306,28 @@ const readSrc = (name) =>
               (window.__streams ||= []).push(state);
               const mkTrack = (kind) => ({
                 kind, enabled: true, readyState: "live", onended: null,
+                /* ⚠️ `muted` / `onmute` / `onunmute` 必须有 —— 真实 MediaStreamTrack
+                   上它们都存在，而「麦克风被系统暂时占走」走的正是 muted 这条路
+                   （Safari/iOS 系统来电就是这样，轨的 readyState 仍是 live）。
+                   桩件不给这两个字段的话：`watchLocalTrackEnded` 里那句
+                   `track.onmute = ...` 只是给对象加了个没人调的属性，
+                   测试**永远模拟不出**「暂时被占」这个更常见的场景。
+                   muted 默认 false：真实轨刚开始就是能用的。 */
+                muted: false, onmute: null, onunmute: null,
+                /* ⚠️ id 必须有，且每次取流都要**不同** —— 前后摄像头切换的判据
+                   就是「transceiver 上的轨身份变了」。若桩件的 id 恒定，
+                   那条断言永远为假（或永远为真），等于没验。 */
+                id: kind + "-" + (window.__trackSeq = (window.__trackSeq || 0) + 1),
+                /* ⚠️ getSettings 必须有，而且必须真的报出 deviceId。
+                   真实轨上它存在，而「记住上次用的设备、下次优先用它」
+                   （rememberMediaDevices / callStreamConstraints）全靠它 ——
+                   桩件不实现的话，app 那边读到的 deviceId 恒为 undefined，
+                   于是**永远存不下**记忆设备，紧接着
+                   「重连麦克风不能带 deviceId」这条断言就失去了对立面：
+                   带不带 deviceId 行为完全一样，缺陷注进去也不会有任何断言变红。
+                   （这正是「桩件比真实实现弱 → 被测的错就永远测不出来」，
+                   与「桩件比真实实现聪明 → 断言静默失效」是同一个坑的两面。） */
+                getSettings: () => ({ deviceId: "dev-" + kind }),
                 stop() { state.stopped = true; this.readyState = "ended"; },
               });
               /* ⚠️ 按请求造轨道，别无条件给 audio ——
@@ -260,6 +342,15 @@ const readSrc = (name) =>
                 getAudioTracks: () => tracks.filter((t) => t.kind === "audio"),
                 getVideoTracks: () => tracks.filter((t) => t.kind === "video"),
                 addTrack: (track) => tracks.push(track),
+                /* ⚠️ 真实 MediaStream **有** removeTrack（前后切换要靠它把旧轨
+                   摘下来）。桩件少了它，switchCamera 里那句 removeTrack 会落进
+                   它自己的 try/catch 被静默吞掉 —— 于是「旧轨还在 localStream 里」
+                   这个真缺陷在测试里永远暴露不出来。
+                   判据必须贴合真实能力，缺了就等于给被测代码开了后门。 */
+                removeTrack: (track) => {
+                  const i = tracks.indexOf(track);
+                  if (i >= 0) tracks.splice(i, 1);
+                },
               };
               /* 需要模拟「设备唤醒很慢」时，把这一路挂起，由用例决定何时放行 ——
                  预取的并发泄漏只在「上一次还没返回」时才暴露，必须能控时序。 */
@@ -267,6 +358,21 @@ const readSrc = (name) =>
                 return new Promise((resolve) => { window.__gmGate.queue.push(() => resolve(stream)); });
               }
               return stream;
+            },
+            /* ── enumerateDevices 桩件 ──
+               「切换」按钮的显隐取决于**设备上到底有几颗摄像头**，
+               而那个数字只能从 enumerateDevices 得到。
+               不桩的话 countVideoInputs() 走 catch 恒返回 0 →
+               按钮永远 hidden → 切换功能在测试里等于不存在。
+               默认给两颗（前置 + 后置），用例可临时改成一颗来验「按钮不出现」。 */
+            enumerateDevices: async () => {
+              const n = window.__camCount ?? 2;
+              const out = [];
+              for (let i = 0; i < n; i += 1) {
+                out.push({ kind: "videoinput", deviceId: "cam-" + i, label: i === 0 ? "前置" : "后置" });
+              }
+              out.push({ kind: "audioinput", deviceId: "mic-0", label: "麦克风" });
+              return out;
             },
           },
           configurable: true, writable: true,
@@ -587,6 +693,146 @@ const readSrc = (name) =>
     appendIncoming: (key, text) => appendIncoming(key, text),
     setPref: (k, v) => setPref(k, v),
     friends: () => friends,
+    /* ── 前后摄像头切换的观测台 ──
+       切换有**三个**可观测面，缺一个就会漏掉一整类失效：
+         · 有没有重新取流、取的是哪个朝向（gmCalls 里最后一条）
+         · 新的轨有没有真的换到**已协商**的 transceiver 上
+           （replaceTrack 被调用过 = 对端真的能收到新画面）
+         · 旧轨有没有被释放、localStream 里是不是只剩新轨
+           （不释放 = 摄像头指示灯长亮 + 移动端两摄像头互斥）
+       ⚠️ 注释里不能出现反引号 —— 整段探针是被模板字符串包裹注入的。 */
+    /* 切换按钮当前是否可见（hidden 属性）。
+       它的显隐本身就是一条契约：只有一颗摄像头时不该出现 ——
+       点了毫无反应比没这个按钮更让人困惑。 */
+    switchBtnHidden: () => {
+      const b = document.getElementById("call-switch-cam-btn");
+      return b ? b.hidden === true : null;
+    },
+    /* 当前会话记录的朝向偏好 + 本机存的偏好（两个面都要看：
+       会话上的决定本次通话，localStorage 的决定下次开摄像头） */
+    camFacing: () => ({
+      session: callSession?.camFacing ?? null,
+      stored: (() => { try { return localStorage.getItem(CAM_FACING_KEY); } catch (e) { return null; } })(),
+      multiCam: callSession?.multiCam ?? null,
+    }),
+    /* 真的去点那个按钮 —— 走线上那条 click 处理器，不另写等价逻辑 */
+    clickSwitchCam: () => {
+      const b = document.getElementById("call-switch-cam-btn");
+      if (!b) return false;
+      b.click();
+      return true;
+    },
+    /* 已协商视频 transceiver 上 sender 现在挂的轨 ——
+       「换上了没有」的唯一直接判据。返回值里带 mid，
+       这样断言能同时证明「命中的是已协商那条，不是 mid:null 的孤儿」。 */
+    negotiatedVideoSender: () => {
+      const pc = callSession?.pc;
+      const list = pc?.getTransceivers?.() || [];
+      const t = list.find((x) => x.mid !== null && (x.kind === "video" || x.receiver?.track?.kind === "video"));
+      if (!t) return null;
+      return { mid: t.mid, hasTrack: !!t.sender?.track, trackId: t.sender?.track?.id || null };
+    },
+    /* 存活轨数（含 video）—— 判「旧轨有没有被停掉」用。
+       直接数 window.__streams 里 stopped=false 的，是**全局**视角：
+       旧设备没停的话这里会多出一路，跑几次就累积成「摄像头灯一直亮」。 */
+    /* ── 麦克风被夺走 / 重连 的观测台 ──
+       同样有三个可观测面：
+         · 界面有没有**明说**（静音按钮的文案 + 常驻提示条）
+         · 对端知不知道（已协商 audio transceiver 上的 sender 轨被置空/换新）
+         · 重连时有没有真的重新取麦、且**不**误碰 video 轨 */
+    /* 通话中那条常驻提示条的状态 —— 它是「用户会不会知道」的唯一凭证。
+       ⚠️ 不能用 toast 来判：toast 2.6 秒自动消失，断言跑的时候早没了；
+       而这件事恰恰要求「留到用户处理为止」，所以必须验常驻层。 */
+    callNotice: () => {
+      const box = document.getElementById("call-notice");
+      const action = document.getElementById("call-notice-action");
+      if (!box) return null;
+      return {
+        visible: box.hidden === false,
+        text: document.getElementById("call-notice-text")?.textContent || "",
+        actionLabel: action && action.hidden === false ? action.textContent : null,
+      };
+    },
+    /* 点提示条上的动作按钮（走线上那个 onclick，不另写等价逻辑） */
+    clickCallNoticeAction: () => {
+      const action = document.getElementById("call-notice-action");
+      if (!action || action.hidden) return false;
+      action.click();
+      return true;
+    },
+    /* 静音按钮此刻显示成什么 —— 「麦克风坏了」必须让用户看得见。
+       显示正常但点了没用是用户最难排查的一类故障（他会反复点）。 */
+    muteButton: () => {
+      const b = document.getElementById("call-mute-btn");
+      if (!b) return null;
+      return {
+        label: b.lastElementChild?.textContent || "",
+        ariaPressed: b.getAttribute("aria-pressed"),
+        unusable: b.classList.contains("is-unusable"),
+      };
+    },
+    /* 把本地某条音频轨弄成「被系统夺走」—— 这是**唯一**能触发那条路径的方式。
+       ended 与 muted 两种都要能造：前者是设备被拔掉，后者是暂时被占
+       （Safari/iOS 系统来电走这条，且 readyState 仍报 live）。 */
+    killLocalAudioTrack: (mode = "ended") => {
+      const list = callSession?.localStream?.getAudioTracks?.() || [];
+      if (!list.length) return false;
+      list.forEach((t) => {
+        if (mode === "muted") {
+          /* 真实的顺序是先 muted 再触发 onmute —— 反过来会被
+             isUsableAudioTrack 判成「还能用」，事件处理里就不会提示。 */
+          t.muted = true;
+          if (typeof t.onmute === "function") t.onmute();
+        } else {
+          t.readyState = "ended";
+          if (typeof t.onended === "function") t.onended();
+        }
+      });
+      return true;
+    },
+    /* 让那条音频轨「自己恢复」—— 模拟系统来电结束后设备回来 */
+    reviveLocalAudioTrack: () => {
+      const list = callSession?.localStream?.getAudioTracks?.() || [];
+      if (!list.length) return false;
+      list.forEach((t) => {
+        t.muted = false;
+        if (typeof t.onunmute === "function") t.onunmute();
+      });
+      return true;
+    },
+    /* 本机音频轨的现状（给「有没有被 replaceTrack(null) 通知对端」做前置校验） */
+    localAudio: () => {
+      const list = callSession?.localStream?.getAudioTracks?.() || [];
+      return list.map((t) => ({ id: t.id, readyState: t.readyState, muted: t.muted, enabled: t.enabled }));
+    },
+    /* 已协商 audio transceiver 上 sender 现在挂的轨 ——
+       null 表示「已经告诉对端别再等这一路」（replaceTrack(null) 的效果）。
+       ⚠️ 也要报 trackKind：只查「有没有轨 / 轨身份变没变」验不出
+       「把麦克风换到了 video 通道上」这种错 —— 那种情况下轨身份同样变了，
+       只有比对 kind 才看得出来。 */
+    negotiatedAudioSender: () => {
+      const pc = callSession?.pc;
+      const list = pc?.getTransceivers?.() || [];
+      const t = list.find((x) => x.mid !== null && (x.kind === "audio" || x.receiver?.track?.kind === "audio"));
+      if (!t) return null;
+      return {
+        mid: t.mid,
+        hasTrack: !!t.sender?.track,
+        trackId: t.sender?.track?.id || null,
+        trackKind: t.sender?.track?.kind || null,
+      };
+    },
+    /* 本机某条轨身上挂了 onended / onmute 没有 —— 重连出来的**新**轨
+       必须也挂上，否则它再被夺走时整条提示链就断了（用户第二次就没提示）。 */
+    trackWatchers: (id) => {
+      const all = [
+        ...(callSession?.localStream?.getAudioTracks?.() || []),
+        ...(callSession?.localStream?.getVideoTracks?.() || []),
+      ];
+      const t = all.find((x) => x.id === id);
+      if (!t) return null;
+      return { onended: typeof t.onended === "function", onmute: typeof t.onmute === "function" };
+    },
   };
 }); // DOMContentLoaded`;
   const anchor = "}); // DOMContentLoaded";
@@ -1422,11 +1668,17 @@ const readSrc = (name) =>
     window.__probe.camToggle();
     await new Promise((r) => setTimeout(r, 220));
     const txsAfterCam = window.__probe.transceivers();
-    const negotiatedWithTrack = txsAfterCam.filter((t) => t.mid !== null && t.senderHasTrack).length;
+    /* ⚠️ 判据必须**限定 video** —— 第一版只写了 `t.mid !== null && t.senderHasTrack`，
+       结果本地麦克风那条 audio transceiver 恒满足它（通话一开始就带轨），
+       断言永远为真。D71（拿到 sender 却不 replaceTrack）因此一直「没抓到」，
+       被当成「断言无效」，实际是**这条断言根本没在验视频**。
+       这类「判据挑得不对 → 断言恒真」和「桩件比真实实现聪明」是同一个坑。 */
+    const negotiatedVideoWithTrack = txsAfterCam
+      .filter((t) => t.mid !== null && t.recvKind === "video" && t.senderHasTrack).length;
     const orphanWithTrack = txsAfterCam.filter((t) => t.mid === null && t.senderHasTrack).length;
     check("中途开摄像头时，轨道换到已协商的 transceiver 上（换到孤儿上对方收不到）",
-      negotiatedWithTrack >= 1 && orphanWithTrack === 0,
-      `已协商且带轨=${negotiatedWithTrack}，孤儿带轨=${orphanWithTrack}；全部=${JSON.stringify(txsAfterCam)}`);
+      negotiatedVideoWithTrack >= 1 && orphanWithTrack === 0,
+      `已协商的 video 且带轨=${negotiatedVideoWithTrack}，孤儿带轨=${orphanWithTrack}；全部=${JSON.stringify(txsAfterCam)}`);
 
     window.__probe.endCall();
     await new Promise((r) => setTimeout(r, 150));
@@ -1664,6 +1916,308 @@ const readSrc = (name) =>
     check("设备被切断后挂断，没有残留活着的流",
       leakedAfterKill <= 0,
       `净增 ${leakedAfterKill} 路流（期望 ≤0；场景开始时 ${liveBeforeKillScene} 路）`);
+
+    /* ── 20j. 前后摄像头切换 ──
+       为什么必须有这组断言：切换最容易的写法是
+       `track.applyConstraints({ facingMode: "environment" })` ——
+       它在多数实现里被当成**软约束**，设备不换、也不报错。
+       本地画面看着「切了」（其实就是同一路流），对端一帧新东西都收不到。
+       整个功能是**静默失效**的典型，光靠读代码和点几下都发现不了。
+       所以判据必须落在三件可观测的事上：
+         ① 真的重新调了 getUserMedia，且带的就是目标朝向
+         ② 新的轨真的换到了**已协商**（mid !== null）的 transceiver 上
+         ③ 旧轨被 stop 掉、localStream 里不留旧轨 */
+    console.log("\n20j. 前后摄像头切换（重新取流 + 换到已协商通道 + 释放旧设备）");
+    window.__probe.setPerm("granted");
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 80));
+    window.__camCount = 2;                        /* 有前后两颗摄像头 */
+    const liveBeforeSwitch = window.__probe.liveStreams();
+
+    await window.__probe.startCall(true);          /* 视频通话 */
+    /* 等异步探针（enumerateDevices）返回并重绘 —— 不等的话按钮还是 hidden，
+       断言会因为「还没显示」而红，那是测试时序问题，不是产品问题。 */
+    await new Promise((r) => setTimeout(r, 250));
+
+    /* ① 设备数 ≥2 时，按钮要放出来 —— 探针是异步的，必须等它回来
+       （初始 multiCam=false → 按钮 hidden → 不重绘就永远不出现）。 */
+    const btnHidden2 = window.__probe.switchBtnHidden();
+    check("有两颗摄像头时，切换按钮会显示出来（异步探测后必须重绘）",
+      btnHidden2 === false,
+      `hidden=${btnHidden2}（期望 false；若为 true 说明探完没重绘）`);
+    check("会话上缓存了「多摄像头」这个判断（避免每次重绘都异步查）",
+      window.__probe.camFacing().multiCam === true,
+      `multiCam=${window.__probe.camFacing().multiCam}`);
+
+    /* ② 点一下 —— 从「前置」切到「后置」 */
+    const facingBefore = window.__probe.camFacing();
+    check("视频通话初始朝向前置（前置条件）",
+      facingBefore.session === "user" || facingBefore.session === null,
+      `session.camFacing=${facingBefore.session}`);
+
+    /* ⚠️ 基线必须取在**通话建立之后** —— 取在 startCall 之前的话，
+       通话自己那次 getUserMedia 也被算进增量，「有没有重新取流」恒为真，
+       这条断言就永远抓不到「用 applyConstraints 假装切换」的写法（实测漏过 D80）。 */
+    const gmBeforeSwitch = window.__probe.gmCount();
+    /* 切换**前**那条 video transceiver 上挂的是哪条轨 —— 换完要和它比。
+       「上面有没有轨」在切换前后都是 true，只有比身份才验得出换没换。 */
+    const tidBefore = window.__probe.negotiatedVideoSender()?.trackId || null;
+    const clicked = window.__probe.clickSwitchCam();
+    check("切换按钮存在且可点（前置条件）", clicked === true);
+    await new Promise((r) => setTimeout(r, 250));
+
+    const calls = window.__probe.gmCalls();
+    const lastCall = calls[calls.length - 1];
+    const switchGmDelta = window.__probe.gmCount() - gmBeforeSwitch;
+    check("切换真的重新调了 getUserMedia（不是对旧轨空转）",
+      switchGmDelta >= 1,
+      `本次新增取流 ${switchGmDelta} 次（期望 ≥1）`);
+    check("请求的朝向是后置（environment），不是照搬上次的前置",
+      lastCall?.facing === "environment",
+      `实际 facingMode=${lastCall?.facing}（若为 null 说明没带朝向，等于没切）`);
+    /* ⚠️ 关键：切换**不能**走 callStreamConstraints —— 那条路会把上次记住的
+       deviceId 作为 ideal 带上，而 deviceId 的优先级高于 facingMode，
+       结果就是「请求后置、拿到的还是那台前置」。 */
+    check("切换请求里没有夹带 deviceId（否则朝向会被它压过去）",
+      !lastCall?.deviceId,
+      `实际 deviceId=${lastCall?.deviceId}`);
+
+    /* ③ 新的轨换到**已协商**的 transceiver 上。
+       ⚠️ 判据必须落在**轨的身份变了**，不能只查「上面有轨」——
+       切换前那条 video transceiver 上**本来就挂着旧轨**，
+       只查 hasTrack 恒为真，换没换根本分不出来
+       （实测：把新轨错换到 audio 通道上，这条断言照样通过）。 */
+    const senderAfter = window.__probe.negotiatedVideoSender();
+    check("新轨挂在已协商的 video transceiver 上（mid 非 null，不是孤儿）",
+      !!senderAfter && senderAfter.mid !== null && senderAfter.hasTrack === true,
+      `mid=${senderAfter?.mid} hasTrack=${senderAfter?.hasTrack}`);
+    check("换上去的是**新**轨（sender 上的轨身份确实变了，不是原地不动）",
+      !!tidBefore && !!senderAfter?.trackId && senderAfter.trackId !== tidBefore,
+      `切换前轨 id=${tidBefore}，切换后=${senderAfter?.trackId}（相同＝压根没换）`);
+
+    /* ④ 会话朝向 + 本机偏好都更新了 */
+    const facingAfter = window.__probe.camFacing();
+    check("会话记录的朝向更新成后置",
+      facingAfter.session === "environment",
+      `session.camFacing=${facingAfter.session}（期望 environment）`);
+    check("本机偏好也存了（下次开摄像头直接用上次那颗）",
+      facingAfter.stored === "environment",
+      `localStorage=${facingAfter.stored}`);
+
+    /* ⑤ 本地流里只剩新轨，旧轨被停掉 —— 否则摄像头灯一直亮 */
+    const localState = window.__probe.localVideoState();
+    check("localStream 里只剩一条 video 轨（旧轨被摘掉）",
+      localState.count === 1,
+      `实际 ${localState.count} 条（>1 说明旧轨还挂在流里）`);
+
+    /* ⑥ 再点一次切回前置 —— 双向都要验，只验一个方向会漏掉「单向往返」的写法 */
+    await window.__probe.clickSwitchCam();
+    await new Promise((r) => setTimeout(r, 250));
+    const calls2 = window.__probe.gmCalls();
+    const lastCall2 = calls2[calls2.length - 1];
+    check("再切一次请求的是前置（user），朝向能来回切",
+      lastCall2?.facing === "user",
+      `实际 facingMode=${lastCall2?.facing}`);
+    const facingBack = window.__probe.camFacing();
+    check("切回后会话朝向前置",
+      facingBack.session === "user", `session.camFacing=${facingBack.session}`);
+
+    /* ⑦ 设备只有一颗时，按钮不该出现 —— 点了毫无反应比没按钮更让人困惑。
+       （这条同时是「按钮显隐确实由设备数驱动」的反向证据：
+       上一段两颗时显示、这一段一颗时隐藏。） */
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+    window.__camCount = 1;
+    await window.__probe.startCall(true);
+    await new Promise((r) => setTimeout(r, 250));
+    const btnHidden1 = window.__probe.switchBtnHidden();
+    check("只有一颗摄像头时，切换按钮保持隐藏",
+      btnHidden1 === true,
+      `hidden=${btnHidden1}（期望 true）`);
+    window.__camCount = 2;                          /* 还原，别影响后续场景 */
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+    const leakedAfterSwitch = window.__probe.liveStreams() - liveBeforeSwitch;
+    check("切换来回之后挂断，没有残留活着的流（旧设备都放掉了）",
+      leakedAfterSwitch <= 0,
+      `净增 ${leakedAfterSwitch} 路流（期望 ≤0；场景开始时 ${liveBeforeSwitch} 路）`);
+
+    /* ── 20k. 麦克风被系统夺走：必须让用户知道，并一键重连 ──
+       这是本项目**最危险的一处静默失效**（真浏览器实测，见 PITFALLS F 区）：
+       切断音频轨后双方 connectionState 仍是 connected，对端轨状态看着完全正常，
+       于是「说话的人以为还在说、听的人以为对方没开口」—— 两边界面都没异常。
+       所以这节的判据全落在**可观测的界面与协议动作**上，不看代码里有没有写：
+         · 常驻提示条有没有出来（用 toast 就验不到 —— 它 2.6 秒就没了）
+         · 静音按钮有没有明说不可用（否则用户会反复点一个没用的按钮）
+         · 对端有没有被通知停止等这一路（replaceTrack(null)）
+         · 重连有没有真的重新取麦、换到**已协商**的 audio 通道
+         · 重连时**不能**误碰视频轨（用户可能正开着摄像头） */
+    console.log("\n20k. 麦克风被夺走（必须让用户知道 + 一键重连）");
+
+    /* 这一节要一条干净的会话 —— 上一节结束时已 endCall，这里重新起一通。
+       基线取在**通话建立之后**（同 20j 的教训：取在之前会把通话自己那次
+       取流算进增量，让「有没有重新取流」恒为真）。 */
+    await window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 250));
+    const micSess = window.__probe.session();
+    check("通话已建立（前置条件）", !!micSess, micSess ? "" : "没有会话，后面全是假绿");
+
+    const micAudioBefore = window.__probe.localAudio();
+    check("本机有可用的音频轨（前置条件）", micAudioBefore.length > 0 && micAudioBefore.every((t) => t.readyState === "live"),
+      JSON.stringify(micAudioBefore));
+    check("此时没有提示条（正常通话不该弹东西）",
+      window.__probe.callNotice()?.visible === false,
+      `visible=${window.__probe.callNotice()?.visible}`);
+
+    /* ★ 把音频轨弄成「被系统夺走」（ended 这条路） */
+    window.__probe.killLocalAudioTrack("ended");
+    await new Promise((r) => setTimeout(r, 120));
+
+    const notice = window.__probe.callNotice();
+    check("麦克风被夺走后弹出**常驻**提示条（不是一闪而过的 toast）",
+      notice && notice.visible === true,
+      notice ? `visible=${notice.visible}` : "找不到提示条节点");
+    check("提示条说的是**用户处境**，不是技术名词",
+      !!notice && /听不到|麦克风/.test(notice.text) && !/transceiver|getUserMedia|readyState/.test(notice.text),
+      notice ? `"${notice.text}"` : "");
+    check("提示条上给了「能照做的动作」（只说坏了不给办法，用户只能挂断重拨）",
+      !!notice && !!notice.actionLabel,
+      notice ? `actionLabel=${notice.actionLabel}` : "");
+    check("静音按钮明说不可用（不再假装还能静音，用户不会反复点）",
+      window.__probe.muteButton()?.unusable === true,
+      JSON.stringify(window.__probe.muteButton()));
+    check("对端被通知停止等这一路（已协商 audio 通道上的 sender 已置空）",
+      window.__probe.negotiatedAudioSender()?.hasTrack === false,
+      JSON.stringify(window.__probe.negotiatedAudioSender()));
+
+    /* ★ 「暂时被占」这条路（Safari/iOS 系统来电）—— 轨仍是 live，
+       只认 readyState 的实现会在这里漏掉，所以必须单独验一遍。 */
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+    await window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 250));
+    window.__probe.killLocalAudioTrack("muted");
+    await new Promise((r) => setTimeout(r, 120));
+    check("轨只是被 muted（readyState 仍 live）时也要提示 —— 只认 ended 会漏掉系统来电这一大类",
+      window.__probe.callNotice()?.visible === true,
+      `visible=${window.__probe.callNotice()?.visible}，轨=${JSON.stringify(window.__probe.localAudio())}`);
+
+    /* ★ 设备自己恢复（系统来电结束）→ 提示条要撤掉 */
+    window.__probe.reviveLocalAudioTrack();
+    await new Promise((r) => setTimeout(r, 120));
+    check("设备自己恢复后提示条撤掉（否则用户以为还得手动处理，白重拨一次）",
+      window.__probe.callNotice()?.visible === false,
+      `visible=${window.__probe.callNotice()?.visible}`);
+
+    /* ★ 一键重连：真的重新取麦 + 换到已协商通道 + 不碰视频轨 */
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+    await window.__probe.startCall(true);            /* 视频通话：用来验「重连不误碰摄像头」 */
+    await new Promise((r) => setTimeout(r, 250));
+
+    const micGmBefore = (window.__gmCalls || []).length;
+    const micVideoBefore = (window.__probe.session()?.localStream.getVideoTracks() || [])
+      .filter((t) => t.readyState !== "ended").length;
+    const micSenderBefore = window.__probe.negotiatedAudioSender()?.trackId || null;
+
+    window.__probe.killLocalAudioTrack("ended");
+    await new Promise((r) => setTimeout(r, 120));
+    const micClicked = window.__probe.clickCallNoticeAction();
+    check("提示条上的动作按钮可点（前置条件）", micClicked === true);
+    await new Promise((r) => setTimeout(r, 200));
+
+    /* ⚠️ 基线取在**通话建立之后**：取在前面的话，通话自己那次取流
+       也会被算进增量，「有没有重新取麦」就恒为真（20j 踩过同一个坑）。 */
+    const micGmDelta = (window.__gmCalls || []).length - micGmBefore;
+    check("重连真的重新取了一路麦克风（不是对死轨空转）", micGmDelta >= 1,
+      `本次新增取流 ${micGmDelta} 次（期望 ≥1）`);
+    /* 只请求 audio —— 不能顺手把摄像头也重取一遍（用户正开着摄像头，
+       重取会打断画面；而这件事跟麦克风无关）。 */
+    const micLastGm = (window.__gmCalls || [])[Math.max(0, (window.__gmCalls || []).length - 1)];
+    check("重连只请求麦克风，没有连摄像头一起重取（不干扰正在用的画面）",
+      !!micLastGm && micLastGm.video === false,
+      micLastGm ? `video=${micLastGm.video}` : "没有取流记录");
+    /* ⚠️ 还**不能带 deviceId** —— 被夺走的那台设备此刻正被别的应用占着，
+       指定它必然取失败，重连等于白做（用户点了按钮什么也没发生）。
+       「有没有取流」这条查不出这个错：带 deviceId 照样会有一次取流调用。 */
+    check("重连**不带 deviceId**（被占用的那台取不到，必须让浏览器重选）",
+      !!micLastGm && !micLastGm.deviceId,
+      micLastGm ? `deviceId=${micLastGm.deviceId}` : "没有取流记录");
+
+    const micSenderAfter = window.__probe.negotiatedAudioSender();
+    const audioSenderAfterRecover = micSenderAfter?.trackId || null;
+    check("新的麦克风换到了**已协商**的 audio 通道上",
+      !!audioSenderAfterRecover,
+      JSON.stringify(micSenderAfter));
+    check("换上去的是**新**轨（sender 上的轨身份确实变了，不是原地不动）",
+      !!audioSenderAfterRecover && audioSenderAfterRecover !== micSenderBefore,
+      `重连前轨 id=${micSenderBefore}，重连后=${audioSenderAfterRecover}（相同＝压根没换）`);
+    /* ⚠️ 轨身份变了还不够 —— 要确认换上的是**音频**轨。
+       错把麦克风换到 video 通道上时，轨身份同样变了，但声音永远回不来。 */
+    check("换上去的确实是**音频**轨（不是错换到视频通道上）",
+      micSenderAfter?.trackKind === "audio",
+      `trackKind=${micSenderAfter?.trackKind}`);
+    /* ⚠️ 新轨必须也挂上监听 —— 不挂的话它**再**被夺走时整条提示链就断了，
+       用户第二次遇到这个问题时什么提示都收不到（静默复发）。 */
+    check("重连出来的新轨也挂了「被夺走」监听（第二次被夺走仍会提示）",
+      !!audioSenderAfterRecover && window.__probe.trackWatchers(audioSenderAfterRecover)?.onended === true
+      && window.__probe.trackWatchers(audioSenderAfterRecover)?.onmute === true,
+      JSON.stringify(audioSenderAfterRecover ? window.__probe.trackWatchers(audioSenderAfterRecover) : null));
+
+    const micVideoAfter = (window.__probe.session()?.localStream.getVideoTracks() || [])
+      .filter((t) => t.readyState !== "ended").length;
+    check("重连麦克风没有动视频轨（摄像头仍活着）",
+      micVideoAfter >= micVideoBefore && micVideoAfter > 0,
+      `重连前 ${micVideoBefore} 条，重连后 ${micVideoAfter} 条`);
+
+    check("重连成功后提示条收起（问题解决了就别再挂着）",
+      window.__probe.callNotice()?.visible === false,
+      `visible=${window.__probe.callNotice()?.visible}`);
+    check("重连后静音按钮恢复正常（不再显示「失灵」）",
+      window.__probe.muteButton()?.unusable === false,
+      JSON.stringify(window.__probe.muteButton()));
+
+    /* ★ 连点两次提示条按钮不能重复取设备（与摄像头按钮同一个坑） */
+    window.__probe.killLocalAudioTrack("ended");
+    await new Promise((r) => setTimeout(r, 120));
+    const micGmBeforeDouble = (window.__gmCalls || []).length;
+    window.__probe.clickCallNoticeAction();
+    window.__probe.clickCallNoticeAction();
+    await new Promise((r) => setTimeout(r, 220));
+    const micGmDouble = (window.__gmCalls || []).length - micGmBeforeDouble;
+    /* ⚠️ 判据必须**双向**。
+       原来写的是 `<= 1`，只挡住「重复取两路」；但「在途锁没有释放」
+       这个缺陷的后果恰恰是**一次都不取**（第二次点按钮时
+       `if (session.audioRecovering) return ...` 直接把上一轮那个
+       早已 resolve 的 Promise 还回去，重连根本不执行）——
+       `<= 1` 对它完全无感，缺陷注进去一条红行都不出。
+       （PITFALLS E：判据要正负双向，只写一半等于没写。）
+       恰好 1 次同时表达两件事：
+         >1 → 锁没挡住并发；=0 → 上一轮的锁没释放，这一轮压根没跑。 */
+    check("连点两次「重新连接麦克风」不会重复取两路设备，且这一轮确实取到了（在途锁既生效、也会释放）",
+      micGmDouble === 1,
+      `连点两次共取流 ${micGmDouble} 次（期望恰好 1：>1 是没挡住并发，=0 是上一轮的锁没释放）`);
+
+    window.__probe.endCall();
+    await new Promise((r) => setTimeout(r, 120));
+    check("麦克风场景结束后提示条不残留（下次通话不会带着旧提示进来）",
+      window.__probe.callNotice()?.visible === false,
+      `visible=${window.__probe.callNotice()?.visible}`);
+
+    /* ★ 提示条**还挂着的时候**挂断 —— 这才是「挂断要复位」的真实场景。
+       上面那条验不出来：那时提示条已经被「重连成功」收掉了，
+       `teardownCall` 里删不删 hideCallNotice 结果都一样。
+       必须先弄坏麦克风让提示条出来，**不等它消失**直接挂断。 */
+    await window.__probe.startCall(false);
+    await new Promise((r) => setTimeout(r, 250));
+    window.__probe.killLocalAudioTrack("ended");
+    await new Promise((r) => setTimeout(r, 120));
+    const noticeBeforeHangup = window.__probe.callNotice()?.visible === true;
+    window.__probe.endCall();                        /* 提示条此刻仍在屏幕上 */
+    await new Promise((r) => setTimeout(r, 120));
+    check("提示条还挂着时挂断 → 也要复位（否则下一通电话带着旧提示进来）",
+      noticeBeforeHangup && window.__probe.callNotice()?.visible === false,
+      `挂断前 visible=${noticeBeforeHangup}，挂断后 visible=${window.__probe.callNotice()?.visible}`);
 
     /* ── 接听提速：来电时就预取媒体（2026-09-21 的 2-3 秒优化） ──
        改动的价值全在「把 getUserMedia 的等待藏进响铃窗口」，

@@ -197,6 +197,9 @@ const iconPaths = {
      静音和关摄像头之后图标不变，用户只能靠颜色猜 —— 这两个补齐。 */
   'mic-off': '<path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-4.2 2.7"/><path d="M19 10v2a7 7 0 0 1-11 5.7"/><path d="M5 10v2a7 7 0 0 0 1.2 3.9"/><path d="M12 19v3M8 22h8"/><path d="m3 3 18 18"/>',
   'video-off': '<path d="m3 3 18 18"/><path d="M10 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h9a2 2 0 0 0 1.6-.8"/><path d="m16 10 5-3v10l-5-3"/>',
+  /* 前后摄像头切换：两颗镜头 + 中间的循环箭头（业界通用语义）。 */
+  'switch-cam': '<path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3l1.5-2h3L13 5h7a2 2 0 0 1 2 2v4"/><circle cx="9.5" cy="12" r="3"/><path d="M17 15h4l-1.5 1.5M21 12h-4l1.5-1.5"/>',
+  'camera-switch': '<circle cx="12" cy="13" r="3.5"/><path d="M9.5 4h5l1.5 2.5H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2h3L9.5 4Z"/><path d="M6 6.5 7.5 5M18 6.5 16.5 5"/>',
   music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
   reply: '<path d="m9 17-5-5 5-5"/><path d="M4 12h11a5 5 0 0 1 5 5v2"/>',
   share: '<path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M12 15V3"/><path d="m8 7 4-4 4 4"/>',
@@ -1136,7 +1139,16 @@ function messageDayLabel(message) {
 }
 
 function getToken() { return localStorage.getItem("habitat_token"); }
-function setToken(t) { if (t) localStorage.setItem("habitat_token", t); else localStorage.removeItem("habitat_token"); }
+/* ⚠️ 必须容错：Safari 隐私模式、配额满时 setItem 会**抛异常**。
+   这个函数在登录/注册/登出里被直接调用，抛出去会让「服务端已经认证成功」
+   的一次登录在最后一步炸掉 —— 用户看到的是「登录失败」，但账号其实是对的。
+   存不进去最多是「刷新后要重新登录」，不该让整个登录流程失败。 */
+function setToken(t) {
+  try {
+    if (t) localStorage.setItem("habitat_token", t);
+    else localStorage.removeItem("habitat_token");
+  } catch { /* 存储不可用：本次会话仍照常，只是刷新后需要重新登录 */ }
+}
 /**
  * 轻量 API 客户端。
  * @param {string} path   接口路径
@@ -1965,6 +1977,48 @@ function showToast(message) {
   toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 2600);
 }
 
+/** 通话中那条**常驻**提示（与 toast 的区别：不会自己消失）。
+ *
+ *  ⚠️ 为什么不能用 showToast：toast 2.6 秒自动消失。而这里要报的是
+ *  「对方已经听不到你说话了」—— 用户往往几分钟后才发现声音不对，
+ *  一闪而过的提示等于没说，而且他永远没机会看到那个「重新连接麦克风」按钮。
+ *
+ *  ⚠️ 提示条挂在通话层里（`#call-overlay` 内），所以**通话结束会随层一起
+ *  隐藏** —— 但 `hidden` 属性是独立的，下次通话要显式清掉，
+ *  否则会带着上一通的提示进来（见 teardownCall / showCallOverlay 里的复位）。
+ *
+ *  @param {string} text 提示正文（说清**用户此刻的处境**，不要写技术词）
+ *  @param {{actionLabel?: string, onAction?: Function}} [opts]
+ *         给一个「能照做的动作」。任何状态都该配一句能照做的话 ——
+ *         只说「麦克风坏了」而不给动作，用户只能挂断重拨。 */
+function showCallNotice(text, opts = {}) {
+  const box = $("#call-notice");
+  const body = $("#call-notice-text");
+  const action = $("#call-notice-action");
+  if (!box || !body || !action) return;
+  body.textContent = text;
+  if (opts.actionLabel && typeof opts.onAction === "function") {
+    action.textContent = opts.actionLabel;
+    action.hidden = false;
+    /* 用 onclick 赋值而不是 addEventListener —— 每次提示的动作都不同，
+       用 addEventListener 会越积越多（同一条提示换两次动作就执行两次）。 */
+    action.onclick = () => { opts.onAction(); };
+  } else {
+    action.hidden = true;
+    action.onclick = null;
+  }
+  box.hidden = false;
+}
+
+/** 收起通话中的常驻提示。挂断、设备恢复、动作成功后都要调。 */
+function hideCallNotice() {
+  const box = $("#call-notice");
+  if (!box) return;
+  box.hidden = true;
+  const action = $("#call-notice-action");
+  if (action) { action.hidden = true; action.onclick = null; }
+}
+
 function showContextMenu(x, y) {
   const menu = $("#context-menu");
   menu.hidden = false;
@@ -2157,7 +2211,11 @@ function setFriendPref(id, key, value) {
   const prefs = readFriendPrefs();
   prefs[id] = prefs[id] || {};
   prefs[id][key] = value;
-  localStorage.setItem("habitat_friend_prefs", JSON.stringify(prefs));
+  /* ⚠️ 只吞异常、**不吞返回值**：调用方靠 `value` 去更新界面。
+     具名 catch 参数并 return —— 而**不是**用单行 `catch {}`，
+     是因为调用方之后紧跟 UI 同步（见 #op-toggle 处理器），
+     这里若抛出去，界面就会停在旧状态。 */
+  try { localStorage.setItem("habitat_friend_prefs", JSON.stringify(prefs)); } catch { /* 本机存不下：本次设置照常生效于当前会话 */ }
   return value;
 }
 function closeInfoPanel() {
@@ -2179,7 +2237,11 @@ function getPref(key) {
 function setPref(key, value) {
   const prefs = readAppPrefs();
   prefs[key] = value;
-  localStorage.setItem("habitat_prefs", JSON.stringify(prefs));
+  /* ⚠️ 这是设置项的统一写入口，调用方**每一处后面都跟 UI 更新**
+     （深色模式 → applyTheme、字号 → applyTheme、气泡 → renderMessages…）。
+     不包起来的话，隐私模式/配额满时 setItem 一抛，
+     界面就停在旧状态，用户看到的是「开关点了没反应」。 */
+  try { localStorage.setItem("habitat_prefs", JSON.stringify(prefs)); } catch { /* 存不下不影响本次设置生效 */ }
 }
 function applyTheme() {
   document.documentElement.classList.toggle("dark", getPref("dark"));
@@ -2535,7 +2597,10 @@ function applySelfStatus(key, notify = false) {
   if (!conf) return;
   $("#self-status-dot").className = `status-dot ${conf.cls}`;
   $("#self-status-text").textContent = conf.label;
-  localStorage.setItem("habitat_self_status", key);
+  /* ⚠️ 存偏好要单独容错。setItem 在隐私模式/配额满时会抛，
+     放任它抛出去，后面的上报与提示就全被跳过 ——
+     表现是「点了状态没反应」（其实本机已经改了，服务端没收到）。 */
+  try { localStorage.setItem("habitat_self_status", key); } catch { /* 存不下不影响本次切换 */ }
   /* 光改本地没用 —— 必须上报给服务端，由它广播给其他人。
      少了这一句，状态就只是本机的一行文字，对方永远看不到。 */
   reportSelfStatus();
@@ -2599,11 +2664,19 @@ function deleteFriend(id) {
   const name = friends[idx].name;
   friends.splice(idx, 1);
   delete conversations[id];
-  const prefs = readFriendPrefs();
-  if (prefs[id]) {
-    delete prefs[id];
-    localStorage.setItem("habitat_friend_prefs", JSON.stringify(prefs));
-  }
+  /* ⚠️ 清理备注这一步必须单独容错，且**不能提前 return**。
+     它处在「内存已改、界面还没刷」的中间位置：
+     setItem 一抛，下面的 renderMessages / renderFriends / showToast
+     就全部跑不到 —— 数据删了、界面纹丝不动，用户看到的是
+     「点了删除没反应」（而且再点一次也删不掉，因为已经不在列表里了）。
+     备注存不下不影响删除本身，只是下次重新加好友时备注会回来。 */
+  try {
+    const prefs = readFriendPrefs();
+    if (prefs[id]) {
+      delete prefs[id];
+      localStorage.setItem("habitat_friend_prefs", JSON.stringify(prefs));
+    }
+  } catch { /* 本机存不下：删除照常，备注可能残留 */ }
   if (activeId === id) {
     activeId = friends[0]?.id || null;
     renderMessages();
@@ -3749,6 +3822,207 @@ function isLiveTrack(track) {
   return !!track && track.readyState !== "ended";
 }
 
+/** 「这条音频轨还能用吗」——比 isLiveTrack 多认一个 `muted`。
+ *
+ *  ⚠️ 为什么音频要比视频多这一条：
+ *  Safari / iOS 在系统把麦克风收走时**不一定**把轨置成 `ended`，
+ *  而是先置 `muted = true`（设备暂时不可用）。只认 `readyState` 的话，
+ *  这种「已被夺走但状态写着 live」的轨会被当成好的 —— 用户界面一切正常，
+ *  而对端一帧声音都收不到，正是我们要消灭的那种静默。
+ *
+ *  ⚠️ 但 `muted` 不能**单独**作为「坏了」的判据：通话刚建立、
+ *  对端还没开始推流的那一瞬间，`muted` 也会是 true（正常现象）。
+ *  所以这里只用来**辅助**判断，真正触发提示的路径是 `onmute` / `onended`
+ *  事件（见 watchLocalTrackEnded）—— 事件才是「状态确实变了」的证据。 */
+function isUsableAudioTrack(track) {
+  return isLiveTrack(track) && track.muted !== true;
+}
+
+/** 处理「本地麦克风轨被系统夺走」——本项目**最危险的一处静默失效**。
+ *
+ *  ── 为什么危险：双方都不知道 ──
+ *
+ *  真浏览器实测（2026-09-21，见 PITFALLS F 区）：
+ *    切断音频轨后 3 秒   上行增量 0 / 对端增量 0   ← 「对方听不到」确凿
+ *    对端的轨状态        readyState=live muted=false
+ *    对端收到的通知      （无，只有通话建立时那一次 ontrack）
+ *    双方 connectionState  connected
+ *
+ *  也就是说：**说话的人以为还在说，听的人以为对方没开口。两边界面都正常。**
+ *  这比画面黑掉严重得多 —— 画面异常谁都看得出来，声音没了是纯静默。
+ *
+ *  ── 为什么「不处理」是错的 ──
+ *
+ *  这里原来的注释写着「音频被夺走不用管，pc 的连接状态变化会走正常的断开提示」。
+ *  **实测不会**：麦克风被夺走不改变 `connectionState`（连接还好好地在传
+ *  对端的声音），pc 那边没有任何事件发生。那句注释是错的，已删。
+ *
+ *  ── 做了什么（按用户选定的方案：弹提示，不自动挂断）──
+ *
+ *  不自动挂断的理由：夺走往往是**暂时的**（手机来电响了 10 秒就结束、
+ *  别的应用短暂录音），自动挂断等于把一次可恢复的中断变成彻底断线。
+ *  所以这里：**停下来、说清楚、给一个能照做的动作**。
+ *
+ *    1. `replaceTrack(null)` 通知对端别再等这一路 —— 与视频那边同一手法：
+ *       transceiver 停发且**不触发重新协商**
+ *       ⚠️ 但**不把轨从 localStream 摘掉** —— 与 `handleLocalVideoTrackEnded`
+ *       同一条约定：设备被夺走时系统已经停过这条轨，我们再摘一次没有收益；
+ *       而流里留着这条 ended 轨，正好逼着所有判断都必须看「死活」
+ *       （`isUsableAudioTrack`），少一个「可以不看死活」的角落 = 少一类静默失效。
+ *       界面这边只认「有没有**能用的**音频轨」（`hasAudio`），死轨算不了数。
+ *    2. 弹一条**不会自己消失**的提示条（`showCallNotice`）：
+ *       toast 只有 2.6 秒，而这种故障用户可能几分钟后才发现声音不对
+ *    3. 提示条上给「重新连接麦克风」按钮，点了一键重取（`recoverLocalAudio`）
+ *
+ *  @param {MediaStreamTrack} track 已经不可用的那条音频轨 */
+function handleLocalAudioTrackEnded(track) {
+  const session = callSession;
+  if (!session) return;
+  if (track && track.kind !== "audio") return;
+
+  /* 已经没有**能用**的音频轨时，通知对端停止等这一路。
+     `replaceTrack(null)` 是幂等的（重复给 null 无副作用），不需要额外去重。 */
+  const usable = (session.localStream?.getAudioTracks?.() || []).filter(isUsableAudioTrack);
+  if (!usable.length) {
+    try { findNegotiatedAudioTransceiver(session.pc)?.sender?.replaceTrack(null); }
+    catch { /* 失败也不影响本地状态与提示 */ }
+  }
+
+  /* ⚠️ 重绘按钮：麦克风没了，静音按钮必须从「静音」变成「麦克风失灵」——
+     显示正常但点了没用，是用户最难排查的一类故障（他会反复点）。 */
+  syncCallButtons();
+  refreshCallStatusLine();
+
+  /* 一次「断供」只提示一次 —— 一条轨可能先后触发 muted 与 ended，
+     多条轨（少见但可能）会各触发一次。
+     ⚠️ 不能用「模块级标志 + 3 秒时间窗」：那样**下一次通话**进来时
+     可能还落在上一通的窗口里，提示被吞掉（而这正是最需要用户知道的一条）。
+     改用**挂在会话上**的标志，并在音频恢复时清掉 —— 语义是
+     「这一通里、这一次断供，我提示过了」，没有时间窗，也不会跨通话泄漏。 */
+  if (!session.audioWarned) {
+    session.audioWarned = true;
+    /* 用常驻提示（非 toast）：这条必须**留在屏幕上**直到用户处理 ——
+       声音断了这种事，2.6 秒的 toast 一闪而过等于没说。 */
+    showCallNotice("对方听不到你的声音了（麦克风被其他应用占用或已断开）", {
+      actionLabel: "重新连接麦克风",
+      onAction: () => recoverLocalAudio(),
+    });
+    /* 技术上留一条 —— 排查时能确认「是设备被夺走」而不是「用户没说话」 */
+    console.warn("[call] 本地麦克风轨已失效", track?.readyState, "muted=" + track?.muted);
+  }
+}
+
+/** 重新取麦克风并换到已协商的音频通道上。
+ *
+ *  这是「麦克风被夺走」提示条上那个按钮的动作。复用 `switchCamera` 同一套
+ *  手法（重取流 + `replaceTrack`），差异只在 kind 与约束：
+ *  · **不带任何 `deviceId`** —— 被夺走的那台设备现在正被别的应用占着，
+ *    指定它必然取失败；交给浏览器选（`audio: true`）才能拿到可用的那台
+ *  · 不碰 video 轨 —— 用户可能正开着摄像头
+ *
+ *  @returns {Promise<boolean>} 是否真的接回来了 */
+async function recoverLocalAudio() {
+  const session = callSession;
+  if (!session) return false;
+
+  /* ⚠️ 在途锁必须立在**第一个 await 之前** —— 提示条上那个按钮可以被连点，
+     两次并发进来会各自 get 一路麦克风：多出来的那路没人管（设备被占住、
+     指示灯常亮），而 `replaceTrack` 后写覆盖前写，行为不可预期。
+     连点时**复用同一批 Promise**（第二次等第一次的结果），
+     而不是各取一路 —— 这样既不会重复取设备，用户也不会觉得按钮没反应。 */
+  if (session.audioRecovering) return session.audioRecovering;
+
+  const task = (async () => {
+    try {
+      return await recoverLocalAudioInner(session);
+    } finally {
+      /* ⚠️ 只清**自己**立的那把锁。无条件置 null 会把更晚立起来的
+         那把一起清掉（若期间已有新的一轮），锁就白立了。 */
+      if (session.audioRecovering === task) session.audioRecovering = null;
+    }
+  })();
+  session.audioRecovering = task;
+  return task;
+}
+
+/** `recoverLocalAudio` 的实际工作（拆出来只为了把在途锁写干净）。 */
+async function recoverLocalAudioInner(session) {
+  /* 已经有能用的音频轨就没必要重取 —— 例如设备其实已经自己回来了
+     （onunmute 先到、用户后点的按钮）。这种情况把提示条收掉即可。 */
+  const usable = (session.localStream?.getAudioTracks?.() || []).filter(isUsableAudioTrack);
+  if (usable.length) {
+    session.audioWarned = false;
+    hideCallNotice();
+    showToast("麦克风正常，无需重连");
+    return true;
+  }
+
+  let nextStream;
+  try {
+    nextStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    /* 取不到就**保留提示条**（问题还在），只说一句为什么 ——
+       收掉提示条等于让用户以为好了。 */
+    console.warn("[call] 重连麦克风失败", error?.name || error);
+    showToast(describeCallError(error));
+    return false;
+  }
+
+  const nextTrack = nextStream.getAudioTracks()[0];
+  if (!nextTrack) {
+    try { nextStream.getTracks().forEach((t) => t.stop()); } catch { /* 忽略 */ }
+    showToast("没有可用的麦克风");
+    return false;
+  }
+
+  /* 先挂监听再换 —— 顺序反了的话，两者之间再被夺走就没人管（纯静默） */
+  watchLocalTrackEnded(nextTrack);
+
+  const sender = findNegotiatedAudioTransceiver(session.pc)?.sender;
+  if (!sender) {
+    try { nextStream.getTracks().forEach((t) => t.stop()); } catch { /* 忽略 */ }
+    console.warn("[call] 未找到可协商的 audio transceiver，无法重连麦克风");
+    showToast("这条通话没有可用的语音通道，建议重拨");
+    return false;
+  }
+
+  try {
+    await sender.replaceTrack(nextTrack);
+  } catch (error) {
+    try { nextStream.getTracks().forEach((t) => t.stop()); } catch { /* 忽略 */ }
+    console.warn("[call] 重连麦克风时 replaceTrack 失败", error?.name || error);
+    showToast("重连麦克风失败，建议重拨");
+    return false;
+  }
+
+  /* ⚠️ 三步顺序与 switchCamera 一致：先换 sender、再改 localStream、
+     最后停旧轨。先停旧轨会让 sender 短暂握着一条死轨（对端听到断音）。 */
+  /* 只处理**不可用**的那几条 —— 上面已经确认一条可用的都没有，所以这里
+     实际上会把流里的音频轨全换掉；用判据过滤（而不是直接 slice() 全换）
+     是为了将来万一有多条音频轨时不会误伤好的那些。 */
+  const deadTracks = (session.localStream?.getAudioTracks?.() || []).filter((t) => !isUsableAudioTrack(t));
+  deadTracks.forEach((t) => {
+    try { session.localStream.removeTrack(t); } catch { /* 已摘过 */ }
+  });
+  session.localStream.addTrack(nextTrack);
+  deadTracks.forEach((t) => { try { t.stop(); } catch { /* 已停过 */ } });
+
+  rememberMediaDevices(nextStream);
+
+  /* 新轨默认是「不静音」的：用户原来的静音意愿要**尊重地延续**下去 ——
+     他被静音着，重连后不该突然开口。 */
+  if (session.muted) nextTrack.enabled = false;
+
+  /* ⚠️ 清掉「已提示过」的标志（同 onunmute 里的理由）：
+     不清的话下一次麦克风再被夺走时，提示会被当成重复而永远不再出现。 */
+  session.audioWarned = false;
+
+  hideCallNotice();
+  syncCallButtons();
+  showToast("麦克风已重新连接");
+  return true;
+}
+
 /** 处理「本地摄像头轨被系统切断」。
  *
  *  这条路径**不抛异常、不报错**，只是轨悄悄变 `ended`，
@@ -3756,10 +4030,13 @@ function isLiveTrack(track) {
  *
  *  要做的三件事：
  *   1. `camOn` 翻回 false（否则按钮停在「关闭摄像头」，按下去是空转）
- *   2. 把这条死轨从 localStream 里摘掉，并通知对端停发
- *      —— 留着它，`getVideoTracks()` 就仍是「有 video」，按钮逻辑全乱
+ *   2. 通知对端停发（`replaceTrack(null)`）—— 对端不必再等这一路画面
  *   3. 更新界面并给一句**能照做**的话（记忆里那条约定：任何状态都要
- *      给用户一句能照做的提示，别默默隐藏） */
+ *      给用户一句能照做的提示，别默默隐藏）
+ *
+ *  ⚠️ 曾经这里的第 2 条写的是「把这条死轨从 localStream 里摘掉」——
+ *  与下面函数体里「**不要**摘」的做法**正好相反**。注释和代码打架时，
+ *  下一个人只会信注释，然后把代码改坏。已按实际做法改正。 */
 function handleLocalVideoTrackEnded(track) {
   const session = callSession;
   if (!session) return;
@@ -3794,18 +4071,53 @@ function handleLocalVideoTrackEnded(track) {
   }
 }
 
-/** 给一条本地轨挂上「被系统夺走」的监听（onended）。
+/** 给一条本地轨挂上「被系统夺走」的监听。
  *
  *  ⚠️ 每条新取到的轨都必须挂 —— 中途开摄像头是**新取**一路，
- *  只挂通话开始时那一路会漏掉最常见的那条路径。 */
+ *  只挂通话开始时那一路会漏掉最常见的那条路径。
+ *
+ *  ⚠️ 音频这边**同时挂 `onended` 和 `onmute`**：
+ *  · `onended` 是设备被彻底拔掉 / 权限被撤销（轨再也回不来）
+ *  · `onmute` 是设备**暂时**被别的应用或系统占走（Safari/iOS 上系统来电
+ *    走的就是这条），`unmute` 之后设备可能自己回来
+ *  只挂 `ended` 会漏掉「暂时被占」这一大类 —— 而那恰恰是更常见的情况。
+ *  （`onunmute` 也挂上：设备自己回来时要把提示条撤掉，否则用户会一直
+ *    以为自己的麦克风还坏着，白白重拨一次。） */
 function watchLocalTrackEnded(track) {
   if (!track || track.__habitatEndedWatched) return;
   try { track.__habitatEndedWatched = true; } catch { /* 只读属性时忽略 */ }
   track.onended = () => {
     if (track.kind === "video") handleLocalVideoTrackEnded(track);
-    /* 音频被夺走不做特殊处理：通话本来就该在这里结束，
-       pc 的连接状态变化会走正常的断开提示（不在这里抢着改界面）。 */
+    /* ⚠️ 音频**必须处理**。原来的注释写着「音频被夺走不用管，通话本来就该
+       在这里结束，pc 的连接状态变化会走正常的断开提示」—— **那是错的**：
+       实测麦克风被夺走后 `connectionState` 仍是 connected（连接还在传对端
+       的声音），pc 不产生任何事件，于是双方界面全正常、声音彻底消失，
+       没有任何人被告知。这是本项目最危险的一处静默失效，见 PITFALLS F 区。 */
+    else if (track.kind === "audio") handleLocalAudioTrackEnded(track);
   };
+  /* 只有音频需要听 muted —— 视频被夺走的实现就是 ended，没有 muted 这一步。
+     （`muted` 表示「源暂时不可用」，与 `enabled` 那种「我们自己关的」完全不同。） */
+  if (track.kind === "audio") {
+    track.onmute = () => {
+      /* muted 之后轨还在（readyState 仍可能是 live）—— 走到同一个处理里，
+         由 isUsableAudioTrack 去判它还算不算可用。 */
+      if (!isUsableAudioTrack(track)) handleLocalAudioTrackEnded(track);
+    };
+    track.onunmute = () => {
+      /* 设备自己回来了（系统来电结束等）→ 把提示条撤掉，
+         否则用户会以为还要手动处理一次。 */
+      if (!callSession) return;
+      const usable = (callSession.localStream?.getAudioTracks?.() || []).some(isUsableAudioTrack);
+      if (usable) {
+        /* ⚠️ 清掉「已提示过」的标志 —— 否则下一次再被夺走时，
+           这条提示会被当成重复而**永远不再出现**（用户从此再也不知道）。 */
+        callSession.audioWarned = false;
+        hideCallNotice();
+        syncCallButtons();
+        showToast("麦克风已恢复");
+      }
+    };
+  }
 }
 
 function syncCallButtons() {
@@ -3828,11 +4140,24 @@ function syncCallButtons() {
 
   const muteBtn = $("#call-mute-btn");
   if (muteBtn) {
-    setIcon(muteBtn, muted ? "mic-off" : "mic");
+    /* ⚠️ 这里要区分**两种**「没有能用的音频轨」：
+       · 流里**压根没有**音频轨 → 通话还没就绪，不该报警（会吓人）
+       · 流里**有**轨但全是死的/被静音标记的 → 麦克风真被夺走了，必须明说
+       所以判据是「有轨 且 没有一条可用」，而不是单看「有没有可用的」。
+       显示正常但点了没用，是用户最难排查的一类故障（他会反复点）。 */
+    const audioTracks = callSession?.localStream?.getAudioTracks?.() || [];
+    const hasAudio = audioTracks.some(isUsableAudioTrack);
+    const audioBroken = audioTracks.length > 0 && !hasAudio;
+    setIcon(muteBtn, muted || audioBroken ? "mic-off" : "mic");
     const label = muteBtn.lastElementChild;
-    if (label) label.textContent = muted ? "取消静音" : "静音";
-    muteBtn.classList.toggle("is-active", muted);
-    muteBtn.setAttribute("aria-pressed", String(muted));
+    /* 标签要能塞进 64px 的圆圈（font-size 11px、white-space:nowrap）——
+       4 个字最稳，和旁边的「取消静音」一样长。 */
+    if (label) label.textContent = audioBroken ? "麦克风失灵" : (muted ? "取消静音" : "静音");
+    muteBtn.classList.toggle("is-active", muted && hasAudio);
+    /* 用专门的类名，不复用 is-off-cam —— 那个是「摄像头关了」，
+       名字对不上会让下一个人以为麦克风按钮也归摄像头管。 */
+    muteBtn.classList.toggle("is-unusable", audioBroken);
+    muteBtn.setAttribute("aria-pressed", String(muted && hasAudio));
   }
 
   const camBtn = $("#call-camera-btn");
@@ -3843,6 +4168,18 @@ function syncCallButtons() {
     if (label) label.textContent = camOff ? "关闭摄像头" : "摄像头";
     camBtn.classList.toggle("is-off-cam", camOff);
     camBtn.setAttribute("aria-pressed", String(camOn));
+  }
+
+  /* 切换摄像头按钮：**只在真的有 ≥2 颗摄像头时**显示，且摄像头没开时也隐藏
+     （没画面的时候「切换」没有意义）。
+     为什么要藏而不是「点了给个提示」：桌面端 99% 只有一颗摄像头，
+     常年挂着一个按不动的按钮，会让人以为功能坏了。
+     ⚠️ 摄像头数量不便宜（enumerateDevices 是异步），所以这里**不重复查询** ——
+     用 showCallOverlay 时探好的缓存值（callSession.multiCam），
+     避免每次 syncCallButtons（每个状态变化点都会调）都查一遍。 */
+  const switchBtn = $("#call-switch-cam-btn");
+  if (switchBtn) {
+    switchBtn.hidden = !(callSession?.multiCam && hasVideo && camOn);
   }
 }
 function showCallOverlay(friend, video) {
@@ -3855,6 +4192,24 @@ function showCallOverlay(friend, video) {
      于是「语音时无法打开摄像头」连入口都没有。 */
   $("#call-camera-btn").classList.remove("hidden");
   $("#call-mute-btn").classList.remove("is-active");
+
+  /* 每通电话只探一次摄像头数量（结果缓存在 callSession 上）。
+     ⚠️ 必须等**拿到流之后**再数：未授权时 enumerateDevices 的 label 是空的，
+     但 kind 仍有效 —— 这里按 kind 计数，所以未授权也能数对。
+     失败/不支持时保守地当作「只有一颗」，宁可不显示按钮，也不显示一个点不动的。 */
+  if (callSession) {
+    const sessionAtProbe = callSession;
+    sessionAtProbe.multiCam = false;
+    countVideoInputs().then((n) => {
+      /* ⚠️ 这次查询是异步的，返回时这通电话可能已经结束、甚至已经开始了下一通。
+         不比对就直接写，会把结果写到**新会话**上（污染下一通）。 */
+      if (callSession !== sessionAtProbe) return;
+      sessionAtProbe.multiCam = n >= 2;
+      /* ⚠️ 探完必须重绘一次 —— 初始值是 false（按钮隐藏），
+         不重绘的话按钮永远不会出现，等于这个功能不存在。 */
+      syncCallButtons();
+    }).catch(() => { });
+  }
 
   /* 把自己的画面挂到小窗上。
      在此之前**全文件没有任何地方给 #call-local-video 赋过 srcObject** ——
@@ -4071,6 +4426,21 @@ function mediaGrantedBefore() {
 /* 记住上次用成功的设备 id —— 见 callStreamConstraints 的说明。 */
 const MEDIA_DEVICE_KEY = "habitat_media_device";
 
+/** 上次用的摄像头朝向（'user' 前置 / 'environment' 后置）。
+ *  存下来是为了「下次开摄像头直接用上次那颗」—— 在手机上，
+ *  用户切到后置往往是有意的（拍东西给对方看），下次还弹前置很烦。
+ *  ⚠️ 这是**设备级**偏好，用全局键即可（不跟账号走）。 */
+const CAM_FACING_KEY = "habitat_cam_facing";
+
+/** 读出上次用的摄像头朝向，非法值一律退化为前置（'user'）。
+ *  浏览器对摄像头的默认选择本来就是前置，所以这个默认值符合直觉。 */
+function currentCamFacing() {
+  try {
+    const v = localStorage.getItem(CAM_FACING_KEY);
+    return v === "environment" ? "environment" : "user";
+  } catch { return "user"; }
+}
+
 /**
  * 通话取流的约束。
  *
@@ -4099,6 +4469,19 @@ function callStreamConstraints(needVideo) {
     if (constraints.audio && saved.audioId) constraints.audio = { deviceId: { ideal: saved.audioId } };
     if (constraints.video && saved.videoId) constraints.video = { deviceId: { ideal: saved.videoId } };
   } catch { /* 存坏了就当没存过，用默认设备 */ }
+  /* ⚠️ 朝向偏好**只在没有 deviceId 可用时**才加：两者同时给的话
+     `deviceId: {ideal}` 优先级更高，朝向形同虚设。
+     即：只有「首次取流 / 还没记住设备」时，朝向才起作用。
+     （切换摄像头走 switchCamera，它自己拼约束，不经过这里。）
+     走到这一步 `constraints.video` 还是布尔 true，说明上面没套上 deviceId。 */
+  if (constraints.video === true) {
+    try {
+      const facing = localStorage.getItem(CAM_FACING_KEY);
+      if (facing === "user" || facing === "environment") {
+        constraints.video = { facingMode: { ideal: facing } };
+      }
+    } catch { /* 隐私模式：忽略，用浏览器默认 */ }
+  }
   return constraints;
 }
 
@@ -4367,6 +4750,10 @@ function teardownCall() {
   incomingOffer = null;
   $("#call-overlay").hidden = true;
   $("#incoming-backdrop").hidden = true;
+  /* ⚠️ 常驻提示条必须在这里收掉 —— 它挂在通话层里，层隐藏了看着是没了，
+     但 `hidden` 属性还在，下一通电话一显示层就会带着上一通的提示冒出来
+     （比如新通话里莫名其妙写着「对方听不到你的声音」）。 */
+  hideCallNotice();
 }
 /**
  * 结束当前通话。
@@ -4494,6 +4881,23 @@ function findNegotiatedVideoTransceiver(pc) {
   const negotiated = (t) => t.mid !== null && t.mid !== undefined;
   return list.find((t) => negotiated(t) && t.receiver?.track?.kind === "video")
     || list.find((t) => negotiated(t) && t.sender?.track?.kind === "video")
+    || null;
+}
+
+/** 找一条**已协商**的音频 transceiver（麦克风被夺走后重连要用它）。
+ *
+ *  结构与视频版逐字一致（先按 receiver 全表扫、再按 sender 全表扫），
+ *  这样两边的命中顺序行为完全相同 —— 不为了「少写几行」去动一个
+ *  已经被 800+ 条断言盯着的函数。
+ *
+ *  **必须**要求 `mid` 非空，理由与视频版相同：命中 `mid: null` 的孤儿
+ *  transceiver 会让 `replaceTrack` **静默无效**（不抛异常，本地看着换了，
+ *  对端永远收不到）。 */
+function findNegotiatedAudioTransceiver(pc) {
+  const list = pc?.getTransceivers?.() || [];
+  const negotiated = (t) => t.mid !== null && t.mid !== undefined;
+  return list.find((t) => negotiated(t) && t.receiver?.track?.kind === "audio")
+    || list.find((t) => negotiated(t) && t.sender?.track?.kind === "audio")
     || null;
 }
 
@@ -4708,7 +5112,7 @@ async function startCall(friend, video) {
        抢相机 / 设备拔出）。不挂的话轨会静默变 ended，本地小窗停住不动，
        而摄像头按钮还亮着「关闭摄像头」—— 用户点了没反应，还以为是卡了。 */
     localStream.getTracks().forEach(watchLocalTrackEnded);
-    callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, role: "caller", ringTimer: null, connectTimer: null };
+    callSession = { pc, serverId: friend.serverId, peerName: friend.name, video, localStream, muted: false, camOn: video, camFacing: currentCamFacing(), multiCam: false, audioRecovering: null, audioWarned: false, role: "caller", ringTimer: null, connectTimer: null };
     pendingLocalStream = null;   // 已托管给 callSession，之后由 teardownCall 负责
   } catch (error) {
     stopStream(pendingLocalStream);
@@ -4789,7 +5193,7 @@ async function acceptIncomingCall() {
        抢相机 / 设备拔出）。不挂的话轨会静默变 ended，本地小窗停住不动，
        而摄像头按钮还亮着「关闭摄像头」—— 用户点了没反应，还以为是卡了。 */
     localStream.getTracks().forEach(watchLocalTrackEnded);
-    callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, role: "callee", ringTimer: null, connectTimer: null };
+    callSession = { pc, serverId: from, peerName: friend?.name || "好友", video: !!payload.video, localStream, muted: false, camOn: !!payload.video, camFacing: currentCamFacing(), multiCam: false, audioRecovering: null, audioWarned: false, role: "callee", ringTimer: null, connectTimer: null };
     /* 响铃期间攒下的候选跟着搬到会话上 —— 接下来的补加点只看 callSession。
        主叫的候选通常在我们还响着铃的时候就到齐了（收集只要一两秒，
        而人接电话要好几秒），不搬过来的话它们就永久留在来电记录里，
@@ -6262,7 +6666,9 @@ document.addEventListener("click", (event) => {
     const avatarColor = profileDraftColor || "avatar-self";
     const profile = { displayName: name, bio, avatarColor };
     // 先写本地，保证界面即时生效；再同步到服务端，实现多设备一致
-    localStorage.setItem("habitat_profile", JSON.stringify(profile));
+    /* ⚠️ 写本地要容错：后面紧跟着 applyProfileToUI / 头像预览 / 上报服务端，
+       抛出去会让「保存」看着没反应（服务端也没收到新资料）。 */
+    try { localStorage.setItem("habitat_profile", JSON.stringify(profile)); } catch { /* 存不下：本次仍会同步到服务端 */ }
     applyProfileToUI();
     $("#profile-display-name").textContent = name;
     renderSelfAvatarPreview(name);
@@ -6315,7 +6721,9 @@ document.addEventListener("click", (event) => {
     document.body.style.overflow = willOpen && isNarrow ? "hidden" : "";
   }
   if (action === "close-banner") {
-    localStorage.setItem("habitat_banner_dismissed", "1");
+    /* ⚠️ 容错：抛出去会让 banner 收不起来 —— 既没设成 dismissed，
+       也不加 is-dismissed 类，用户点了像没点。 */
+    try { localStorage.setItem("habitat_banner_dismissed", "1"); } catch { /* 本次会话内仍会收起 */ }
     $(".encryption-banner")?.classList.add("is-dismissed");
     updatePrivacyTexts();
     showToast("已收起，本机将不再显示该提示");
@@ -6483,12 +6891,150 @@ $("#send-button").addEventListener("click", sendMessage);
 $("#call-hangup-btn").addEventListener("click", () => endCall(true));
 $("#call-mute-btn").addEventListener("click", () => {
   if (!callSession) return;
+  /* ⚠️ 麦克风被夺走之后，`muted` 这个开关**没有意义** ——
+     底下那条轨已经死了，翻它的 `enabled` 不会让声音回来，
+     用户点一下只是把按钮文字改掉，看着像生效了。实测症状：
+     按钮停在「静音」，点它毫无作用，而且**永远不会重新取麦克风**。
+     所以先看有没有**能用的**音频轨：没有就别假装静音成功。 */
+  const usable = (callSession.localStream?.getAudioTracks?.() || []).filter(isUsableAudioTrack);
+  if (!usable.length) {
+    showCallNotice("麦克风当前不可用，无法静音或取消静音", {
+      actionLabel: "重新连接麦克风",
+      onAction: () => recoverLocalAudio(),
+    });
+    return;
+  }
   callSession.muted = !callSession.muted;
-  callSession.localStream.getAudioTracks().forEach((track) => { track.enabled = !callSession.muted; });
+  usable.forEach((track) => { track.enabled = !callSession.muted; });
   /* 图标（mic ↔ mic-off）、文案（静音 ↔ 取消静音）、高亮一起跟着变，
      不再只改一个背景色 */
   syncCallButtons();
 });
+/* 提示条上的关闭按钮：用户表示「知道了，我自己处理」。
+   只收提示，**不改状态** —— 麦克风是否恢复不由这里决定，
+   设备真回来了 onunmute 会再给一句「已恢复」。 */
+$("#call-notice-close")?.addEventListener("click", hideCallNotice);
+/* ── 前后摄像头切换 ─────────────────────────────────────────
+ *
+ * 为什么**不能**用 `track.applyConstraints({ facingMode: ... })`：
+ *   facingMode 是一个「面向」约束，而多数实现把它当**软约束**处理 ——
+ *   设备不换、只是不报错。用户在手机上点「切换」，图标变了、画面没变，
+ *   而且**毫无提示**（不抛异常）。这是最典型的静默失效。
+ *   唯一可靠的做法是：**重新 getUserMedia 取另一颗摄像头**，
+ *   再用 `replaceTrack` 把它换到那条**已协商**的 transceiver 上
+ *   （和「语音通话中途开摄像头」完全同一条路径，复用现成逻辑）。
+ *
+ * ⚠️ 切换时**必须绕开 `callStreamConstraints(true)`** ——
+ *   那个函数会把上次保存的 `saved.videoId` 作为 `ideal` 带上，
+ *   而 `ideal` 的含义是「优先用这个设备」。照搬就等于：
+ *   请求后置摄像头，浏览器却优先给了上次那台前置 —— **切不动**。
+ *   所以这里自己拼约束，只给 `facingMode`。
+ *
+ * ⚠️ `facingMode` 同样要写 `{ ideal }` 而不是 `{ exact }`：
+ *   台式机 / 只有一个摄像头的设备上，`exact:"environment"` 会抛
+ *   `OverconstrainedError` 让整个切换失败。`ideal` 则退化成「就用现有的」。
+ *
+ * @param {string} preferred 目标朝向：'environment'（后置）| 'user'（前置）
+ * @returns {Promise<boolean>} 是否真的换了设备 */
+async function switchCamera(preferred) {
+  const session = callSession;
+  if (!session) return false;
+
+  /* 只有「有活着的 video 轨」才谈得上切换 —— 摄像头没开时应先开，
+     而不是在一条死轨 / 不存在的轨上做替换（那也是静默空转）。 */
+  const oldTracks = session.localStream.getVideoTracks().filter(isLiveTrack);
+  if (!oldTracks.length) return false;
+
+  let nextStream;
+  try {
+    nextStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: preferred } },
+    });
+  } catch (error) {
+    /* 取不到新摄像头**不动现有的** —— 切换失败要好过黑屏。
+       必须说出来：静默的话用户只会觉得「按钮坏了」。 */
+    console.warn("[call] 切换摄像头失败", error?.name || error);
+    showToast(describeCallError(error));
+    return false;
+  }
+
+  const nextTrack = nextStream.getVideoTracks()[0];
+  if (!nextTrack) {
+    try { nextStream.getTracks().forEach((t) => t.stop()); } catch { }
+    showToast("没有可用的摄像头");
+    return false;
+  }
+
+  /* ⚠️ 先把新轨挂上「被夺走」监听，再换 —— 顺序反了的话，
+     换上去之后到挂监听之间被系统夺走就没人管（纯静默）。 */
+  watchLocalTrackEnded(nextTrack);
+
+  const sender = findNegotiatedVideoTransceiver(session.pc)?.sender;
+  if (!sender) {
+    try { nextStream.getTracks().forEach((t) => t.stop()); } catch { }
+    console.warn("[call] 未找到可协商的 video transceiver，无法切换");
+    showToast("这条通话没有可用的视频通道，切换不了");
+    return false;
+  }
+
+  try {
+    await sender.replaceTrack(nextTrack);
+  } catch (error) {
+    try { nextStream.getTracks().forEach((t) => t.stop()); } catch { }
+    console.warn("[call] 切换时 replaceTrack 失败", error?.name || error);
+    showToast("切换失败，画面可能仍是对端看不到的状态，建议重拨");
+    return false;
+  }
+
+  /* ⚠️ 三步的先后不能变：**先换 sender、再改 localStream、最后停旧轨**。
+     如果先把旧轨 stop 了，sender 在那一刻短暂握着一条死轨 ——
+     对端可能收到一段黑帧；
+     如果先改 localStream 再 replaceTrack，中间失败就会留下
+     「本地小窗是新摄像头、对端收的还是旧的」的错位状态。 */
+  oldTracks.forEach((track) => {
+    try { session.localStream.removeTrack(track); } catch { }
+  });
+  session.localStream.addTrack(nextTrack);
+
+  /* 旧设备必须显式放掉 —— 不停的话摄像头指示灯会一直亮着，
+     而且两颗摄像头同时被占用是移动端很常见的问题。 */
+  oldTracks.forEach((track) => { try { track.stop(); } catch { } });
+
+  /* 记下新设备，下次取流直接命中它（与「记住上次用过的设备」同一机制）。 */
+  rememberMediaDevices(nextStream);
+
+  session.camFacing = preferred;
+  try { localStorage.setItem(CAM_FACING_KEY, preferred); } catch { }
+  session.camOn = true;
+
+  const local = $("#call-local-video");
+  if (local) {
+    /* 小窗的 srcObject 指向的是 localStream，轨换了要重新赋值才会刷新 ——
+       某些实现下不重赋会继续显示上一颗摄像头的最后一帧。 */
+    try { local.srcObject = session.localStream; } catch { }
+    local.classList.remove("hidden");
+  }
+  $("#call-audio-avatar")?.classList.add("hidden");
+  syncCallButtons();
+  /* 说清楚当前是哪一颗 —— 「前置/后置」比「已切换」有用得多。 */
+  showToast(preferred === "environment" ? "已切换到后置摄像头" : "已切换到前置摄像头");
+  return true;
+}
+
+/** 当前设备大致有几颗摄像头。用来决定「切换」按钮要不要显示 ——
+ *  只有一颗时按钮是纯粹的困惑（点了没反应）。
+ *
+ *  ⚠️ 未授权时 `enumerateDevices()` 的 `label` 是空的、但 `kind` 仍有效，
+ *  所以按 kind 数即可；`deviceId` 那时也可能为空串，不影响计数。 */
+async function countVideoInputs() {
+  try {
+    const list = await navigator.mediaDevices.enumerateDevices();
+    return list.filter((d) => d.kind === "videoinput").length;
+  } catch {
+    return 0;
+  }
+}
+
 $("#call-camera-btn").addEventListener("click", async () => {
   if (!callSession) return;
   const pc = callSession.pc;
@@ -6566,6 +7112,28 @@ $("#incoming-decline").addEventListener("click", () => declineIncomingCall());
 $("#voice-toggle")?.addEventListener("click", () => {
   hideAttachPanel();
   startVoiceRecording();
+});
+
+/* 前后摄像头切换。
+   ⚠️ 用**在途锁**：getUserMedia 要几百 ms，这期间连点两下会并发开两次设备，
+   而旧轨只被第一路停掉 —— 第二路拿到的设备就没人放（摄像头灯一直亮）。
+   与端到端「连点接听」是同一类问题，做法也一样：锁在**第一个 await 之前**立起。 */
+let camSwitchInFlight = false;
+$("#call-switch-cam-btn")?.addEventListener("click", async () => {
+  if (!callSession || camSwitchInFlight) return;
+  camSwitchInFlight = true;
+  try {
+    /* 在当前朝向的**反面**之间轮流 —— 用 camFacing 记状态，
+       而不是去问设备（deviceId 与 facingMode 的对应关系浏览器不保证）。 */
+    const cur = callSession.camFacing
+      || (() => { try { return localStorage.getItem(CAM_FACING_KEY) || "user"; } catch { return "user"; } })();
+    const next = cur === "environment" ? "user" : "environment";
+    await switchCamera(next);
+  } finally {
+    /* 必须放 finally —— 中途抛错漏了释放，这个按钮从此永久点不动
+       （从「泄漏」升级成「功能死掉」）。 */
+    camSwitchInFlight = false;
+  }
 });
 
 /* 添加好友弹窗：输入即搜 + 行内按钮（添加 / 接受 / 拒绝）。

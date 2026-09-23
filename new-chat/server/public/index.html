@@ -416,9 +416,24 @@
         </div>
       </div>
       <video id="call-local-video" class="call-local-video hidden" autoplay playsinline muted></video>
+      <!-- 通话中的**常驻**提示条（不是 toast）。
+           ⚠️ 为什么不能用 toast：toast 2.6 秒就消失，而这里要报的是
+           「对方已经听不到你说话了」—— 用户往往几分钟后才发现不对，
+           一闪而过的提示等于没说。这条要**留在屏幕上**，直到用户处理
+           （重连麦克风）或设备自己恢复。
+           主要用途：麦克风被其他应用/系统来电夺走时的提醒 + 一键重连。 -->
+      <div class="call-notice" id="call-notice" role="alert" hidden>
+        <span class="call-notice-text" id="call-notice-text"></span>
+        <button type="button" id="call-notice-action" hidden></button>
+        <button type="button" class="call-notice-close" id="call-notice-close" aria-label="关闭提示">×</button>
+      </div>
       <div class="call-actions">
         <button id="call-mute-btn" type="button"><span class="icon icon-mic"></span><span>静音</span></button>
         <button id="call-camera-btn" type="button"><span class="icon icon-video"></span><span>摄像头</span></button>
+        <!-- 前后摄像头切换。默认 hidden —— 只有设备上真的有 ≥2 颗摄像头
+             才由 syncCallButtons 放开（只有一颗时点它毫无反应，是纯困惑）。
+             桌面端绝大多数只有一个摄像头，所以这里常年不可见。 -->
+        <button id="call-switch-cam-btn" type="button" hidden><span class="icon icon-switch-cam"></span><span>切换</span></button>
         <button id="call-hangup-btn" class="danger" type="button"><span class="icon icon-phone hangup"></span><span>挂断</span></button>
       </div>
     </div>

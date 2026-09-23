@@ -506,16 +506,20 @@ const DEFECTS = [
        只删复用分支时后面还有现取兜底，流照样拿得到，断言当然不红
        （实测就是这么「没抓到」的 —— 是缺陷造得不够狠，不是断言无效）。 */
     "D62 预取：跳过预取后连接听也取不到流（可用性被废）",
-    `  dropPrefetchedStream();\n  const stream = await navigator.mediaDevices.getUserMedia(constraints);\n  mediaGrantedOnce = true;\n  return stream;`,
+    `  dropPrefetchedStream();\n  const stream = await navigator.mediaDevices.getUserMedia(withPreferredDevices(constraints));\n  rememberMediaGranted(key);\n  rememberMediaDevices(stream);\n  return stream;`,
     `  dropPrefetchedStream();\n  return null;`,
     "未授权时接听照常能取到流（只是退化成现取，不影响可用性）",
   ],
   [
     /* Safari / Firefox / 微信内置浏览器（WKWebView）按 name 查媒体权限会抛错。
-       没有 mediaGrantedOnce 兜底的话，这些浏览器上预取永不启动 ——
-       **提速优化在 iOS/微信里等于白改**，而那两处恰恰最需要它。 */
+       没有 mediaGrantedBefore() 兜底的话，这些浏览器上预取永不启动 ——
+       **提速优化在 iOS/微信里等于白改**，而那两处恰恰最需要它。
+       ⚠️ 锚点写的是 `mediaGrantedBefore()`（不是内存里的 mediaGrantedOnce）——
+       这个函数在 #3 之后改过：内存变量刷新即归零，兜底必须走持久化那份。
+       锚点没跟着改的话这条注入会一直「没匹配到目标代码」，
+       被误读成「断言写坏了」，实际是**注入目标过期**。 */
     "D63 预取：权限 API 抛错时不给兜底（iOS/微信上提速失效）",
-    `    return mediaGrantedOnce ? "granted" : "unknown";`,
+    `    const remembered = mediaGrantedBefore();\n    if (!remembered) return "unknown";`,
     `    return "unknown";`,
     "权限 API 不可用但已授权过时仍预取（否则 iOS/微信上提速完全失效）",
   ],
@@ -678,6 +682,217 @@ const DEFECTS = [
     `    /* D78: 监听已移除 */\n    /* ⚠️ 必须用 findNegotiatedVideoTransceiver`,
     "轨被系统切断后，camOn 跟着复位（按钮别停在「关闭摄像头」）",
   ],
+
+  /* ── 前后摄像头切换（20j）──────────────────────────────────────
+     这一组的每一颗都对应「切换看起来成功了，其实什么也没发生」的一种成因。
+     切换是本项目最容易写出**静默失效**的功能：本地小窗有画面、
+     按钮有反馈、控制台干干净净，但对端一帧新东西都收不到。 */
+  [
+    "D79 切换摄像头：照搬 callStreamConstraints（带上记住的 deviceId，朝向被压过去）",
+    `    nextStream = await navigator.mediaDevices.getUserMedia({\n      video: { facingMode: { ideal: preferred } },\n    });`,
+    `    nextStream = await navigator.mediaDevices.getUserMedia(callStreamConstraints(true));`,
+    "请求的朝向是后置（environment）",
+  ],
+  [
+    "D80 切换摄像头：改用 applyConstraints（软约束，设备根本不换）",
+    `    nextStream = await navigator.mediaDevices.getUserMedia({\n      video: { facingMode: { ideal: preferred } },\n    });`,
+    `    await oldTracks[0].applyConstraints({ facingMode: { ideal: preferred } });\n    nextStream = session.localStream;`,
+    "切换真的重新调了 getUserMedia",
+  ],
+  [
+    /* ⚠️ 期望文案要指向**真的会因此变红**的那条：
+       「localStream 里只剩一条 video 轨」查的是**流里的轨数**，
+       它由「有没有 removeTrack」决定（那已由 D82 覆盖）。
+       少了 stop() 时流里照样只有一条 —— 变红的是「没有残留活着的流」。
+       第一版期望写成前者，于是 D81「没抓到」，看起来像断言无效，
+       实际是**两条缺陷的失效面不同**、期望配错了。 */
+    "D81 切换摄像头：不释放旧设备（摄像头指示灯一直亮、移动端两摄像头互斥）",
+    `  oldTracks.forEach((track) => { try { track.stop(); } catch { } });`,
+    `  /* D81: 旧设备没有 stop() */`,
+    "没有残留活着的流",
+  ],
+  [
+    "D82 切换摄像头：忘了把旧轨从 localStream 摘掉（流里越积越多）",
+    `  oldTracks.forEach((track) => {\n    try { session.localStream.removeTrack(track); } catch { }\n  });`,
+    `  /* D82: 旧轨没有摘 */`,
+    "localStream 里只剩一条 video 轨",
+  ],
+  [
+    /* ⚠️ 这里原本注的是「用 naive 查找命中 mid:null 的孤儿 transceiver」，
+       实测**抓不到**，而且核对后确认它在本项目架构下**根本不可达**：
+       孤儿只由「主叫语音通话预占」产生（createPC(…, preallocVideo=true)），
+       而语音通话里没有 video 轨，switchCamera 一开始就 return false 了；
+       视频通话两边都不预占（注释里写明了理由），列表里压根没有孤儿。
+       所以那条注入是**假想缺陷**，不是断言无效。
+       换成一条真实会犯、且后果更重的错：**没按 kind 过滤 sender** ——
+       取到列表里第一条的 sender（audio 那条）就把视频轨 replaceTrack 上去，
+       于是视频没切过去，还把音频轨顶掉了（通话直接没声音）。
+       它同时验证断言判据「换到的是**video**那条」是否真的在验 video。 */
+    "D83 切换摄像头：不按 kind 过滤 sender（把 video 轨换到 audio 通道上）",
+    `  const sender = findNegotiatedVideoTransceiver(session.pc)?.sender;`,
+    `  const sender = (session.pc?.getTransceivers?.() || [])[0]?.sender;`,
+    /* ⚠️ 期望文案是「轨身份变了」那条，不是「挂在已协商的 transceiver 上」那条 ——
+       后者在 D83 下**仍然通过**（video transceiver 上本来就挂着旧轨，
+       mid 也非空），它验不出「换错通道」。这正是加身份断言的原因；
+       期望文案必须指向真正会变红的那一条，否则会误报「断言形同虚设」。 */
+    "换上去的是**新**轨",
+  ],
+  [
+    "D84 切换摄像头：切换后不更新朝向（会话与本机都停在旧的）",
+    `  try { localStorage.setItem(CAM_FACING_KEY, preferred); } catch { }`,
+    `  /* D84: 朝向没有落盘 */`,
+    "本机偏好也存了（下次开摄像头直接用上次那颗）",
+  ],
+  [
+    "D85 切换按钮：不看设备数（只有一颗摄像头时也显示，点了毫无反应）",
+    `    switchBtn.hidden = !(callSession?.multiCam && hasVideo && camOn);`,
+    `    switchBtn.hidden = !(hasVideo && camOn);`,
+    "只有一颗摄像头时，切换按钮保持隐藏",
+  ],
+  [
+    "D86 切换按钮：异步探完不重绘（按钮永远不出现 = 功能等于不存在）",
+    `      sessionAtProbe.multiCam = n >= 2;`,
+    `      sessionAtProbe.multiCam = n >= 2;\n      return; /* D86: 探完不重绘 */`,
+    "有两颗摄像头时，切换按钮会显示出来",
+  ],
+  [
+    "D87 切换按钮：在途锁不在 finally 里释放（中途抛错后按钮永久点不动）",
+    `    camSwitchInFlight = false;`,
+    `    /* D87: 锁没有释放 */`,
+    "再切一次请求的是前置（user）",
+  ],
+  /* ── 麦克风被夺走（本轮新增）──
+     ⚠️ 这一组的期望文案**逐条核对过「注入后到底哪条会变红」**：
+     D88~D93 会让多条断言同时红，这里写的是**设计上要守的那一条**。
+     若注入后报「没抓到」，先看实际红在哪条，再回填期望 —— 别凭直觉写。 */
+  [
+    "D88 麦克风被夺走：不提示（用户永远不知道对方听不见他说话）",
+    `    showCallNotice("对方听不到你的声音了（麦克风被其他应用占用或已断开）", {
+      actionLabel: "重新连接麦克风",
+      onAction: () => recoverLocalAudio(),
+    });`,
+    `    /* D88: 什么都不提示 */`,
+    "麦克风被夺走后弹出**常驻**提示条",
+  ],
+  [
+    "D89 麦克风被夺走：用 toast 代替常驻提示（2.6 秒一闪而过，等于没说）",
+    `    showCallNotice("对方听不到你的声音了（麦克风被其他应用占用或已断开）", {
+      actionLabel: "重新连接麦克风",
+      onAction: () => recoverLocalAudio(),
+    });`,
+    `    showToast("麦克风已断开");`,
+    "麦克风被夺走后弹出**常驻**提示条",
+  ],
+  [
+    "D90 麦克风被夺走：不给「重新连接」动作（用户只能挂断重拨）",
+    `    showCallNotice("对方听不到你的声音了（麦克风被其他应用占用或已断开）", {
+      actionLabel: "重新连接麦克风",
+      onAction: () => recoverLocalAudio(),
+    });`,
+    `    showCallNotice("对方听不到你的声音了（麦克风被其他应用占用或已断开）");`,
+    "提示条上给了「能照做的动作」",
+  ],
+  [
+    "D91 麦克风被夺走：不通知对端停发（对端继续等那一帧永远不来的声音）",
+    `    try { findNegotiatedAudioTransceiver(session.pc)?.sender?.replaceTrack(null); }
+    catch { /* 失败也不影响本地状态与提示 */ }`,
+    `    /* D91: 不通知对端 */`,
+    "对端被通知停止等这一路",
+  ],
+  [
+    "D92 麦克风被夺走：只认 ended、不认 muted（Safari/iOS 系统来电整类漏掉）",
+    `  track.onmute = () => {
+      /* muted 之后轨还在（readyState 仍可能是 live）—— 走到同一个处理里，
+         由 isUsableAudioTrack 去判它还算不算可用。 */
+      if (!isUsableAudioTrack(track)) handleLocalAudioTrackEnded(track);
+    };`,
+    `  track.onmute = null; /* D92: 不处理 muted */`,
+    "轨只是被 muted（readyState 仍 live）时也要提示",
+  ],
+  [
+    "D93 麦克风被夺走：静音按钮继续假装能用（用户反复点一个没用的按钮）",
+    `    const audioBroken = audioTracks.length > 0 && !hasAudio;`,
+    `    const audioBroken = false; /* D93: 不认「麦克风不可用」 */`,
+    "静音按钮明说不可用",
+  ],
+  [
+    "D94 重连麦克风：照搬 callStreamConstraints（带上记住的 deviceId，取不到被占用的那台）",
+    `    nextStream = await navigator.mediaDevices.getUserMedia({ audio: true });`,
+    `    nextStream = await navigator.mediaDevices.getUserMedia(withPreferredDevices({ audio: true }));`,
+    /* ⚠️ 期望文案必须指向**真正会红**的那条。
+       这条缺陷改了之后，`getUserMedia` 照样被调用一次 ——
+       「重连真的重新取了一路麦克风」**依然通过**。
+       红的是新加的那条「不带 deviceId」。
+       （老写法写的是前面那条，于是缺陷明明注进去了、红行也出来了，
+        却报「没抓到（断言形同虚设）」—— 判据细则骗人。） */
+    "重连**不带 deviceId**",
+  ],
+  [
+    "D95 重连麦克风：改用 applyConstraints（对死轨空转，声音永远回不来）",
+    `    nextStream = await navigator.mediaDevices.getUserMedia({ audio: true });`,
+    `    nextStream = { getAudioTracks: () => (session.localStream?.getAudioTracks?.() || []), getTracks: () => [], };`,
+    "重连真的重新取了一路麦克风",
+  ],
+  [
+    "D96 重连麦克风：顺手把摄像头也重取一遍（打断正在用的画面）",
+    `    nextStream = await navigator.mediaDevices.getUserMedia({ audio: true });`,
+    `    nextStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });`,
+    "重连只请求麦克风，没有连摄像头一起重取",
+  ],
+  [
+    "D97 重连麦克风：误用视频版查找函数（麦克风换到 video 通道上）",
+    /* ⚠️ 老注入写的是 `getTransceivers()[0]?.sender`，**真实不可达**：
+       视频通话里 `localStream.getTracks()` 的顺序是 audio 在前
+       （getUserMedia 返回的流按 audio 先入），`pc.addTrack` 也按这个顺序建
+       transceiver，所以 `[0]` **恰好就是** audio 那条 —— 缺陷版与正确版
+       命中同一条通道，没有任何断言变红，被误报成「断言形同虚设」。
+       （PITFALLS E53：注入点必须真实可达。）
+       换成「照抄视频版的函数名」——这是最容易犯、也确实会出错的写法：
+       它只找 video 通道，于是新麦克风被 replaceTrack 到视频 sender 上，
+       音频 sender 仍是死轨 → 对方永远听不到。 */
+    `  const sender = findNegotiatedAudioTransceiver(session.pc)?.sender;`,
+    `  const sender = findNegotiatedVideoTransceiver(session.pc)?.sender;`,
+    "换上去的确实是**音频**轨（不是错换到视频通道上）",
+  ],
+  [
+    "D98 重连麦克风：新轨不挂「被夺走」监听（再被夺走时毫无反应）",
+    `  watchLocalTrackEnded(nextTrack);
+
+  const sender = findNegotiatedAudioTransceiver(session.pc)?.sender;`,
+    `  /* D98: 监听已移除 */
+
+  const sender = findNegotiatedAudioTransceiver(session.pc)?.sender;`,
+    /* ⚠️ 期望文案换成**专为这条缺陷加的**那条。
+       老文案「重连后静音按钮恢复正常」验的是别的事（按钮状态），
+       这条缺陷改的是「新轨挂没挂监听」—— 按钮照样恢复，
+       于是红行不在期望的那条上，误报「没抓到」。 */
+    "重连出来的新轨也挂了「被夺走」监听",
+  ],
+  [
+    "D99 重连麦克风：在途锁不在 finally 里释放（中途抛错后按钮永久点不动）",
+    `      if (session.audioRecovering === task) session.audioRecovering = null;`,
+    `      /* D99: 锁没有释放 */`,
+    "连点两次「重新连接麦克风」不会重复取两路设备",
+  ],
+  [
+    "D100 提示条：挂断后不复位（下一通电话带着上一通的提示进来）",
+    /* ⚠️ 锚点必须**唯一**，否则 `replace` 只替换第一处，缺陷会注到别的地方。
+       老锚点「  hideCallNotice(); 换行 }」在 app.js 里出现 **2 次**
+       （`recoverLocalAudioInner` 开头那条分支 + `teardownCall` 结尾），
+       实测注进了前者 —— teardownCall 一个字节都没动，
+       于是「挂断后提示条仍留着」这个场景压根没被制造出来，
+       而断言报的是「断言形同虚设」，完全指错了方向。
+       这里改用 teardownCall **独有**的前后文。 */
+    `  hideCallNotice();
+}
+/**
+ * 结束当前通话。`,
+    `  /* D100: 提示条不复位（teardownCall 里不再收掉它） */
+}
+/**
+ * 结束当前通话。`,
+    "提示条还挂着时挂断",
+  ],
 ];
 
 /* 只验证改动到的那几条，不必每次把全部缺陷跑一遍（每条都要起一次
@@ -741,7 +956,14 @@ for (const [name, target, replacement, expect] of selected) {
   if (hit) caught += 1; else missed += 1;
   console.log(`\n● ${name}`);
   console.log(`   ${hit ? "✓ 被抓到" : "✗ 没抓到（断言形同虚设）"}`);
-  failedLines.slice(0, 4).forEach((l) => console.log(`     ${l}`));
+  /* ⚠️ 没抓到时要能看出**到底哪几条红了**。
+     只打前 4 条会骗人：一个缺陷往往连带打红十几条（后续场景全被带崩），
+     而真正该红的那条可能排在第 5 位之后 —— 看上去像「断言形同虚设」，
+     实际是**期望文案没对准真正会红的那条**。
+     HABITAT_DEFECTS_DEBUG=1 时把全部红行打出来。 */
+  const dump = process.env.HABITAT_DEFECTS_DEBUG && (hit ? failedLines : failedLines);
+  (dump || failedLines.slice(0, 4)).forEach((l) => console.log(`     ${l}`));
+  if (dump) console.log(`     ↑ 共 ${failedLines.length} 条红行；期望文案="${expect}"`);
 }
 
 try { fs.unlinkSync(PATCHED); } catch {}

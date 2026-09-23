@@ -305,6 +305,13 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
 .call-actions button .icon { height: 20px; width: 20px; }
 .call-actions button.is-active { background: rgba(255, 255, 255, .42); }
 .call-actions button.is-off-cam { background: rgba(181, 83, 83, .55); }
+/* 麦克风被夺走 / 不可用：与「摄像头已关」共用同一种告警底色，
+   但类名分开（语义不同，将来改一个不会误伤另一个）。 */
+.call-actions button.is-unusable { background: rgba(181, 83, 83, .55); }
+/* 切换摄像头按钮加宽一点 —— 圆圈里塞「切换」两个字比图标挤，
+   white-space:nowrap 下会溢出（继承来的 64px 宽不够）。 */
+.call-actions button#call-switch-cam-btn { width: 68px; }
+.call-actions button#call-switch-cam-btn[hidden] { display: none; }
 .call-actions .danger { background: #b55353; }
 .call-actions .danger:hover { background: #a03f3f; }
 /* 未接通（正在呼叫 / 正在接通）：静音与摄像头压暗，挂断保持醒目。
@@ -313,6 +320,58 @@ mark { background: #ffe9a8; border-radius: 3px; color: #4a3b12; padding: 0 1px; 
 .call-actions.is-pending button:not(.danger) { opacity: .42; }
 .call-actions.is-pending button:not(.danger):hover { opacity: .68; }
 .icon-phone.hangup { transform: rotate(135deg); }
+
+/* ── 通话中的常驻提示条（麦克风被夺走等）────────────────────────
+   用 toast 不行：2.6 秒就消失，而「对方已经听不到你说话」这件事
+   用户往往几分钟后才发现 —— 提示必须留到他处理为止。
+   位置放在操作按钮**上方**（不是顶部）：按钮区是用户此刻唯一会看的地方，
+   放顶部会被远端大画面淹没。 */
+.call-notice {
+  align-items: center;
+  background: rgba(181, 83, 83, .94);
+  border-radius: 10px;
+  bottom: 110px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .38);
+  color: #fff;
+  display: flex;
+  font-size: 13px;
+  gap: 10px;
+  left: 50%;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 10px 12px 10px 14px;
+  position: absolute;
+  transform: translateX(-50%);
+  z-index: 3;
+}
+.call-notice[hidden] { display: none; }
+.call-notice-text { flex: 1; line-height: 1.45; }
+.call-notice button {
+  background: rgba(255, 255, 255, .22);
+  border: 0;
+  border-radius: 7px;
+  color: #fff;
+  cursor: pointer;
+  flex: none;
+  font: inherit;
+  font-size: 12px;
+  padding: 7px 11px;
+  white-space: nowrap;
+}
+.call-notice button:hover { background: rgba(255, 255, 255, .34); }
+.call-notice button[hidden] { display: none; }
+/* 关闭按钮做成不抢眼的「×」—— 它是「我知道了我自己处理」，
+   不该和「重新连接麦克风」抢注意力。 */
+.call-notice .call-notice-close {
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+  padding: 4px 7px;
+}
+.call-notice .call-notice-close:hover { background: rgba(255, 255, 255, .2); }
+@media (max-width: 640px) {
+  .call-notice { bottom: calc(104px + env(safe-area-inset-bottom)); font-size: 12px; gap: 8px; padding: 9px 10px 9px 12px; }
+  .call-notice button { font-size: 11px; padding: 6px 9px; }
+}
 .incoming-call { align-items: center; background: var(--panel); border-radius: 16px; box-shadow: 0 25px 80px rgba(0, 0, 0, .35); display: flex; flex-direction: column; gap: 10px; padding: 32px 38px; text-align: center; }
 .incoming-avatar { align-items: center; background: var(--green-soft); border-radius: 50%; color: var(--green-dark); display: flex; font-size: 34px; font-weight: 700; height: 88px; justify-content: center; width: 88px; }
 .incoming-call h3 { font-size: 17px; margin: 4px 0 0; }
