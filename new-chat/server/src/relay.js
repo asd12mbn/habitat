@@ -582,7 +582,43 @@ function createRelayServer(httpServer) {
     return false;
   }
 
-  return { wss, issueTicket, notify };
+  /**
+   * 把一条轻量事件广播给**指定用户的在线好友**。
+   *
+   * 为什么需要（而不是复用 broadcastPresence/broadcastStatus）：
+   * 那两个是「按事件发生者广播给所有在线的人」，不区分好友关系；
+   * 而头像属于资料，只该给**好友**看 —— 广播给全站在线用户等于
+   * 把「谁改了头像、什么头像」泄露给非好友（本应用连用户名都是
+   * 靠好友码才能找到的，这一点必须守住）。
+   *
+   * 载荷刻意只带 `userId` 与**头像本身**，不带昵称/用户名等其它资料 ——
+   * 「对方同步看见头像」所需的最小集。前端拿到后只更新对应好友那一格。
+   *
+   * 头像附带一个 size 上限：data URL 可能几万字符，
+   * 全站好友同时在线时这是一笔真实带宽（但只在**用户主动改头像**时发生，
+   * 频率极低，远好过「改了对方要刷新才看得到」）。
+   */
+  function broadcastToFriends(userId, message) {
+    let friendIds;
+    try { friendIds = new Set(store.getFriendIds(userId)); } catch { return 0; }
+    if (!friendIds.size) return 0;
+    const payload = JSON.stringify(message);
+    let sent = 0;
+    for (const [clientWs, meta] of clients) {
+      if (meta.userId === userId) continue;
+      if (!friendIds.has(meta.userId)) continue;
+      if (clientWs.readyState !== 1) continue;
+      try { clientWs.send(payload); sent += 1; } catch (error) {
+        /* 丢一条只影响「对方头像晚一会儿更新」，不影响消息与通话，
+           所以只 warn 不抛。但**必须留痕** —— 空 catch 会让这类
+           「对方看不到」的问题无从查起（见 PITFALLS B 区）。 */
+        console.warn("[relay] 资料广播失败", meta.userId, error?.message || error);
+      }
+    }
+    return sent;
+  }
+
+  return { wss, issueTicket, notify, broadcastToFriends };
 }
 
 module.exports = { createRelayServer };

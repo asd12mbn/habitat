@@ -347,6 +347,10 @@ async function handleLogin(username, password, onError) {
          HTML 初始的「连接中…」，必须手动刷新（走自动登录路径）才活过来。 */
       currentUser = res.user;
       setToken(res.token);
+      /* ⚠️ 登录成功的那一刻就要记住「现在是哪个账号」——
+         头像按账号存（见 readCustomAvatar），而 doLogout 会把 currentUser
+         置 null，那时就不知道刚才登录的是谁了。 */
+      markActiveAccount(res.user?.username);
       applyServerConfig(res);
       return res.user;
     }
@@ -371,6 +375,7 @@ async function handleRegister(username, displayName, password, onError) {
     if (!reg.token) return handleLogin(username, password, onError);
     currentUser = reg.user;   // 同 handleLogin：手动路径也要赋值，否则 initAfterAuth 直接 return
     setToken(reg.token);
+    markActiveAccount(reg.user?.username);
     return reg.user;
   } catch (e) {
     showToast("网络错误，请检查连接");
@@ -412,6 +417,13 @@ async function doLogout() {
   persistPendingOutbound().catch(() => {});
   keySentTo.clear();
   replySentTo.clear();
+  /* ⚠️ 关键：清掉「刚才登录的是谁」。
+     头像按账号存（readCustomAvatar → avatarKeyFor(账号)）。登出后若不重置，
+     下一个账号在 /api/me 返回之前会读到**上一个账号的头像**，
+     界面上闪一下别人的照片才纠正 —— 用户看到的就是「换了账号头像还是旧的」。
+     注意**不要**删掉那个账号的头像数据本身：它属于账号资料，
+     本人重新登录还要用。这里只解除"当前是谁"的指向。 */
+  activeAccountName = "";
   closeDrawers();
   ["profile-menu", "status-menu", "chibi-menu"].forEach((id) => {
     const menu = document.getElementById(id);
@@ -1495,7 +1507,7 @@ function renderFriends(query = $("#friend-search")?.value || "") {
   /* 一行好友。抽出来是因为分组渲染要按组分批调用它（#7）。 */
   const rowFor = (friend) => `
     <button class="friend-item ${friend.id === activeId ? "is-active" : ""}" data-friend="${friend.id}">
-      <div class="avatar ${friend.color} ${avatarStatusClass(friend)}">${escapeHtml(friend.avatar)}</div>
+      <div class="avatar ${friend.color} ${avatarStatusClass(friend)}">${avatarInner(friend.avatar, friend.name)}</div>
       <div class="friend-info">
         <div class="friend-topline"><span class="friend-name">${escapeHtml(friend.name)}</span>${contacts ? "" : `<span class="friend-time">${escapeHtml(friend.time)}</span>`}</div>
         <span class="friend-preview">${escapeHtml(contacts ? statusView(friend).label : (friend.preview || statusView(friend).label))}</span>
@@ -1740,7 +1752,7 @@ function renderMessages() {
        直接消失会让对话记录「凭空少一条」，双方看到的条数还对不上。 */
     if (message.recalled) {
       return withDay(message, `<div class="message-row ${isMe ? "is-me" : ""} is-recalled">
-        ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
+        ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${avatarInner(activeFriend?.avatar, activeFriend?.name)}</div>` : ""}
         <div class="message-bubble"><div class="message-text is-recalled-text"><span class="icon icon-undo"></span>${isMe ? "你撤回了一条消息" : `${escapeHtml(activeFriend?.name || "对方")}撤回了一条消息`}</div><div class="message-meta"><span>${escapeHtml(message.time)}</span></div></div>
       </div>`);
     }
@@ -1796,7 +1808,7 @@ function renderMessages() {
        消息行可聚焦 + 回车开菜单（见全局 keydown 那段）是唯一的补偿。
        已撤回的消息不给聚焦 —— 它没有任何可执行操作，能 Tab 到只是噪声。 */
     return withDay(message, `<div class="message-row ${isMe ? "is-me" : ""}" data-msg-id="${msgId}"${message.recalled ? "" : ' tabindex="0" role="button" aria-haspopup="menu"'}>
-      ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${escapeHtml(activeFriend?.avatar || "友")}</div>` : ""}
+      ${!isMe ? `<div class="avatar avatar-mint avatar-xs">${avatarInner(activeFriend?.avatar, activeFriend?.name)}</div>` : ""}
       <div class="message-bubble">${body}<div class="message-meta"><span>${escapeHtml(message.time)}</span>${isMe ? `<span class="message-status"><span class="message-status-text">${escapeHtml(message.status || "已发送")}</span><span class="icon icon-check-double"></span></span>` : ""}</div></div>
     </div>`);
   }).join("");
@@ -1857,12 +1869,12 @@ function renderInfo() {
   /* 双重兜底：会话不存在、或存在但缺 media/files 字段（老格式数据）都不崩 */
   const conversation = { media: [], files: [], ...(conversations[activeId] || {}) };
   $("#header-avatar").className = `avatar ${friend.color}`;
-  $("#header-avatar").textContent = friend.avatar;
+  $("#header-avatar").innerHTML = avatarInner(friend.avatar, friend.name);
   $("#header-name").textContent = friend.name;
   const view = statusView(friend);
   $("#header-status").innerHTML = `<i class="status-dot ${view.cls}"></i>${escapeHtml(view.label)}`;
   $("#info-avatar").className = `avatar ${friend.color} avatar-lg`;
-  $("#info-avatar").textContent = friend.avatar;
+  $("#info-avatar").innerHTML = avatarInner(friend.avatar, friend.name);
   $("#info-name").textContent = friend.name;
   $("#info-handle").textContent = friend.handle || "";
   $("#media-grid").innerHTML = conversation.media.length ? conversation.media.slice(0, 6).map((media) => `
@@ -2225,7 +2237,77 @@ function syncSettingRows() {
 function readProfile() {
   try { return JSON.parse(localStorage.getItem("habitat_profile") || "{}"); } catch { return {}; }
 }
-function readCustomAvatar() { return localStorage.getItem("habitat_avatar") || ""; }
+
+/* ---------- 头像存在哪：必须**按账号隔离** ----------
+ *
+ * ⚠️⚠️ 原来是一个全局键 `habitat_avatar`，谁传的都往那儿塞。两个后果：
+ *  ① 换账号登录后，新账号读到的是**上一个账号**的头像 —— 因为
+ *     登出（doLogout）不清它（本意是「本机数据设备级」，但头像属于**账号**
+ *     资料，不属于设备）；
+ *  ② 那条 data URL 有几万字符，一旦被当作**文本**渲染（好友列表原来就是
+ *     `escapeHtml(friend.avatar)`）就会在界面上刷出一整屏乱码。
+ *
+ * 现在按「账号」分段存：`habitat_avatar::<username>`。
+ * 键里用用户名而非 serverId，是因为**登录那一刻**只有用户名可用
+ * （/api/me 还没回来），而换键的时机必须是同步的 —— 否则会先渲染出
+ * 上一个账号的头像再纠正，闪一下。
+ *
+ * 兼容旧数据：老键 `habitat_avatar` 里的内容只在**首次**认领时
+ * 迁移到当前账号名下，之后删掉 —— 否则它会一直毒害下一个登录的人。
+ */
+const AVATAR_KEY_LEGACY = "habitat_avatar";
+const avatarKeyFor = (username) => `${AVATAR_KEY_LEGACY}::${String(username || "").trim().toLowerCase()}`;
+
+/** 当前登录账号名。登录页阶段还没有（返回空串）。
+ *
+ *  ⚠️ 必须 try/catch：`currentUser` 是 `let` 声明在文件靠后处的，
+ *  而本函数可能在那行**执行之前**就被调用（TDZ → ReferenceError）。
+ *  这类错误会直接炸掉调用它的整条渲染链，且报错行号指向 currentUser 声明处，
+ *  与真正的调用点毫无关系。 */
+function currentAccountName() {
+  try { return String(currentUser?.username || "").trim().toLowerCase(); } catch { return ""; }
+}
+
+/* 记住「当前是谁」—— 登录成功的那一刻就写，供登出后清理用。
+   不能依赖 currentUser：doLogout 会把它置 null，那时就不知道该清谁的了。 */
+let activeAccountName = "";
+function markActiveAccount(username) {
+  activeAccountName = String(username || "").trim().toLowerCase();
+}
+
+/** 读当前账号的自定义头像（没有就返回空串，界面退化成昵称首字）。 */
+function readCustomAvatar() {
+  try {
+    const key = avatarKeyFor(currentAccountName() || activeAccountName);
+    const scoped = localStorage.getItem(key);
+    if (scoped) return isUsableAvatarDataUrl(scoped) ? scoped : "";
+    /* 兼容：老版本那个全局键。只在「还没有分账号数据」且当前确实登录了
+       的时候认领，认完立刻删掉全局键 —— 不然换账号还会读到它。 */
+    if (!activeAccountName && !currentAccountName()) return "";
+    const legacy = localStorage.getItem(AVATAR_KEY_LEGACY);
+    if (legacy && isUsableAvatarDataUrl(legacy)) {
+      localStorage.setItem(key, legacy);
+      localStorage.removeItem(AVATAR_KEY_LEGACY);
+      return legacy;
+    }
+    if (legacy) localStorage.removeItem(AVATAR_KEY_LEGACY);
+  } catch { /* 隐私模式下 localStorage 可能不可用 */ }
+  return "";
+}
+
+/** 写当前账号的自定义头像；传空串等于「移除」。 */
+function writeCustomAvatar(dataUrl) {
+  try {
+    const key = avatarKeyFor(currentAccountName());
+    if (!key.endsWith("::")) {
+      if (dataUrl) localStorage.setItem(key, dataUrl);
+      else localStorage.removeItem(key);
+    }
+    /* ⚠️ 无论写没写成功，都**必须**把老全局键清掉。
+       否则换账号登录时它会被再次认领，等于白隔离。 */
+    localStorage.removeItem(AVATAR_KEY_LEGACY);
+  } catch { /* 配额满等情况忽略，下面的服务端同步仍会走 */ }
+}
 
 /* ---------- 资料同步：服务端为准，本地作离线缓存 ---------- */
 
@@ -2276,15 +2358,18 @@ function hydrateProfileFromServer(user) {
     avatarColor: user.avatarColor || profile.avatarColor || "avatar-self",
   };
   try { localStorage.setItem("habitat_profile", JSON.stringify(merged)); } catch {}
+  /* ⚠️ 进来先认领「当前是哪个账号」—— readCustomAvatar / writeCustomAvatar
+     都按这个键取。放在最前面，避免下面几个分支读到上一个账号的槽位。 */
+  markActiveAccount(user.username);
   /* ⚠️ 只有确认服务端那条**真的能用**才覆盖本机。
      否则一次坏数据（历史遗留的截断头像）就会把用户本机完好的头像永久替换掉
      —— 那才是「刷新后头像没了」真正让人无从恢复的地方。 */
   if (isUsableAvatarDataUrl(user.avatar)) {
-    try { localStorage.setItem("habitat_avatar", user.avatar); } catch {}
+    writeCustomAvatar(user.avatar);
   } else if (user.avatar && readCustomAvatar() && !isUsableAvatarDataUrl(readCustomAvatar())) {
     /* 两边都不可用：把本机的坏数据也清掉，让它退化成「昵称首字」，
        而不是留一张永远加载失败的图。 */
-    try { localStorage.removeItem("habitat_avatar"); } catch {}
+    writeCustomAvatar("");
   } else if (user.avatar && isUsableAvatarDataUrl(readCustomAvatar()) && !hydrateProfileFromServer.repaired) {
     /* 服务端是坏的、本机是好的 —— 把本机这份补回服务端，自愈历史坏数据。
        每个会话只补一次：一是没必要重复，二是万一服务端另有拒绝逻辑，
@@ -2293,6 +2378,17 @@ function hydrateProfileFromServer(user) {
     try {
       api("/api/me/avatar", { avatar: readCustomAvatar() }, getToken()).catch(() => {});
     } catch { /* 网络异常就算了，本机仍是对的 */ }
+  } else if (!user.avatar) {
+    /* 服务端为空。**有两种截然不同的情况，不能一概而论**：
+       · 用户在本机存过图（比如刚上传、还在同步路上）→ 保留本机的；
+       · 用户主动删过头像（服务端已置空）→ 本机也必须跟着清掉。
+       区分办法：本机有图、且服务端为空时，只可能是「还没同步上去」，
+       补一次同步即可 —— 而不是把本机的也删了。 */
+    const local = readCustomAvatar();
+    if (local && !hydrateProfileFromServer.pushed) {
+      hydrateProfileFromServer.pushed = true;
+      try { api("/api/me/avatar", { avatar: local }, getToken()).catch(() => {}); } catch { }
+    }
   }
 }
 
@@ -2309,6 +2405,48 @@ function setAvatarVisual(container, name) {
     if (img) img.onerror = () => { img.remove(); container.textContent = name[0] || "栖"; };
   } else container.textContent = name[0] || "林";
 }
+
+/** 好友头像的**内容**该是什么：有真图就发 <img>，否则发首字。
+ *
+ *  ⚠️⚠️ 为什么必须有这个函数 —— 这是「对方头像是一长串乱码」的根因：
+ *  服务端返回的 `u.avatar` 可能是**几万字符的 data URL**（用户自己传的图），
+ *  而渲染层原来一律 `escapeHtml(friend.avatar)` 当**文本**塞进 div。
+ *  escapeHtml 只处理 `&<>"'` 五个字符，对 base64 完全无感，
+ *  于是那一整串 `data:image/jpeg;base64,/9j/4AAQ...` 原样铺在气泡/列表里
+ *  —— 就是用户看到的那屏乱码。
+ *
+ *  判据用 isUsableAvatarDataUrl：它同时挡住「腰斩的坏图」，
+ *  免得渲染出一个永远加载失败的 <img>。
+ */
+function avatarInner(value, fallbackLetter) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  const letter = (raw && !isUsableAvatarDataUrl(raw)) ? raw[0]
+    : ((fallbackLetter || "友")[0] || "友");
+  if (isUsableAvatarDataUrl(raw)) {
+    /* alt 留空 + 失败兜底由全局委托处理（见 hydrateAvatarFallback）。
+       ⚠️ 这里**不能**写内联 onerror —— 属性里塞 JS 会被下面
+       escapeHtml 的引号转义搅乱，读起来也容易看错。 */
+    return `<img class="avatar-img" alt="" data-fb="${escapeHtml(letter)}" src="${escapeHtml(raw)}">`;
+  }
+  return escapeHtml(letter);
+}
+
+/** 给所有头像 <img> 挂「加载失败 → 退回首字」。
+ *
+ *  ⚠️ 用**捕获阶段**的全局委托，不是逐元素挂：
+ *  `error` 事件**不冒泡**，所以普通委托收不到，必须 `true`（capture）。
+ *  另外这些 <img> 是 innerHTML 拼出来的、随时被重渲染替换掉，
+ *  逐个挂 onerror 会在每次 render 后漏掉新节点。
+ *
+ *  兜底的意义：万一某条 data URL 通过了 isUsableAvatarDataUrl 却在解码时
+ *  失败，界面上应显示昵称首字 —— 而不是留一个破图标，更不是 alt 文本
+ *  （用户报过「头像变成『头像』两个字」就是 alt 被渲染出来了）。 */
+document.addEventListener("error", (event) => {
+  const img = event.target;
+  if (!img || img.tagName !== "IMG" || !img.classList.contains("avatar-img")) return;
+  const fb = img.dataset?.fb || "友";
+  try { img.replaceWith(document.createTextNode(fb)); } catch { /* 节点已被移除 */ }
+}, true);
 function setSelfAvatarColor(colorClass) {
   const cls = `avatar avatar-lg ${colorClass || "avatar-self"}`.trim();
   ["profile-avatar", "profile-avatar-edit"].forEach((id) => {
@@ -3709,7 +3847,7 @@ function syncCallButtons() {
 }
 function showCallOverlay(friend, video) {
   $("#call-peer-name").textContent = friend?.name || "好友";
-  $("#call-audio-avatar").textContent = friend?.avatar || "友";
+  $("#call-audio-avatar").innerHTML = avatarInner(friend?.avatar, friend?.name);
   $("#call-audio-avatar").classList.toggle("hidden", video);
   $("#call-local-video").classList.toggle("hidden", !video);
   /* 摄像头按钮在语音通话里也要保留入口 —— 用户可以中途开摄像头。
@@ -5294,7 +5432,7 @@ function addFriendRow(u, { incoming = false } = {}) {
     action = `<button class="text-button" data-friend-add="${escapeHtml(u.code || u.username)}">添加</button>`;
   }
   return `<div class="addfriend-row">
-    <div class="avatar avatar-mint">${escapeHtml(u.avatar || (u.displayName || "友")[0] || "友")}</div>
+    <div class="avatar avatar-mint">${avatarInner(u.avatar, u.displayName || u.username)}</div>
     <div class="addfriend-row-info">
       <strong>${escapeHtml(u.displayName || u.username)}</strong>
       <span>@${escapeHtml(u.username)}${u.code ? " · " + escapeHtml(u.code) : ""}</span>
@@ -5503,6 +5641,19 @@ async function refreshFriendList() {
   renderFriends();
 }
 
+/** 资料（头像）改动后刷新各处的呈现。
+ *
+ *  为什么单独包一层：头像变了只重画侧栏列表是不够的 —— 聊天头、右侧详情、
+ *  消息行里的小头像、正在输入条都各存着一份 friend.avatar 的快照。
+ *  refreshFriendList 只会重画侧栏，所以这里把它 + 其它渲染一起补齐。
+ *  失败不抛：这只是「让界面立刻跟上」，网络异常时下次进会话自然会刷新。 */
+function refreshFriendsFromServer() {
+  return refreshFriendList().then(() => {
+    try { renderInfo(); } catch { }
+    try { renderMessages(); } catch { }
+  }).catch(() => { });
+}
+
 async function openPreview({ fileId, src, name, kind }) {
   $("#preview-name").textContent = name || "文件预览";
   const body = $("#preview-body");
@@ -5578,7 +5729,7 @@ function openForwardPicker(message) {
   const targets = friends.filter((f) => f.id !== activeId);
   $("#forward-list").innerHTML = targets.length
     ? targets.map((f) => `<button class="forward-item" data-forward-to="${escapeHtml(f.id)}">
-        <span class="avatar avatar-mint avatar-xs">${escapeHtml(f.avatar || "友")}</span>
+        <span class="avatar avatar-mint avatar-xs">${avatarInner(f.avatar, f.name)}</span>
         <span class="forward-item-name">${escapeHtml(f.name)}</span>
         <span class="forward-item-status">${statusView(f).label}</span>
       </button>`).join("")
@@ -5848,6 +5999,22 @@ document.addEventListener("click", (event) => {
     profileDraftColor = swatch.dataset.avatarColor;
     document.querySelectorAll(".avatar-swatch").forEach((s) => s.classList.toggle("is-active", s === swatch));
     setSelfAvatarColor(profileDraftColor);
+    /* ⚠️⚠️ 选了系统色板 = 想用「系统自带头像」，那就必须把自定义图**撤掉**。
+       原来只改底色，而自定义 <img> 是绝对铺满在色块之上的 ——
+       视觉上「颜色变了但头像还是那张照片」，用户以为色板坏了。
+       这就是「无法用系统自带的头像覆盖自定义头像」的根因。
+       与 remove-avatar 走同一条路：本机 + 服务端一起清，并同步给好友。 */
+    if (readCustomAvatar()) {
+      writeCustomAvatar("");
+      renderSelfAvatarPreview($("#profile-name-input").value.trim() || "林知夏");
+      $("#remove-avatar-btn").hidden = true;
+      if (getToken()) {
+        api("/api/me/avatar", { avatar: "" }, getToken())
+          .then((res) => { if (res.user) refreshFriendsFromServer(); })
+          .catch(() => { /* 网络异常时本机已生效，下次保存资料会再试 */ });
+      }
+      showToast("已改用系统头像");
+    }
     return;
   }
   const cmAction = event.target.closest("[data-cm-action]");
@@ -6044,12 +6211,26 @@ document.addEventListener("click", (event) => {
     showToast("已恢复默认外观");
   }
   if (action === "remove-avatar") {
-    localStorage.removeItem("habitat_avatar");
+    /* ⚠️⚠️ 「移除」必须**两边一起清**。
+       原来只 `localStorage.removeItem`，服务端那条还留着 ——
+       于是下次登录 hydrateProfileFromServer 一看服务端有图，
+       又给塞回本机，用户感觉「取消了却自己变回来」。
+       这就是「自定义头像无法取消」的根因。 */
+    writeCustomAvatar("");
     applyProfileToUI();
     setSelfAvatarColor(profileDraftColor);
     renderSelfAvatarPreview($("#profile-name-input").value.trim() || "林知夏");
     $("#remove-avatar-btn").hidden = true;
-    showToast("已移除自定义头像");
+    if (getToken()) {
+      /* 提交空串 = 服务端把 avatar 置空（store.setAvatar 存的就是原值），
+         之后所有人拉列表拿到的都是空，头像统一退化成昵称首字。 */
+      api("/api/me/avatar", { avatar: "" }, getToken()).then((res) => {
+        showToast(res.user ? "已恢复默认头像" : "已在本机移除，同步失败");
+        if (res.user) refreshFriendsFromServer();
+      }).catch(() => showToast("已在本机移除，网络异常未同步"));
+    } else {
+      showToast("已移除自定义头像");
+    }
   }
   if (action === "focus-input") $("#message-input").focus();
   if (action === "close-forward") closeForwardPicker();
@@ -6462,15 +6643,20 @@ $("#avatar-input").addEventListener("change", async (event) => {
   if (file.size > 5 * 1024 * 1024) { showToast("图片不能超过 5MB"); return; }
   try {
     const dataUrl = await fileToAvatarDataUrl(file);
-    localStorage.setItem("habitat_avatar", dataUrl);
+    /* ⚠️ 必须写进**当前账号**的槽位（见 readCustomAvatar 的说明），
+       不能再写那个全局键 —— 那正是「换个账号登录还是上一个人的头像」的根因。 */
+    writeCustomAvatar(dataUrl);
     applyProfileToUI();
     renderSelfAvatarPreview($("#profile-name-input").value.trim() || "林知夏");
     $("#remove-avatar-btn").hidden = false;
-    // 同步到服务端，换设备也能看到同一头像
+    // 同步到服务端，换设备也能看到同一头像，且对方拉好友列表时能拿到
     if (getToken()) {
       api("/api/me/avatar", { avatar: dataUrl }, getToken()).then((res) => {
         showToast(res.user ? "头像已更新并同步" : "头像已更新并保存在本机");
-      });
+        /* 同步成功后**立刻重拉好友列表**：对方那头像是从 /api/users 拿的，
+           本地这份 friends 里还存着旧头像，不刷新的话自己这边看着"没变"。 */
+        if (res.user) refreshFriendsFromServer();
+      }).catch(() => showToast("头像已保存在本机，同步失败"));
     } else {
       showToast("头像已更新，保存在本机");
     }
@@ -7000,6 +7186,28 @@ async function connectRelay() {
       }
     });
 
+    /* 好友改了头像。
+       ⚠️ 这个事件必须登记 —— 服务端只广播给**该用户的好友**（见 relay.js 的
+       broadcastToFriends），所以这里不用再校验关系，收到就是该更新的。
+
+       为什么不像 onFriendUpdate 那样直接 refreshFriendList()：
+       refreshFriendList 会**整个重建** friends 数组，列表滚动位置、正在进行的
+       选中态都会跳一下；而头像只是换一张图。所以就地改那一格再重绘。 */
+    relay.onProfileUpdate(async (envelope) => {
+      if (!friends.length) await friendsReady;
+      const target = friends.find((f) => f.serverId === envelope.userId);
+      /* 不在好友列表里就忽略：可能对方刚被删，广播还在路上。
+         这里报错没有意义。 */
+      if (!target) return;
+      /* 空串 = 对方撤掉了自定义头像 → 退回昵称首字，与 mapFriendList 同口径 */
+      target.avatar = envelope.avatar || target.baseName?.[0] || target.name?.[0] || "友";
+      /* 头像被三处各自存了一份快照，缺一处就会「有的地方是新头像、有的是旧的」：
+         侧栏每行、当前会话的聊天头/消息行、右侧详情面板。 */
+      try { renderFriends(); } catch { /* 列表可能还没挂载 */ }
+      try { renderInfo(); } catch { }
+      try { renderMessages(); } catch { }
+    });
+
     /* 连上就拉一次待处理请求 —— 这样刷新页面后红点也是对的，
        不用等下一次推送。 */
     loadFriendRequests().catch(() => {});
@@ -7019,7 +7227,7 @@ async function connectRelay() {
            取法与 onCallOffer 里的 #incoming-avatar 保持一致。 */
         const typingAvatar = $("#typing-avatar");
         const typingText = $("#typing-text");
-        if (typingAvatar) typingAvatar.textContent = typingFriend?.avatar || "友";
+        if (typingAvatar) typingAvatar.innerHTML = avatarInner(typingFriend?.avatar, typingFriend?.name);
         if (typingText) typingText.textContent = `${typingFriend?.name || "对方"}正在输入`;
         $("#typing-indicator").classList.add("is-visible");
         clearTimeout(_typingTimer);
@@ -7067,7 +7275,7 @@ async function connectRelay() {
           showToast("暂时无人接听");
         }
       }, CALL_INCOMING_TIMEOUT_MS);
-      $("#incoming-avatar").textContent = friend?.avatar || "友";
+      $("#incoming-avatar").innerHTML = avatarInner(friend?.avatar, friend?.name);
       $("#incoming-name").textContent = friend?.name || "好友";
       $("#incoming-type").textContent = incomingOffer.payload.video ? "邀请你进行视频通话" : "邀请你进行语音通话";
       $("#incoming-backdrop").hidden = false;

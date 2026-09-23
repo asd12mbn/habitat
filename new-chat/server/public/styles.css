@@ -126,7 +126,7 @@ a, button, .friend-item, .shared-file, [role="button"], [data-action] { cursor: 
 .profile-copy .profile-enter .icon { height: 11px; width: 11px; }
 .profile-copy .profile-enter:hover { text-decoration: underline; }
 .status-dot { background: #27a869; border-radius: 50%; display: inline-block; height: 6px; margin-right: 5px; vertical-align: 1px; width: 6px; }
-.avatar { align-items: center; border-radius: 50%; color: #28342e; display: flex; flex: 0 0 auto; font-size: 14px; font-weight: 700; height: 38px; justify-content: center; width: 38px; }
+.avatar { align-items: center; border-radius: 50%; color: #28342e; display: flex; flex: 0 0 auto; font-size: 14px; font-weight: 700; height: 38px; justify-content: center; overflow: hidden; width: 38px; }
 .avatar-self { background: #f1d6ac; }
 .avatar-mint { background: #bbdfcd; }
 .avatar-blue { background: #bfd1eb; }

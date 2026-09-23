@@ -609,7 +609,24 @@ app.post("/api/me/avatar", apiLimiter, authMiddleware, (req, res) => {
   if (avatar && !/^data:image\/(png|jpe?g|webp|gif);base64,/.test(avatar)) {
     return res.status(400).json({ error: "不支持该格式" });
   }
-  res.json({ user: store.setAvatar(req.user.id, avatar) });
+  const user = store.setAvatar(req.user.id, avatar);
+  /* ⚠️ 改完必须**主动告诉好友**，否则对方要刷新页面才看得到新头像 ——
+     这正是用户报的「头像对方无法同步看见」。
+     只发给好友（不是全站在线用户）：头像是资料，不该泄露给陌生人。
+     失败不影响本次请求的成败 —— 头像已经存进库了，对方下次拉列表
+     自然会拿到；广播只是让它**立刻**生效。 */
+  try {
+    broadcastToFriends(req.user.id, {
+      type: "profile-update",
+      userId: req.user.id,
+      /* 只带 avatar 一项 —— 前端拿到后只更新那一格头像，
+         不碰昵称/备注/在线状态（那些各有自己的广播通道）。 */
+      avatar: avatar || "",
+    });
+  } catch (error) {
+    console.warn("[avatar] 好友广播失败", error?.message || error);
+  }
+  res.json({ user });
 });
 
 /* --- 修改密码 --- */
@@ -914,7 +931,7 @@ if (CONFIG.TLS_ENABLED) {
   protocolTarget = server;
 }
 
-const { wss, issueTicket: issueWsTicket, notify } = createRelayServer(protocolTarget);
+const { wss, issueTicket: issueWsTicket, notify, broadcastToFriends } = createRelayServer(protocolTarget);
 
 const SCHEME = CONFIG.TLS_ENABLED ? "https" : "http";
 const WS_SCHEME = CONFIG.TLS_ENABLED ? "wss" : "ws";

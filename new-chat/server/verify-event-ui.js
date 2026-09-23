@@ -873,6 +873,54 @@ const readSrc = (name) =>
     const carolOff = !/\bavatar-status\b/.test(carolDot());
     check("断线后**其他**好友的状态点也熄灭（不只当前会话）", carolOff, `实际「${carolDot()}」`);
 
+    /* 头像：一个值两种语义。
+       用户报的四个症状里有两个能在运行时直接验：
+         · 对方换头像后这边**不刷新页面**就该跟着变（onProfileUpdate）
+         · 头像若不是「首字」而是几万字符的 data URL，**绝不能**铺成一段文本
+           （那就是用户说的「很长的乱码」）
+       桩件里的好友头像本来只有 1 个字（"鲍"），所以这里先把它改成
+       一条**真 data URL**，再看 DOM 里是 <img> 还是一坨文本。 */
+    console.log("\n13b. 好友换头像（profile-update 广播）");
+    const bobRow = () => window.document.querySelector('#friend-list [data-friend="bob"] .avatar');
+    const bobInner = () => bobRow()?.innerHTML || "";
+
+    /* 基线：首字应该以文本形式出现，且没有 <img> */
+    const bobBefore = bobInner();
+    check("基线：短字符串头像渲染成首字文本（不是 <img>）",
+      bobBefore.includes("鲍") && !/<img/i.test(bobBefore), `实际「${bobBefore.slice(0, 60)}」`);
+
+    /* 一条「看起来像真图」的 data URL。故意做长 —— 乱码症状只在长串上才暴露。 */
+    const fakeImg = "data:image/jpeg;base64," + "A".repeat(4000);
+    relay._emit("profileUpdate", { userId: "srv-bob", avatar: fakeImg });
+    await new Promise((r) => setTimeout(r, 150));
+
+    const after = bobInner();
+    const isImg = /<img/i.test(after) && after.includes("data:image/jpeg;base64,");
+    check("收到 profile-update 后该好友头像换成 <img>（不刷新页面就同步）", isImg,
+      isImg ? "" : `实际「${after.slice(0, 80)}」`);
+    /* ★ 这条就是「很长的乱码」的反向断言：
+       若渲染层把 data URL 当文本塞进 div，innerHTML 里会直接出现那一长串 base64
+       而**没有** <img> 标签 —— 用户看到的就是一整屏乱码。 */
+    check("data URL 没有被当作文本铺开（乱码症状的反向断言）",
+      isImg && !/>\s*data:image/i.test(after), `实际「${after.slice(0, 80)}」`);
+    /* 4000 个 A 不该出现在任何可见文本里 */
+    const listTextNow = listText();
+    check("侧栏可见文本里没有 base64 残渣", !listTextNow.includes("AAAA"), 
+      listTextNow.includes("AAAA") ? "列表文本里出现了 base64" : "");
+
+    /* 负例：别人的资料变更不该动到我的好友 */
+    relay._emit("profileUpdate", { userId: "srv-ghost", avatar: "鬼" });
+    await new Promise((r) => setTimeout(r, 80));
+    const stillImg = /<img/i.test(bobInner());
+    check("无关人员的资料变更不影响已知好友", stillImg, stillImg ? "" : "被不相干的人改掉了");
+
+    /* 对方撤掉自定义头像 → 退回昵称首字 */
+    relay._emit("profileUpdate", { userId: "srv-bob", avatar: "" });
+    await new Promise((r) => setTimeout(r, 150));
+    const reverted = bobInner();
+    check("对方撤掉自定义头像后退回首字（不是空白）",
+      !/<img/i.test(reverted) && /鲍|友/.test(reverted), `实际「${reverted.slice(0, 60)}」`);
+
     /* onMessage 是主路径：收到报文 → 解密 → 落库 → 界面。
        之前只测了尾巴上的 appendIncoming（直接调），中间「解密失败怎么降级、
        会话不存在会不会丢消息」这两条没人验 —— 而源码注释里特意警告过。 */

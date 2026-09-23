@@ -100,6 +100,11 @@ class RelayClient {
          ⚠️ 这两个名字必须出现在这里：on() 对未登记的事件名是**静默丢弃**的，
          漏登记的表现就是「回调注册了、永远不触发、也没有任何报错」。 */
       delivered: [], friendUpdate: [],
+      /* 好友**资料**变更（目前只有头像）。
+         和 friendUpdate 的区别：friendUpdate 是「关系变了」（加没加上好友），
+         profileUpdate 是「关系没变，但对方的资料改了」。
+         头像必须即时更新，否则对方要手动刷新页面才看得到新头像。 */
+      profileUpdate: [],
     };
   }
 
@@ -146,6 +151,8 @@ class RelayClient {
   onDelivered(fn) { return this.on("delivered", fn); }
   /** 服务端推送的好友关系变更（对方接受了请求 / 新好友上线等） */
   onFriendUpdate(fn) { return this.on("friendUpdate", fn); }
+  /** 好友改了资料（头像）：服务端**只广播给该用户的好友**，收到即可就地重绘 */
+  onProfileUpdate(fn) { return this.on("profileUpdate", fn); }
   onKeyExchange(fn) { return this.on("keyExchange", fn); }
   onCallOffer(fn) { return this.on("callOffer", fn); }
   onCallAnswer(fn) { return this.on("callAnswer", fn); }
@@ -381,6 +388,8 @@ class RelayClient {
       case "delivered": this._emit("delivered", envelope); break;
       /* 服务端发起的好友关系变更（对方接受了你的请求等） */
       case "friend-update": this._emit("friendUpdate", envelope); break;
+      /* 好友改了头像：服务端已按好友关系过滤，这里只管更新那一格 */
+      case "profile-update": this._emit("profileUpdate", envelope); break;
       case "file": this._emit("file", envelope); break;
       case "error": this._emit("error", envelope); break;
       case "pong": this.lastPongAt = Date.now(); break;

@@ -46,6 +46,9 @@ const js = stripJs(jsRaw);
 const app = stripJs(read("public/app.js"));
 const css = read("public/styles.css");
 const relaySrv = stripJs(read("src/relay.js"));
+/* 路由层（/api/me/avatar 在这里，广播的**调用方**也在这里）。
+   ⚠️ 只看 src/relay.js 会漏掉「实现了但没人调用」这一类 —— 正是静默失效。 */
+const serverSrv = stripJs(read("server.js"));
 
 console.log("\n═══ 「不报错但功能失效」回归专项 ═══\n");
 
@@ -152,7 +155,11 @@ console.log("\n7. data-* 属性（声明了没人读 / 读了没人声明 / 写�
   const jsDeclSrc = stripJs(jsRaw)
     .replace(/\[\s*["']?data-[a-z][a-z0-9-]*/g, "")
     .replace(/(?:get|set|has|remove)Attribute\(\s*["']data-[a-z][a-z0-9-]*["']/g, "")
-    .replace(/dataset\.[a-zA-Z][a-zA-Z0-9]*/g, "");
+    /* ⚠️ `\??\.` 不能写成裸 `.`：产品代码里写的是 `img.dataset?.fb`
+       （可选链，img 可能是 null）。少了这层，`dataset?.fb` 匹配不上，
+       于是「读取方」被漏掉，data-fb 被误报成「声明了没人读」的死属性。
+       —— 扫描器自身的正则缺口会把正确的代码报成 bug，这和漏报一样有害。 */
+    .replace(/dataset\??\.[a-zA-Z][a-zA-Z0-9]*/g, "");
   const declared = new Set();
   for (const m of html.matchAll(/\bdata-([a-z][a-z0-9-]*)/g)) declared.add(m[1]);
   for (const m of jsDeclSrc.matchAll(/\bdata-([a-z][a-z0-9-]*)/g)) declared.add(m[1]);
@@ -165,7 +172,7 @@ console.log("\n7. data-* 属性（声明了没人读 / 读了没人声明 / 写�
   const addRead = (name) => { if (name) reads.add(dash(name)); };
   /* \b 不能省：没有它，dataset.filter === "all" 里的 \s*(?!\s*=) 会回溯，
      把捕获组吃掉一个字符变成 filte —— 报出一堆截断的假死分支。 */
-  for (const m of js.matchAll(/dataset\.([a-zA-Z][a-zA-Z0-9]*)\b\s*(?!\s*=)/g)) addRead(m[1]);
+  for (const m of js.matchAll(/dataset\??\.([a-zA-Z][a-zA-Z0-9]*)\b\s*(?!\s*=)/g)) addRead(m[1]);
   for (const m of js.matchAll(/\[data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
   for (const m of js.matchAll(/getAttribute\(\s*["']data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
   for (const m of js.matchAll(/hasAttribute\(\s*["']data-([a-z][a-z0-9-]*)/g)) reads.add(m[1]);
@@ -198,7 +205,7 @@ console.log("\n7. data-* 属性（声明了没人读 / 读了没人声明 / 写�
 
   /* 写了但既没被 JS 读、CSS 也不认 = 白写（font 走的就是 CSS 这条） */
   const writes = new Set();
-  for (const m of js.matchAll(/dataset\.([a-zA-Z][a-zA-Z0-9]*)\s*=/g)) writes.add(dash(m[1]));
+  for (const m of js.matchAll(/dataset\??\.([a-zA-Z][a-zA-Z0-9]*)\s*=/g)) writes.add(dash(m[1]));
   for (const m of js.matchAll(/setAttribute\(\s*["']data-([a-z][a-z0-9-]*)/g)) writes.add(m[1]);
 
   const deadControls = [...declared].filter((a) => !reads.has(a)).sort();
@@ -356,6 +363,226 @@ console.log("\n10. relay 事件里 serverId 与本地 key 的映射");
   check("扫描不是空跑（订阅数与映射样板都在）",
     handlers.length >= 15 && handlers.some((h) => /serverId/.test(h.body)),
     `${handlers.length} 个订阅，其中 ${risky.length} 个拿来源比 activeId`);
+}
+
+console.log("\n11. relay 订阅方法必须已登记（漏登记＝回调永远不触发）");
+{
+  /* ⚠️⚠️ 这一节是被真实事故逼出来的。
+     relay-client 的 on() 会对未登记的事件名**当场报错并直接 return**：
+
+         on(event, fn) {
+           if (!this._handlers[event]) { console.error(...); return this; }
+           this._handlers[event].push(fn);
+         }
+
+     所以「新增一个 onXxx(fn) 方法」必须**同时**在构造函数里登记
+     `xxx: []`，还要在 _dispatch 里加 `case "..."`。三处缺任何一处：
+
+       · 只加了 onXxx、没登记 → on() 打一行红字后返回，回调永不触发
+       · 登记了但 _dispatch 没有 case → 事件到了什么都不做
+       · 两处都有但没有 onXxx → app.js 调用时**直接 TypeError**
+
+     最后一种是本轮真踩到的：app.js 里写了 `relay.onProfileUpdate(...)`，
+     而 relay-client.js 里那个方法**根本不存在**（三处编辑里只有一处落盘）。
+     后果远不止「头像不更新」—— connectRelay 是个长长的注册链，
+     TypeError 从中间把链条打断，**后面所有事件的注册全部没执行**，
+     于是「正在输入」「来电弹窗」「通话状态」一起失灵。
+
+     判据用**三个集合两两比对**，任何一处缺失都能定位到具体名字。 */
+  const rcRaw = read("public/relay-client.js");
+  const rc = stripJs(rcRaw);
+
+  /* ① 登记表 this._handlers = { ... } 里的键。
+     ⚠️ 写法是**一行多个键**（`open: [], close: [], hello: []`）且**跨行折行**，
+     所以不能拿 `^\s*name: \[\],?$` 去逐行匹配 —— 那样只能匹配到
+     `reconnecting: [],` 和 `profileUpdate: [],` 这两个单独占行的，
+     其余全部漏掉，把 20 个正确的登记报成「漏登记」。
+     要先把 _handlers 的字面量区间抠出来，再在里面全局扫 `name: []`。 */
+  const handlersBlock = rc.slice(
+    rc.indexOf("this._handlers = {"),
+    rc.indexOf("};", rc.indexOf("this._handlers = {")),
+  );
+  const registered = new Set(
+    [...handlersBlock.matchAll(/([a-zA-Z][\w]*)\s*:\s*\[\s*\]/g)].map((m) => m[1]),
+  );
+
+  /* ② 公开的订阅方法。**事件名以方法体里的字符串为准**，不靠方法名反推：
+     `onProfileUpdate(fn) { return this.on("profileUpdate", fn); }` ——
+     靠 onXxx 名字首字母小写去猜，遇到 onKeyExchange → "keyExchange" 是对的，
+     但那只是运气，真正的契约是方法里那个字符串字面量。
+     （已知唯一的例外是 onKeyExchange，方法名与事件名都是 keyExchange，一致。） */
+  const methodEvent = new Map();   // 方法名(onXxx) -> 事件名
+  for (const m of rc.matchAll(/\b(on[A-Z][A-Za-z0-9]*)\(fn\)\s*\{\s*return this\.on\(\s*"([^"]+)"/g)) {
+    methodEvent.set(m[1], m[2]);
+  }
+  const methods = new Set(methodEvent.values());
+
+  /* ③ _dispatch 里每个 case 分发出去的目标事件名 */
+  const dispatched = new Set(
+    [...rc.matchAll(/case\s+"[a-z][a-z0-9-]*":\s*this\._emit\(\s*"([A-Za-z][\w]*)"/g)].map((m) => m[1]),
+  );
+  /* ④ app.js 里真正调用的订阅器 —— 调用一个不存在的方法会 TypeError */
+  const calledInApp = new Set([...app.matchAll(/relay\.(on[A-Z][A-Za-z0-9]*)\(/g)].map((m) => m[1]));
+
+  /* 漏登记：方法存在、事件名却没进 _handlers → on() 直接 return */
+  const notRegistered = [...methods].filter((e) => !registered.has(e));
+  /* 分发到未登记的事件名 → _emit 遍历空数组，静默无反应 */
+  const dispatchedUnregistered = [...dispatched].filter((e) => !registered.has(e));
+  /* 登记了、也分发了，却没有 onXxx → app.js 想订阅就得自己碰 _handlers（或调用不存在的方法） */
+  const noMethod = [...dispatched].filter((e) => !methods.has(e));
+  /* app.js 调了 relay-client 没有的方法 → TypeError，且会打断 connectRelay 的注册链 */
+  const calledButMissing = [...calledInApp].filter((n) => !methodEvent.has(n));
+
+  check("每个订阅方法的事件名都在 _handlers 里登记了", notRegistered.length === 0,
+    notRegistered.length ? `漏登记：${notRegistered.join(", ")}（on() 会直接 return，回调永不触发）` : `${methods.size} 个事件`);
+  check("_dispatch 分发的事件名都已登记", dispatchedUnregistered.length === 0,
+    dispatchedUnregistered.length ? `分发到未登记：${dispatchedUnregistered.join(", ")}` : "");
+  check("每个被分发的事件都有 onXxx 能触达", noMethod.length === 0,
+    noMethod.length ? `只有 case 没有方法：${noMethod.join(", ")}` : "");
+  check("app.js 调用的订阅器在 relay-client 里都存在（否则 TypeError 打断注册链）",
+    calledButMissing.length === 0,
+    calledButMissing.length ? `app.js 调了不存在的方法：${calledButMissing.join(", ")}` : "");
+  /* 扫描器本身不能空跑 —— 阈值只是防「全都没匹配上」这种静默失效 */
+  check("扫描不是空跑（登记表 / 方法 / 分发三边都扫到了东西）",
+    registered.size >= 15 && methods.size >= 15 && dispatched.size >= 10,
+    `登记 ${registered.size} / 方法 ${methods.size} / 分发 ${dispatched.size} / app 调用 ${calledInApp.size}`);
+}
+
+console.log("\n12. 头像：一个值两种语义 + 按账号隔离");
+{
+  /* ⚠️⚠️ 头像这个字段是「一个值，两种语义」，四个 bug 全从这来：
+
+     `avatar` 既可能是 1~2 个字符的**首字**（"林"），
+     也可能是几万字符的 **data:image/jpeg;base64,...**。
+     渲染层若不分流、一律当文本塞进 div：
+
+       · `escapeHtml(dataUrl)` → 只转义 &<>"' 五个字符，对 base64 完全无感
+         → 一整屏「很长的乱码」（用户原话）
+       · `textContent = dataUrl` → 同一个错误的另一种写法
+
+     另外 `habitat_avatar` 曾是**全局单键**，换账号登录会读到上一个人的头像。
+
+     ⚠️ 判据必须**正负双向**。只写 `源码里出现了 avatarKeyFor 这个标识符`
+     这种「存在性」断言是没用的 —— 把函数改成 `=> AVATAR_KEY_LEGACY`（也就是
+     把全局单键这个 bug 原样写回来）标识符照样在，断言照样绿。
+     实测过：只查字符串存在，四个缺陷注入一个都没抓到（全绿）。
+     所以下面统一走「抠出函数体 / 分支体 → 断言里面是正确写法、且没有削弱写法」。 */
+
+  /* 抠出一段函数的**实现**。
+     ⚠️ 两种形态都要支持，这个项目里都有：
+       · 函数声明 / 方法：`function avatarInner(...) { ... }` —— 从形参表后第一个 `{` 起配对
+       · 箭头函数（把整个表达式当体）：`const avatarKeyFor = (u) => `xxx`;` ——
+         它没有 `{`，硬套大括号配对会一路吞到文件末尾（或直接返回空）。
+     所以先判断签名后面是不是 `=>`：是就取到该行末尾（含跨行模板串时取到 `;`），
+     不是才走大括号配对。 */
+  const fnBody = (src, signature) => {
+    const at = src.indexOf(signature);
+    if (at < 0) return "";
+    let i = at + signature.length;
+    /* 跳过形参表（若签名里还没写完）找到 `{` 或 `=>` */
+    let depthParen = 0;
+    for (; i < src.length; i += 1) {
+      const ch = src[i];
+      if (ch === "(") depthParen += 1;
+      else if (ch === ")") depthParen -= 1;
+      else if (depthParen <= 0 && ch === "{") break;
+      else if (depthParen <= 0 && ch === "=" && src[i + 1] === ">") {
+        /* 箭头函数：体就是 `=>` 后面那个表达式 */
+        const bodyStart = i + 2;
+        const semi = src.indexOf(";", bodyStart);
+        return src.slice(bodyStart, semi < 0 ? src.length : semi + 1);
+      }
+    }
+    if (i >= src.length) return "";
+    /* 大括号配对 */
+    let depth = 0;
+    for (let j = i; j < src.length; j += 1) {
+      if (src[j] === "{") depth += 1;
+      else if (src[j] === "}") {
+        depth -= 1;
+        if (depth === 0) return src.slice(i, j + 1);
+      }
+    }
+    return "";
+  };
+  /* 从某个锚点起截一段（用于内联在事件委托里的分支，它们不是独立函数） */
+  const sliceFrom = (src, anchor, len) => {
+    const at = src.indexOf(anchor);
+    return at < 0 ? "" : src.slice(at, at + len);
+  };
+
+  /* ① 渲染必须分流：不能再有任何「把 avatar 当文本」的残留 */
+  const textAvatarSpots = [...app.matchAll(/escapeHtml\(\s*[^)]*\.avatar[^)]*\)/g)].map((m) => m[0]);
+  check("没有把 avatar 直接交给 escapeHtml 当文本渲染的残留",
+    textAvatarSpots.length === 0, textAvatarSpots.join(" ; "));
+
+  const textContentAvatar = [...app.matchAll(/textContent\s*=\s*[^;\n]*\.avatar/g)].map((m) => m[0]);
+  check("没有 textContent = xxx.avatar 的残留（data URL 会原样铺成乱码）",
+    textContentAvatar.length === 0, textContentAvatar.join(" ; "));
+
+  /* ② avatarInner 必须**真的**按 data URL 分流。
+     正：函数体里出现 isUsableAvatarDataUrl(raw) 这个条件，且真图分支返回 <img>。
+     负：不能是 `if (false)` / `if (0)` 这类被短路掉的条件。 */
+  const innerBody = fnBody(app, "function avatarInner(");
+  check("avatarInner 的函数体里真的判了 isUsableAvatarDataUrl(raw)",
+    innerBody !== "" && /isUsableAvatarDataUrl\(raw\)/.test(innerBody));
+  check("avatarInner 的真图分支真的返回 <img>（不是把 data URL 当文本返回）",
+    innerBody !== "" && /return\s*`<img/.test(innerBody));
+  check("avatarInner 的分流条件不是被短路掉的假条件",
+    innerBody !== "" && !/if\s*\(\s*(false|0)\s*\)/.test(innerBody));
+  /* isUsableAvatarDataUrl 本身要认 data:image/*;base64 —— 这是「别把首字当图」的关口 */
+  const usableBody = fnBody(app, "function isUsableAvatarDataUrl(");
+  check("isUsableAvatarDataUrl 要求 data:image/*;base64 前缀（挡坏图与纯文本）",
+    usableBody !== "" && /data:image/i.test(usableBody) && /base64/i.test(usableBody));
+
+  /* ③ 存储必须按账号隔离。
+     正：avatarKeyFor 的函数体里真的把用户名拼进键（模板串含 `::`）。
+     负：不可以直接返回那个全局常量 —— 那正是「换账号串号」的原始 bug。 */
+  const keyBody = fnBody(app, "const avatarKeyFor =");
+  check("avatarKeyFor 真的把账号名拼进存储键（不再是全局单键）",
+    keyBody !== "" && /AVATAR_KEY_LEGACY/.test(keyBody) && /::/.test(keyBody));
+  check("avatarKeyFor 没有退化成直接返回全局键（那等于换账号串号原样复现）",
+    keyBody !== "" && !/=>\s*AVATAR_KEY_LEGACY\s*;/.test(keyBody));
+  check("写入时按当前账号取键（writeCustomAvatar 体内走 avatarKeyFor）",
+    /function writeCustomAvatar\(/.test(app) && /avatarKeyFor\(currentAccountName\(\)\)/.test(app));
+  check("登出时重置「当前是谁」的指针（否则下个账号会读到上一个人的头像）",
+    /function markActiveAccount\(/.test(app) && /activeAccountName\s*=\s*""/.test(app));
+
+  /* ④ 「移除」必须两边一起清 —— 只删本机的话，服务端那条会被 hydrate 塞回来，
+        用户看到的现象就是「取消了却自己变回来」。
+        正：这个分支里真的发起了 api("/api/me/avatar" 请求。
+        负：不能拿一个永不发生的 promise（Promise.resolve）把网络调用顶替掉。 */
+  const removeBlock = sliceFrom(app, 'action === "remove-avatar"', 1400);
+  check("找到了 remove-avatar 分支（锚点没漂）", removeBlock !== "");
+  check("「移除头像」真的发起了清空服务端的请求（只清本机会「自己变回来」）",
+    /api\(\s*"\/api\/me\/avatar"/.test(removeBlock) && /writeCustomAvatar\(\s*""\s*\)/.test(removeBlock));
+  check("「移除头像」的服务端调用没有被空 promise 顶替",
+    removeBlock !== "" && !/Promise\.resolve\(\s*\{\}\s*\)\.then/.test(removeBlock));
+
+  /* 选系统色板 = 想用自带头像，自定义图必须一并撤掉（否则 <img> 盖在色块上，看着像坏了）。
+     ⚠️ 锚点要选**点击处理器里那一行**（`profileDraftColor = swatch.dataset.avatarColor`），
+     不能选 `dataset.avatarColor` 的首次出现 —— 那是 renderSelfAvatarPreview 里
+     给色板刷 is-active 的那句，窗口会落在渲染代码上，整段断言恒假。 */
+  const swatchBlock = sliceFrom(app, "profileDraftColor = swatch.dataset.avatarColor", 1600);
+  check("点系统色板时会把自定义头像撤掉（否则照片盖在色块上，像是色板坏了）",
+    swatchBlock !== "" && /writeCustomAvatar\(\s*""\s*\)/.test(swatchBlock) && /\/api\/me\/avatar/.test(swatchBlock),
+    swatchBlock === "" ? "没找到色板点击分支" : "");
+
+  /* ⑤ 对方要能「实时看见」：服务端改完必须广播，且只发给好友。
+     ⚠️ 广播的**调用方**在 server.js（路由里），实现与好友过滤在 src/relay.js，
+     两边都要看 —— 只看 relay.js 会漏掉「实现了但没人调用」。
+     ⚠️ 负向：不能是 `void 0 && broadcastToFriends(...)`（被短路掉，看着有调用其实不执行）。
+     这种「降级成永不执行」的写法是最阴的静默失效：语法合法、无报错、功能全无。 */
+  check("服务端改完头像真的广播了 profile-update 给好友",
+    /broadcastToFriends\(/.test(relaySrv)
+    && /"profile-update"/.test(serverSrv)
+    && /broadcastToFriends\(req\.user\.id\s*,/.test(serverSrv));
+  check("广播调用没有被短路掉（void 0 && / false && 这类）",
+    !/(?:void\s+0|false|0)\s*&&\s*broadcastToFriends/.test(serverSrv));
+  check("资料广播按好友关系过滤，不是全站在线用户",
+    /getFriendIds\(/.test(relaySrv) && /friendIds\.has\(/.test(relaySrv));
+  check("前端收到 profile-update 后更新对应好友并重绘",
+    /relay\.onProfileUpdate\(/.test(app) && /f\.serverId === envelope\.userId/.test(app));
 }
 
 /* ── 运行时：jsdom 里真的数一遍重复 id ── */
